@@ -1,0 +1,503 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "tidal-causeway",
+  "origin": [
+    -5.3125,
+    -0.0625,
+    -4.8125
+  ],
+  "dimensions": [
+    344,
+    80,
+    312
+  ],
+  "cellSize": 0.03125,
+  "bandWidth": 0.09375,
+  "brickCount": 8003,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Wet sand 1",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.24,
+        0.17,
+        0.11
+      ]
+    },
+    {
+      "name": "Wet sand 2",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.2727272727272727,
+        0.19818181818181818,
+        0.12727272727272726
+      ]
+    },
+    {
+      "name": "Wet sand 3",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3054545454545454,
+        0.22636363636363638,
+        0.14454545454545453
+      ]
+    },
+    {
+      "name": "Wet sand 4",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3381818181818182,
+        0.2545454545454545,
+        0.16181818181818183
+      ]
+    },
+    {
+      "name": "Wet sand 5",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.37090909090909085,
+        0.2827272727272727,
+        0.17909090909090908
+      ]
+    },
+    {
+      "name": "Wet sand 6",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.40363636363636357,
+        0.3109090909090909,
+        0.19636363636363635
+      ]
+    },
+    {
+      "name": "Wet sand 7",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.4363636363636364,
+        0.3390909090909091,
+        0.21363636363636365
+      ]
+    },
+    {
+      "name": "Wet sand 8",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.4690909090909091,
+        0.36727272727272725,
+        0.2309090909090909
+      ]
+    },
+    {
+      "name": "Wet sand 9",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5018181818181817,
+        0.3954545454545454,
+        0.24818181818181817
+      ]
+    },
+    {
+      "name": "Wet sand 10",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5345454545454544,
+        0.4236363636363636,
+        0.26545454545454544
+      ]
+    },
+    {
+      "name": "Wet sand 11",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5672727272727272,
+        0.4518181818181818,
+        0.2827272727272727
+      ]
+    },
+    {
+      "name": "Wet sand 12",
+      "roughness": 0.78,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.6,
+        0.48,
+        0.3
+      ]
+    },
+    {
+      "name": "Salt grass 1",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.045,
+        0.095,
+        0.039
+      ]
+    },
+    {
+      "name": "Salt grass 2",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.06636363636363636,
+        0.12090909090909091,
+        0.04727272727272727
+      ]
+    },
+    {
+      "name": "Salt grass 3",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.08772727272727274,
+        0.14681818181818182,
+        0.055545454545454544
+      ]
+    },
+    {
+      "name": "Salt grass 4",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.1090909090909091,
+        0.17272727272727273,
+        0.06381818181818182
+      ]
+    },
+    {
+      "name": "Salt grass 5",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.13045454545454546,
+        0.19863636363636367,
+        0.0720909090909091
+      ]
+    },
+    {
+      "name": "Salt grass 6",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.15181818181818185,
+        0.22454545454545458,
+        0.08036363636363636
+      ]
+    },
+    {
+      "name": "Salt grass 7",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.17318181818181821,
+        0.2504545454545455,
+        0.08863636363636364
+      ]
+    },
+    {
+      "name": "Salt grass 8",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.19454545454545458,
+        0.27636363636363637,
+        0.09690909090909092
+      ]
+    },
+    {
+      "name": "Salt grass 9",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.21590909090909094,
+        0.3022727272727273,
+        0.10518181818181818
+      ]
+    },
+    {
+      "name": "Salt grass 10",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.2372727272727273,
+        0.32818181818181824,
+        0.11345454545454545
+      ]
+    },
+    {
+      "name": "Salt grass 11",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.25863636363636366,
+        0.3540909090909091,
+        0.12172727272727271
+      ]
+    },
+    {
+      "name": "Salt grass 12",
+      "roughness": 0.85,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.28,
+        0.38,
+        0.12999999999999998
+      ]
+    },
+    {
+      "name": "Quay masonry 1",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.17,
+        0.16,
+        0.14
+      ]
+    },
+    {
+      "name": "Quay masonry 2",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.20454545454545456,
+        0.19181818181818183,
+        0.16363636363636364
+      ]
+    },
+    {
+      "name": "Quay masonry 3",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.2390909090909091,
+        0.22363636363636363,
+        0.18727272727272729
+      ]
+    },
+    {
+      "name": "Quay masonry 4",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.2736363636363637,
+        0.25545454545454543,
+        0.21090909090909093
+      ]
+    },
+    {
+      "name": "Quay masonry 5",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3081818181818182,
+        0.28727272727272724,
+        0.23454545454545456
+      ]
+    },
+    {
+      "name": "Quay masonry 6",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.34272727272727277,
+        0.3190909090909091,
+        0.2581818181818182
+      ]
+    },
+    {
+      "name": "Quay masonry 7",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3772727272727273,
+        0.3509090909090909,
+        0.28181818181818186
+      ]
+    },
+    {
+      "name": "Quay masonry 8",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.41181818181818186,
+        0.3827272727272727,
+        0.3054545454545455
+      ]
+    },
+    {
+      "name": "Quay masonry 9",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.4463636363636364,
+        0.41454545454545455,
+        0.3290909090909091
+      ]
+    },
+    {
+      "name": "Quay masonry 10",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.48090909090909095,
+        0.4463636363636364,
+        0.3527272727272727
+      ]
+    },
+    {
+      "name": "Quay masonry 11",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5154545454545455,
+        0.47818181818181815,
+        0.37636363636363634
+      ]
+    },
+    {
+      "name": "Quay masonry 12",
+      "roughness": 0.84,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5499999999999999,
+        0.51,
+        0.4
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 1",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.055,
+        0.065,
+        0.069
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 2",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.06545454545454546,
+        0.07545454545454545,
+        0.0790909090909091
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 3",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.07590909090909091,
+        0.08590909090909091,
+        0.08918181818181818
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 4",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.08636363636363636,
+        0.09636363636363637,
+        0.09927272727272728
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 5",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.09681818181818183,
+        0.10681818181818181,
+        0.10936363636363636
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 6",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.10727272727272727,
+        0.11727272727272728,
+        0.11945454545454545
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 7",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.11772727272727274,
+        0.12772727272727274,
+        0.12954545454545455
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 8",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.1281818181818182,
+        0.13818181818181818,
+        0.13963636363636361
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 9",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.13863636363636364,
+        0.14863636363636362,
+        0.1497272727272727
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 10",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.1490909090909091,
+        0.1590909090909091,
+        0.1598181818181818
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 11",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.15954545454545455,
+        0.16954545454545455,
+        0.1699090909090909
+      ]
+    },
+    {
+      "name": "Weathered basalt setts 12",
+      "roughness": 0.76,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.17,
+        0.18,
+        0.18
+      ]
+    }
+  ]
+}

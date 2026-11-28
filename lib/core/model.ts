@@ -1,3 +1,4 @@
+import { workshopMaterials, type WorkshopMaterial } from "./workshop-materials";
 import { validateSolidBoxCuts, type SolidBoxCut } from './solid-cuts';
 import { SCENE_SHAPES_BY_CODE } from "./scene-shape";
 import { sceneRenderProfileErrors, type SceneRenderProfile } from "./scene-render-profile";
@@ -94,6 +95,10 @@ export interface RigidBodyDescription {
   /** Closed fluid domain: the box interior is fluid space, its exterior solid.
    * Only an externally integrated enclosure may own this boundary. */
   fluidBoundary?: "interior";
+  /** Counterbalanced bearing about world Z. The spring and end stops oppose
+   * the fluid pressure torque about the pivot. The authored pose is its rest pose. */
+  springHingeZ?: { pivot_m: Vec3; stiffness_Nm_rad: number; damping_Nms_rad: number; limits_rad: [number, number]; neutral_rad?: number };
+  finish?: WorkshopMaterial;
   /** Presentation skin; physics and fluid displacement still use shape. */
   appearance?: "bub" | "paddleboat-red" | "paddleboat-teal" | "paddleboat-wheel" | "seaweed";
   /** Massless motor fixture on a free parent. Parent mass/inertia includes the
@@ -127,7 +132,7 @@ export interface RigidPoseTrack {
 }
 
 /** A motor resists forces like a static body, but its geometry moves each frame. */
-export function rigidBodyHasFixedPose(body: RigidBodyDescription): boolean {
+export function rigidBodyHasFixedPose(body: Partial<RigidBodyDescription>): boolean {
   return body.motion === "static" && !body.prescribedMotion && !body.poseTrack && !body.motorAttachment && !body.kinematic;
 }
 
@@ -1061,6 +1066,16 @@ export function validateScene(scene: SceneDescription): string[] {
           || body.motorAttachment || scene.interaction?.entities.length) errors.push(`Invalid projectile launcher on ${body.id}`);
       }
       if(body.cuts){try{validateSolidBoxCuts(body.cuts);}catch(e){errors.push(String(e));}if(body.motion!=='static'||!(body.shape==='rounded-plate'||body.shape==='sphere'&&scene.systems?.fluid===false))errors.push('Solid cuts currently require static or prescribed rounded plates, or such spheres in a dry scene');}
+      if (body.springHingeZ) {
+        const h = body.springHingeZ;
+        if (body.motion !== "dynamic" || body.motorAttachment || body.poseTrack || body.prescribedMotion
+          || ![h.pivot_m?.x,h.pivot_m?.y,h.pivot_m?.z,h.stiffness_Nm_rad,h.damping_Nms_rad,h.limits_rad?.[0],h.limits_rad?.[1],h.neutral_rad ?? 0].every(Number.isFinite)
+          || h.stiffness_Nm_rad <= 0 || h.damping_Nms_rad < 0 || h.limits_rad[0] > 0 || h.limits_rad[1] < 0
+          || (h.neutral_rad ?? 0) < h.limits_rad[0] || (h.neutral_rad ?? 0) > h.limits_rad[1]
+          || h.limits_rad[0] >= h.limits_rad[1] || h.limits_rad[0] <= -Math.PI || h.limits_rad[1] >= Math.PI
+          || Math.abs(body.orientation.x) + Math.abs(body.orientation.y) > 1e-6) errors.push(`Invalid Z bearing on ${body.id}`);
+      }
+      if (body.finish !== undefined && !Object.hasOwn(workshopMaterials, body.finish)) errors.push(`Unknown rigid material ${body.finish}`);
       if (body.appearance !== undefined && !(body.appearance === 'bub' && body.shape === 'capsule')
         && !(['paddleboat-red', 'paddleboat-teal', 'paddleboat-wheel', 'seaweed'].includes(body.appearance) && body.shape === 'box')) errors.push(`Unsupported appearance for body ${body.id}`);
       if (body.motorAttachment) {

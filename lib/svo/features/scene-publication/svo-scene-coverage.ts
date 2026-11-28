@@ -12,7 +12,7 @@ import {
   internSvoPublication,
 } from "./svo-publication-cache";
 import { buildEnvironmentProxyCatalog, environmentProxyPrimitives, type EnvironmentProxyPrimitive } from "../../../core/voxel-environments";
-import { materialIdForRigidShape } from "../../../core/voxel-scene";
+import { materialIdForRigidBody } from "../../../core/voxel-scene";
 
 export const SVO_SCENE_COVERAGE_VERSION = 3;
 
@@ -229,7 +229,7 @@ export function buildSvoShippedSceneCoverage(): SvoShippedSceneCoverageReport {
       visibleOwnership: "analytic-rigid-body",
       collisionOwnership: "solver-rigid-body",
       lightingOwnership: "none",
-      materialId: materialIdForRigidShape(body.shape),
+      materialId: materialIdForRigidBody(body),
       ownerId,
       sourceKind: body.shape,
       defaultCameraPriority: true,

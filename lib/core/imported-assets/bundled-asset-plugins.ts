@@ -102,6 +102,10 @@ import header97 from "./metadata/tokyo-blade-right-2-volume.json";
 import header98 from "./metadata/tokyo-shopfront-closed-right-volume.json";
 import header99 from "./metadata/tokyo-cyclist-volume.json";
 import header100 from "./metadata/tokyo-vending-volume.json";
+import header101 from "./metadata/blue-moulin-volume.json";
+import header102 from "./metadata/heron-sand-mould-volume.json";
+import header103 from "./metadata/sandstone-baori-volume.json";
+import header104 from "./metadata/tidal-causeway-volume.json";
 
 export const bundledAssetPlugins = [
   { id: "alpine-lake", label: "Alpine Lake", sources: ["assets/alpine-lake/alpine-runtime.blend","assets/alpine-lake/alpine-shore-scree.blend"], assets: [
@@ -231,5 +235,11 @@ export const bundledAssetPlugins = [
       { "id":"tokyo-shopfront-closed-right","name":"Tokyo Shopfront Closed Right","meshUrl":"/assets/tokyo-rain/tokyo-shopfront-closed-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-shopfront-closed-right.fvx.gz", header: header98 as unknown as MeshVolumeHeader } },
       { "id":"tokyo-cyclist","name":"Tokyo Cyclist","meshUrl":"/assets/tokyo-rain/tokyo-cyclist.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-cyclist.fvx.gz", header: header99 as unknown as MeshVolumeHeader } },
       { "id":"tokyo-vending","name":"Tokyo Vending","meshUrl":"/assets/tokyo-rain/tokyo-vending.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-vending.fvx.gz", header: header100 as unknown as MeshVolumeHeader } },
+    ] },
+  { id: "water-in-motion", label: "Water In Motion", sources: [], assets: [
+      { "id":"blue-moulin","name":"Blue Moulin","sourceFiles":[], volume: { url: "/assets/water-in-motion/blue-moulin.fvx.gz", header: header101 as unknown as MeshVolumeHeader } },
+      { "id":"heron-sand-mould","name":"Heron Sand Mould","sourceFiles":[], volume: { url: "/assets/water-in-motion/heron-sand-mould.fvx.gz", header: header102 as unknown as MeshVolumeHeader } },
+      { "id":"sandstone-baori","name":"Sandstone Baori","sourceFiles":[], volume: { url: "/assets/water-in-motion/sandstone-baori.fvx.gz", header: header103 as unknown as MeshVolumeHeader } },
+      { "id":"tidal-causeway","name":"Tidal Causeway","sourceFiles":[], volume: { url: "/assets/water-in-motion/tidal-causeway.fvx.gz", header: header104 as unknown as MeshVolumeHeader } },
     ] },
 ] satisfies readonly AssetPlugin[];

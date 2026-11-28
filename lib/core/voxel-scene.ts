@@ -1,3 +1,4 @@
+import { workshopMaterials, type WorkshopMaterial } from "./workshop-materials";
 import { canonicalScene, rigidBodyHasFixedPose, type Quaternion, type RigidBodyDescription, type RigidShape, type SceneDescription, type Vec3 } from "./model";
 import { solidWorldForScene, type SolidWorldVoxelPatch } from
   "./solid-world";
@@ -19,7 +20,8 @@ export const VOXEL_MATERIAL_IDS = {
   white: 21,
   "rounded-plate":22,
   marble: 23,
-  obsidian: 24
+  obsidian: 24,
+  ...Object.fromEntries(Object.entries(workshopMaterials).map(([key, value]) => [key, value.id])) as Record<WorkshopMaterial, number>,
 } as const;
 
 export interface VoxelMaterial {
@@ -48,6 +50,11 @@ export interface VoxelMaterial {
  * They must not receive an sRGB-to-linear conversion when uploaded.
  */
 export const VOXEL_MATERIALS: ReadonlyArray<VoxelMaterial> = [
+  ...Object.entries(workshopMaterials).map(([key, m]): VoxelMaterial => ({
+    id: m.id, key: key as WorkshopMaterial, name: m.name, closure: "opaque", baseColorLinear: m.color,
+    emissiveLinear: [0, 0, 0], metallic: m.metallic, roughness: m.roughness, transmission: 0, ior: 1.45,
+    colorProvenance: "Authored solid material",
+  })),
   {id:VOXEL_MATERIAL_IDS["rounded-plate"],key:"rounded-plate",name:"Rounded clamp",closure:"opaque",baseColorLinear:[.24,.26,.29],emissiveLinear:[0,0,0],metallic:.3,roughness:.45,transmission:0,ior:1.45,colorProvenance:"Authored clamp neutral material"},
   {
     // Bridson, Fedkiw & Anderson 2002's ground: a pale grey stone, matte
@@ -243,6 +250,10 @@ export function materialIdForRigidShape(shape: RigidShape): number {
   return VOXEL_MATERIAL_IDS[shape];
 }
 
+export function materialIdForRigidBody(body: Pick<RigidBodyDescription, "shape" | "finish">): number {
+  return body.finish ? workshopMaterials[body.finish].id : materialIdForRigidShape(body.shape);
+}
+
 export function voxelMaterial(id: number): VoxelMaterial {
   const material = VOXEL_MATERIALS.find((entry) => entry.id === id);
   if (!material) throw new Error(`Unknown voxel material ID ${id}`);
@@ -404,7 +415,7 @@ function rigidSource(body: RigidBodyDescription, layout: SparseBrickLayoutPlan):
   const topologyRevisionHash = hashValue({
     bodyId: body.id,
     primitive,
-    materialId: materialIdForRigidShape(body.shape),
+    materialId: materialIdForRigidBody(body),
     voxelSize_m: layout.voxelSize_m,
     brickCells: layout.brickCells,
     conservativePadding_m: layout.conservativePadding_m
@@ -420,7 +431,7 @@ function rigidSource(body: RigidBodyDescription, layout: SparseBrickLayoutPlan):
   const worldExact = transformAabb(localExact, transform);
   const common = {
     id: `rigid:${body.id}`,
-    materialId: materialIdForRigidShape(body.shape),
+    materialId: materialIdForRigidBody(body),
     composition: "union" as const,
     candidate: candidateBounds(worldExact, layout.worldOrigin_m, layout.voxelSize_m, layout.brickSize_m, layout.conservativePadding_m)
   };

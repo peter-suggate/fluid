@@ -1,6 +1,11 @@
-import type {RigidBodyDescription} from './model';
+import { workshopMaterials } from "./workshop-materials";
+import { cupWallThickness_m } from "./scene-shape";
+import { rigidBodyHasFixedPose, type RigidBodyDescription } from './model';
 import {GPU_RIGID_BODY_CAPACITY} from './rigid-capacity';
 import {packRigidBodyCutAtlas,RIGID_BODY_CUT_ATLAS_WIDTH,solidBoxCutWGSL} from './solid-cuts';
+
+// Fixed cups are published by the static SVO. The signed wall distinguishes
+// those owners in the SVO pass while sharing the physical thickness with other paths.
 
 /** Stable renderer derivative of the same body-local cuts used by native
  * collision and shared picking. Updating a roster never changes the texture. */
@@ -12,9 +17,13 @@ export class RigidCutRenderAtlas {
   this.texture=device.createTexture({label:'Shared rigid surface cuts',size:[RIGID_BODY_CUT_ATLAS_WIDTH,1],format:'rgba32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
   this.view=this.texture.createView();this.setBodies([]);
  }
- setBodies(bodies:readonly Pick<RigidBodyDescription,'cuts'>[]):boolean{
-  const key=JSON.stringify(bodies.map(b=>b.cuts??[]));if(key===this.key)return false;
+ setBodies(bodies:readonly (Pick<RigidBodyDescription,'cuts'> & Partial<RigidBodyDescription>)[]):boolean{
+  const key=JSON.stringify(bodies.map(b=>[b.cuts,b.finish,b.shape==='cup' && rigidBodyHasFixedPose(b),b.shape==='cup'&&b.dimensions_m ? cupWallThickness_m(b.dimensions_m) : 0]));if(key===this.key)return false;
   const data=packRigidBodyCutAtlas(bodies,GPU_RIGID_BODY_CAPACITY);
+  bodies.forEach((b,i)=>{
+    data[4*i+2]=b.finish ? workshopMaterials[b.finish].id : 0;
+    data[4*i+3]=b.shape==="cup" && b.dimensions_m ? (rigidBodyHasFixedPose(b) ? -1 : 1)*cupWallThickness_m(b.dimensions_m) : 0;
+  });
   this.device.queue.writeTexture({texture:this.texture},data,{bytesPerRow:RIGID_BODY_CUT_ATLAS_WIDTH*16},[RIGID_BODY_CUT_ATLAS_WIDTH,1]);this.key=key;return true;
  }
  destroy():void{this.texture.destroy();}
@@ -36,6 +45,29 @@ fn roundedPlateSurfaceDistance(p:vec3f,half:vec3f,bodyIndex:u32)->f32{
  }return distance;
 }
 struct RoundedPlateSurfaceHit{t:f32,normal:vec3f}
+// The two cylinder walls, solid bottom, cavity floor, and annular rim are the
+// same surfaces as cupDistance_m. Both roots matter for rays inside the cup.
+fn cupSurfaceHit(o:vec3f,d:vec3f,r:f32,h:f32,index:u32)->RoundedPlateSurfaceHit{
+ let wall=abs(textureLoad(rigidSurfaceCuts,vec2i(i32(index),0),0).w);
+ let inner=r-wall;let floorY=-h+wall;var best=RoundedPlateSurfaceHit(1e20,vec3f(0,1,0));
+ let a=dot(d.xz,d.xz);let b=dot(o.xz,d.xz);
+ if(a>1e-12){
+  for(var j=0;j<2;j++){
+   let radius=select(r,inner,j==1);let low=select(-h,floorY,j==1);
+   let discr=b*b-a*(dot(o.xz,o.xz)-radius*radius);
+   if(discr<0.0){continue;}
+   for(var k=0;k<2;k++){let root=sqrt(discr);let t=(-b+select(-root,root,k==1))/a;let p=o+t*d;
+    if(t>1e-5&&t<best.t&&p.y>=low&&p.y<=h){best=RoundedPlateSurfaceHit(t,normalize(vec3f(p.x,0,p.z))*select(1.0,-1.0,j==1));}}
+  }
+ }
+ if(abs(d.y)>1e-9){
+  for(var j=0;j<3;j++){let y=select(select(-h,h,j==1),floorY,j==2);
+   let t=(y-o.y)/d.y;let p=o.xz+t*d.xz;let r2=dot(p,p);
+   if(t>1e-5&&t<best.t&&r2<=select(r*r,inner*inner,j==2)&&(j!=1||r2>=inner*inner)){
+    best=RoundedPlateSurfaceHit(t,vec3f(0,select(1.0,-1.0,j==0),0));}}
+ }
+ return best;
+}
 fn roundedPlateSurfaceCandidate(origin:vec3f,direction:vec3f,half:vec3f,bodyIndex:u32,t:f32,normal:vec3f,best:RoundedPlateSurfaceHit)->RoundedPlateSurfaceHit{
  let epsilon=max(2e-8,max(half.x,half.z)*2e-6);
  if(t<1e-6||t>=best.t){return best;}

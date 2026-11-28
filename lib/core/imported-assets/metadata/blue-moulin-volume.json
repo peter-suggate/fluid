@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "blue-moulin",
+  "origin": [
+    -3.0625,
+    -0.0625,
+    -2.5625
+  ],
+  "dimensions": [
+    200,
+    136,
+    168
+  ],
+  "cellSize": 0.03125,
+  "bandWidth": 0.09375,
+  "brickCount": 5368,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Folded blue ice 1",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.021,
+        0.14,
+        0.25
+      ]
+    },
+    {
+      "name": "Folded blue ice 2",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.04356521739130435,
+        0.17,
+        0.27652173913043476
+      ]
+    },
+    {
+      "name": "Folded blue ice 3",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.0661304347826087,
+        0.2,
+        0.3030434782608696
+      ]
+    },
+    {
+      "name": "Folded blue ice 4",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.08869565217391305,
+        0.23,
+        0.32956521739130434
+      ]
+    },
+    {
+      "name": "Folded blue ice 5",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.1112608695652174,
+        0.26,
+        0.35608695652173916
+      ]
+    },
+    {
+      "name": "Folded blue ice 6",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.13382608695652173,
+        0.29000000000000004,
+        0.3826086956521739
+      ]
+    },
+    {
+      "name": "Folded blue ice 7",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.15639130434782608,
+        0.32,
+        0.4091304347826087
+      ]
+    },
+    {
+      "name": "Folded blue ice 8",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.17895652173913043,
+        0.35,
+        0.43565217391304345
+      ]
+    },
+    {
+      "name": "Folded blue ice 9",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.20152173913043478,
+        0.38,
+        0.46217391304347827
+      ]
+    },
+    {
+      "name": "Folded blue ice 10",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.22408695652173913,
+        0.41,
+        0.4886956521739131
+      ]
+    },
+    {
+      "name": "Folded blue ice 11",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.24665217391304348,
+        0.44,
+        0.5152173913043478
+      ]
+    },
+    {
+      "name": "Folded blue ice 12",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.26921739130434785,
+        0.47000000000000003,
+        0.5417391304347826
+      ]
+    },
+    {
+      "name": "Folded blue ice 13",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.2917826086956522,
+        0.5,
+        0.5682608695652174
+      ]
+    },
+    {
+      "name": "Folded blue ice 14",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.31434782608695655,
+        0.53,
+        0.5947826086956521
+      ]
+    },
+    {
+      "name": "Folded blue ice 15",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3369130434782609,
+        0.56,
+        0.6213043478260869
+      ]
+    },
+    {
+      "name": "Folded blue ice 16",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.35947826086956525,
+        0.5900000000000001,
+        0.6478260869565218
+      ]
+    },
+    {
+      "name": "Folded blue ice 17",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3820434782608696,
+        0.62,
+        0.6743478260869565
+      ]
+    },
+    {
+      "name": "Folded blue ice 18",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.40460869565217394,
+        0.6499999999999999,
+        0.7008695652173913
+      ]
+    },
+    {
+      "name": "Folded blue ice 19",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.4271739130434783,
+        0.6799999999999999,
+        0.7273913043478262
+      ]
+    },
+    {
+      "name": "Folded blue ice 20",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.44973913043478264,
+        0.71,
+        0.7539130434782608
+      ]
+    },
+    {
+      "name": "Folded blue ice 21",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.472304347826087,
+        0.74,
+        0.7804347826086956
+      ]
+    },
+    {
+      "name": "Folded blue ice 22",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.49486956521739134,
+        0.7699999999999999,
+        0.8069565217391305
+      ]
+    },
+    {
+      "name": "Folded blue ice 23",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5174347826086957,
+        0.8,
+        0.8334782608695652
+      ]
+    },
+    {
+      "name": "Folded blue ice 24",
+      "roughness": 0.23,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.54,
+        0.83,
+        0.86
+      ]
+    }
+  ]
+}

@@ -19,6 +19,7 @@ import type { WidgetProvider } from "../../framework/widgets";
 import type { PaneId } from "../../core/session/session";
 import type { WidgetContext } from "../control-widgets/context";
 import { interactionEntityWidgets } from "../control-widgets/interaction-entity";
+import { waterSceneWidgets } from "../control-widgets/water-scenes";
 import { rigidMotorWidgets } from "../control-widgets/rigid-motor";
 import { ControlWidgetLayer, type WidgetViews } from "../control-widgets/ui";
 
@@ -72,7 +73,7 @@ export function FeatureSlot({ slot }: { readonly slot: string }) {
 }
 
 /** Everything in a scene that can be driven from an on-screen widget; a new kind is one more provider. */
-export const applicationWidgetProviders: readonly WidgetProvider<WidgetContext>[] = [interactionEntityWidgets, rigidMotorWidgets];
+export const applicationWidgetProviders: readonly WidgetProvider<WidgetContext>[] = [interactionEntityWidgets, rigidMotorWidgets, waterSceneWidgets];
 /** Bespoke widget renderers by `ControlWidget.view`; a widget without one is drawn channel by channel. */
 export const applicationWidgetViews: WidgetViews = {};
 

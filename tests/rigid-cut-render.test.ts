@@ -60,3 +60,31 @@ test('a sphere with local cuts rasters the same nearest visible surface as the s
   }finally{if(read.mapState==='mapped')read.unmap();read.destroy();for(const t of textures)t.destroy();depth.destroy();atlas.destroy();uniform.destroy();bodies.destroy();motion.destroy();}
  });
 });
+
+test("cup visibility resolves its cavity floor, inner wall and rim with the authored thickness", {skip:!process.env.WEBGPU_NODE_MODULE}, async()=>{
+  await withUniformDevice("hollow cup surfaces",async device=>{
+    const {rigidCutRenderWGSL}=await import("../lib/core/rigid-cut-render");
+    const atlas=new RigidCutRenderAtlas(device);
+    atlas.setBodies([{shape:"cup",motion:"dynamic",dimensions_m:{x:1,y:1,z:.1},finish:"brass"}]);
+    const output=device.createBuffer({size:80,usage:GPUBufferUsage.COPY_SRC|GPUBufferUsage.STORAGE});
+    const read=device.createBuffer({size:80,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+    try {
+      const module=device.createShaderModule({code:rigidCutRenderWGSL(0,0)+`
+        @group(0) @binding(1) var<storage,read_write> answers:array<vec4f>;
+        @compute @workgroup_size(5) fn main(@builtin(local_invocation_index) i:u32){
+          let origin=array<vec3f,5>(vec3f(0,2,0),vec3f(.95,2,0),vec3f(0,0,0),vec3f(2,0,0),vec3f(2,2,0));
+          let direction=array<vec3f,5>(vec3f(0,-1,0),vec3f(0,-1,0),vec3f(1,0,0),vec3f(-1,0,0),vec3f(0,-1,0));
+          let hit=cupSurfaceHit(origin[i],direction[i],1,.5,0u);answers[i]=vec4f(hit.normal,hit.t);
+        }`});
+      const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"main"}});
+      const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:atlas.view},{binding:1,resource:{buffer:output}}]});
+      const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
+      pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(1);pass.end();
+      encoder.copyBufferToBuffer(output,0,read,0,80);device.queue.submit([encoder.finish()]);await read.mapAsync(GPUMapMode.READ);
+      const values=new Float32Array(read.getMappedRange());
+      for(const [i,t] of [2.4,1.5,.9,1].entries())assert.ok(Math.abs(values[4*i+3]!-t)<1e-5);
+      assert.equal(values[8],-1);assert.equal(values[12],1);assert.ok(values[19]!>1e19);
+      read.unmap();
+    } finally {read.destroy();output.destroy();atlas.destroy();}
+  });
+});

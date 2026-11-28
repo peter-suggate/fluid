@@ -352,6 +352,7 @@ export class BrickEngine {
   private ahead?: { step: number; part1: GPUCommandBuffer; part2: GPUCommandBuffer; receipt: number };
   /** Live drops not yet added (queueDrop), each due on its step: the ring's words are written as a step is submitted. */
   private live: BrickDrop[] = [];
+  private liveInflow?: BrickSources["inflow"];
   /** The live edit's solidRestamp (static mask only). */
   private restamp?: BrickKernel;
   /**
@@ -880,11 +881,19 @@ export class BrickEngine {
     return buf;
   }
 
+  /** Placement and the gate are per-step ring data. The caller keeps the
+   * original nozzle footprint, schedule and delivery-volume budget. */
+  setInflow(inflow: NonNullable<BrickSources["inflow"]>) {
+    if (!this.options.sources?.inflow) throw new Error("A live nozzle requires a source at construction");
+    this.liveInflow = inflow;
+  }
+
   /** The scheduled drops with the live ones. */
   private ringSources(): BrickSources | undefined {
     const o = this.options;
-    if (!this.live.length) return o.sources;
-    const s = o.sources ?? brickNoSources(o.dt_s);
+    const scheduled = this.liveInflow && o.sources ? { ...o.sources, inflow: this.liveInflow } : o.sources;
+    if (!this.live.length) return scheduled;
+    const s = scheduled ?? brickNoSources(o.dt_s);
     return { ...s, drops: [...s.drops, ...this.live] };
   }
 

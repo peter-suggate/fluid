@@ -4683,6 +4683,10 @@ fn bodyHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->DryHit {
   let shape=i32(round(body.halfSizeShape.w)); var t=DRY_MISS; var normal=vec3f(0.0,1.0,0.0);var featureId=SVO_FEATURE_SMOOTH;
   if(shape>=6&&shape<=8){let boat=paddleboatHit(localOrigin,localDirection,shape);t=select(DRY_MISS,boat.t,boat.t<1e19);normal=boat.normal;}
   else if(shape==9){let weed=seaweedHit(localOrigin,localDirection);t=select(DRY_MISS,weed.t,weed.t<1e19);normal=weed.normal;}
+  else if(shape==4){
+    if(textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).w<0.0){return missHit();}
+    let cup=cupSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,body.halfSizeShape.y,bodyIndex);t=select(DRY_MISS,cup.t,cup.t<1e19);normal=cup.normal;
+  }
   else if(shape==10){let plate=roundedPlateSurfaceHit(localOrigin,localDirection,body.halfSizeShape.xyz,bodyIndex);t=select(DRY_MISS,plate.t,plate.t<1e19);normal=plate.normal;}
   else if(shape==5){let robot=bubHit(localOrigin,localDirection,body.halfSizeShape.xyz);t=select(DRY_MISS,robot.t,robot.t<1e19);normal=robot.normal;}
   else if(shape==0&&rigidSurfaceCutCount(bodyIndex)>0u){let sphere=cutSphereSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,bodyIndex);t=select(DRY_MISS,sphere.t,sphere.t<1e19);normal=sphere.normal;}
@@ -5539,7 +5543,7 @@ fn dryBodyPbrMaterialId(body:BodyGPU)->u32{
   let shape=i32(round(body.halfSizeShape.w));if(shape==10){return ${VOXEL_MATERIAL_IDS["rounded-plate"]}u;}if(shape==0){return ${VOXEL_MATERIAL_IDS.sphere}u;}if(shape==1){return ${VOXEL_MATERIAL_IDS.box}u;}if(shape==2){return ${VOXEL_MATERIAL_IDS.capsule}u;}return ${VOXEL_MATERIAL_IDS.cylinder}u;
 }
 fn dryResolvedMaterialId(hit:DryHit)->u32{
-  if((hit.materialId&0x80000000u)!=0u){return dryBodyPbrMaterialId(bodies[hit.materialId&0x7fffffffu]);}
+  if((hit.materialId&0x80000000u)!=0u){let i=hit.materialId&0x7fffffffu;let finish=u32(textureLoad(rigidSurfaceCuts,vec2i(i32(i),0),0).z);if(finish>0u){return finish;}if(i32(round(bodies[i].halfSizeShape.w))==4){return ${VOXEL_MATERIAL_IDS.cup}u;}return dryBodyPbrMaterialId(bodies[i]);}
   return hit.materialId;
 }
 fn dryPublishedMaterialValid(material:SvoMaterialRecord,index:u32)->bool{
@@ -5597,6 +5601,16 @@ fn dryEvaluateSurfaceMaterial(hit:DryHit,position:vec3f)->DrySurfaceMaterial {
   if((hit.materialId&0x80000000u)!=0u){if(bodies[hit.materialId&0x7fffffffu].halfSizeShape.w==9.0){roughness=SEAWEED_ROUGHNESS;}}
   var emission=material.emissiveRoughness.xyz;var metallic=material.surface.x;var shadingNormal=hit.normal;
   var specularF0=vec3f(svoMaterialDielectricF0(material));var specularWeight=material.surface.y;
+  if(materialId==${VOXEL_MATERIAL_IDS.saffron}u && hit.motionKind==DRY_GBUFFER_MOTION_RIGID && hit.ownerId<${GPU_RIGID_BODY_CAPACITY}u){
+    let b=bodies[hit.ownerId];let local=qinvWxyz(b.orientation,position-b.positionRadius.xyz);
+    // Yarn-dyed broad stripes with two fine pinstripes per repeat. Integrate
+    // the edge over one camera pixel so the pattern remains stable at distance.
+    let phase=abs(fract(local.z/.46+.5)-.5)*.46;
+    let footprint=clamp(hit.t*.001,.001,.018);
+    let broad=1.0-smoothstep(.063-footprint,.063+footprint,phase);
+    let pin=1.0-smoothstep(.006-footprint,.006+footprint,abs(phase-.092));
+    base=mix(base,vec3f(.82,.65,.36),max(broad,pin)*.91);
+  }
   if(!useBaseOverride&&(material.identity.w&SVO_MATERIAL_FLAG_SAMPLED_VOLUME)!=0u){
     let sampled=drySampledSurfacePbr(hit.ownerId,position);
     if(sampled.weight>0.0){base=sampled.baseColor;roughness=sampled.roughness;emission=sampled.emissive;metallic=sampled.metallic;specularF0=sampled.specularF0;specularWeight=sampled.specularWeight;}

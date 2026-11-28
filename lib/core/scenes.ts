@@ -1,3 +1,4 @@
+import { waterInMotion } from "./water-in-motion";
 import { createGalleonsScene, galleonsCamera } from "./galleons-scene";
 import { PADDLEBOATS_SCENE_ID, createPaddleboatsScene, paddleboatsCamera, paddleboatsWidgets } from "./paddleboats-scene";
 import { createInteractivePlayground } from "../interaction/playground";
@@ -1813,6 +1814,7 @@ export const SCENE_CATALOG: readonly SceneDefinition[] = Object.freeze([
     build: () => ({ ...createBackyardPoolPartyScene(pitch), sceneId: id }),
     camera: backyardPoolPartyCamera,
   })),
+  ...waterInMotion,
   defineScene({
     id: TOKYO_RAIN_ID,
     name: "Tokyo · rain after dark",

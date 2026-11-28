@@ -2,7 +2,7 @@ import { rasterLightValues, rasterSpotLightEligible, RASTER_MAX_SPOT_LIGHTS } fr
 import { SVO_LIGHT_RECORD_WORDS, SVO_LIGHT_KINDS } from "../../contracts/svo-light-abi";
 import type { SceneDescription } from "../../../core/model";
 import { solidWorldForScene, type SolidWorld, type SolidWorldPage } from "../../../core/solid-world";
-import { materialIdForRigidShape, VOXEL_MATERIAL_IDS } from "../../../core/voxel-scene";
+import { materialIdForRigidBody, VOXEL_MATERIAL_IDS } from "../../../core/voxel-scene";
 import type { SparseVoxelDrySceneData } from "../../contracts/scene-publication";
 import { SVO_MATERIAL_FLAGS, SVO_MATERIAL_RECORD_WORDS } from "../../contracts/svo-material-abi";
 import { SVO_PRIMITIVE_RECORD_STRIDE_BYTES } from "../../contracts/svo-primitive-abi";
@@ -46,7 +46,7 @@ export function publishOpaqueSurfaceCapability(
       && (materials[offset + 23]! & (SVO_MATERIAL_FLAGS.opaque | SVO_MATERIAL_FLAGS.dielectric)) === SVO_MATERIAL_FLAGS.opaque;
   };
   if (![...ids, VOXEL_MATERIAL_IDS.terrain].every(opaque)) return false;
-  for (const body of scene.rigidBodies) if (!opaque(materialIdForRigidShape(body.shape))) return false;
+  for (const body of scene.rigidBodies) if (!opaque(materialIdForRigidBody(body))) return false;
   const stride = SVO_PRIMITIVE_RECORD_STRIDE_BYTES / 4;
   if (primitives.length % stride !== 0) return false;
   for (let offset = 0; offset < primitives.length; offset += stride) {

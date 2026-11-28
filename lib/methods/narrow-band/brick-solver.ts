@@ -20,13 +20,13 @@
  *   in its solid voxels alone is taken in place. The setup's own mask folds
  *   the edit (the same SolidWorld the editor's hit test reads), its rewritten
  *   words go up, and the engine restamps the bricks the changed cells reach
- *   (BrickEngine.restampStatics) between two steps. Any other scene change is
- *   refused here (applySceneUniforms answers false), and the renderer rebuilds,
- *   as it did before this solver adopted anything live.
+ *   (BrickEngine.restampStatics) between two steps. Nozzle position, gate and
+ *   bearing settings reach the next step through the source ring and body roster.
+ *   Changes to the allocation or initial state require a rebuild.
  */
 import type { GPUSolverInstance, InjectedLiquidBall } from "../../core/method-contract";
 import { liveFluidEditRefusal, type LiveFluidEdit, type LiveFluidEditResult } from "../../core/live-fluid-edit";
-import { brickLiveDrop } from "./brick-source";
+import { brickLiveDrop, brickSources } from "./brick-source";
 import { brickDropRefusal } from "./brick-scene";
 import type { GPUFluidParticleSource } from "../../core/webgpu-particle-overlay";
 import { narrowBandSiteAxis, type NarrowBandSurfaceSamples } from "../uniform/uniform-narrow-band-sites";
@@ -86,6 +86,38 @@ export function sceneDiffersInSolidsAlone(scene: SceneDescription, running: Scen
     if (field === "solidVoxels") continue;
     if (!Object.hasOwn(running, field)) return false;
     if (scene[field] !== running[field] && JSON.stringify(scene[field]) !== JSON.stringify(running[field])) return false;
+  }
+  return true;
+}
+
+/** Controls consumed by the next step, with the existing geometry, body roster,
+ * source speed, time window and allocation unchanged. Document clones may
+ * reconstruct equal subtrees, as happens across the renderer worker boundary. */
+export function brickControlsChanged(scene: SceneDescription, running: SceneDescription): boolean {
+  const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+  const fluidChanged = !same(scene.fluid, running.fluid);
+  const bodiesChanged = !same(scene.rigidBodies, running.rigidBodies);
+  if (!fluidChanged && !bodiesChanged) return false;
+  if (!same(scene.solidVoxels, running.solidVoxels)) return false;
+  const restored = { ...scene, fluid: running.fluid, rigidBodies: running.rigidBodies };
+  if (!sceneDiffersInSolidsAlone(restored, running)) return false;
+
+  if (fluidChanged) {
+    const flow = scene.fluid.inflow, previous = running.fluid.inflow;
+    if (!flow || !previous || !same({ ...scene.fluid, inflow: previous }, running.fluid)) return false;
+    const { center_m: _center, enabled: _gate, ...delivery } = flow;
+    const { center_m: _oldCenter, enabled: _oldGate, ...oldDelivery } = previous;
+    if (!same(delivery, oldDelivery)) return false;
+  }
+  if (bodiesChanged) {
+    if (scene.rigidBodies.length !== running.rigidBodies.length) return false;
+    for (const [i, body] of scene.rigidBodies.entries()) {
+      const previous = running.rigidBodies[i]!;
+      if (same(body, previous)) continue;
+      if (!body.springHingeZ || !previous.springHingeZ) return false;
+      if (!same(body.springHingeZ.pivot_m, previous.springHingeZ.pivot_m)) return false;
+      if (!same({ ...body, springHingeZ: previous.springHingeZ }, previous)) return false;
+    }
   }
   return true;
 }
@@ -397,8 +429,20 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
    */
   applySceneUniforms(scene: SceneDescription): void | false {
     if (scene === this.scene) return;
-    const mask = this.options.setup.staticMask;
-    if (!mask || !this.scene || this.info.simulationFailure || !sceneDiffersInSolidsAlone(scene, this.scene)) return false;
+    const setup = this.options.setup, mask = setup.staticMask;
+    if (!this.scene || this.info.simulationFailure) return false;
+    if (brickControlsChanged(scene, this.scene)) {
+      if (scene.fluid.inflow && JSON.stringify(scene.fluid.inflow) !== JSON.stringify(this.scene.fluid.inflow)) {
+        // A nozzle initially disabled may not have a delivery-volume budget.
+        if (!setup.sources?.inflow || setup.sources.inflow.inflow.enabled === false) return false;
+        const nozzle = brickSources(scene, setup)?.inflow;
+        if (!nozzle) return false;
+        this.brickEngine.setInflow(nozzle);
+      }
+      this.scene = scene;
+      return;
+    }
+    if (!mask || !sceneDiffersInSolidsAlone(scene, this.scene)) return false;
     // An open world's mask is its widened box scene's: never folded live (the rebuild refuses the voxels, validateScene).
     if (this.options.setup.openSides) return false;
     // A sculpt cut of the ground: the rebuild takes it (the brick engine refuses it, brickSceneSetup's gap).

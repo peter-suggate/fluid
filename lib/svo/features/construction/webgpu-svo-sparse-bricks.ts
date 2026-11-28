@@ -132,7 +132,7 @@ import { planSparseSceneDomain } from "../../../core/sparse-scene-domain";
 import { SCENE_ENVIRONMENT_OWNER_BASE } from "../../../core/webgpu-rigid-body";
 import { BATH_SOLID_DISTANCE_WGSL } from "../../../core/voxel-bath";
 import { sweptFlumeSurfaceWGSL } from "../../../core/swept-flume-surface";
-import { VOXEL_MATERIAL_IDS, materialIdForRigidShape } from "../../../core/voxel-scene";
+import { VOXEL_MATERIAL_IDS, materialIdForRigidBody } from "../../../core/voxel-scene";
 import { buildEnvironmentProxyCatalog, environmentProxyPrimitives, type EnvironmentProxyCatalog, type EnvironmentProxyPrimitive } from "../../../core/voxel-environments";
 import {
   SparseSceneProxyVoxelizer,
@@ -779,7 +779,7 @@ function staticRigidBodiesStamp(bodies: SceneDescription["rigidBodies"]): string
 function sparseScenePrimitiveForRigidBody(body: RigidBodyDescription, ownerId: number): SparseScenePrimitive {
   const center = [body.position_m.x, body.position_m.y, body.position_m.z] as const;
   const orientation = [body.orientation.x, body.orientation.y, body.orientation.z, body.orientation.w] as const;
-  const materialId = materialIdForRigidShape(body.shape);
+  const materialId = materialIdForRigidBody(body);
   if(body.shape === "rounded-plate")return {kind:"field-program",center,orientation,materialId,ownerId,
     envelopeRadii:[body.dimensions_m.x+body.dimensions_m.y,body.dimensions_m.y,body.dimensions_m.z+body.dimensions_m.y],
     program:{result:0,boxCuts:body.cuts,ops:[{op:"rounded-box",out:0,parameters:{a:body.dimensions_m.x,b:0,c:body.dimensions_m.z,d:body.dimensions_m.y}}]}};

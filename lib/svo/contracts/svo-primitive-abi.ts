@@ -21,7 +21,7 @@ import {
   cupDistanceWgsl,
   cupWallThickness_m,
 } from "../../core/scene-shape";
-import { materialIdForRigidShape } from "../../core/voxel-scene";
+import { materialIdForRigidBody } from "../../core/voxel-scene";
 import {
   SVO_CLUSTER_LOBE_MAXIMUM_ANISOTROPY,
   SVO_CLUSTER_LOBE_MAXIMUM_COUNT,
@@ -1244,10 +1244,10 @@ export function unpackSvoPrimitiveRecords(packed: Uint32Array): SvoPrimitiveDesc
 
 /** Map the repository's existing rigid dimension semantics into the render ABI. */
 export function svoPrimitiveForRigidBody(
-  body: Pick<RigidBodyDescription, "shape" | "dimensions_m" | "position_m" | "orientation" | "cuts">,
+  body: Pick<RigidBodyDescription, "shape" | "dimensions_m" | "position_m" | "orientation" | "cuts" | "finish">,
   primitiveId: number,
   ownerId: number,
-  materialId = materialIdForRigidShape(body.shape),
+  materialId = materialIdForRigidBody(body),
 ): Exclude<SvoPrimitiveDescriptor, SvoEllipsoidPrimitive> {
   const identity = { primitiveId, materialId, ownerId, center_m: { ...body.position_m } };
   if(body.shape === "rounded-plate")return canonicalSvoPrimitive({...identity,kind:"field-program",orientation:{...body.orientation},

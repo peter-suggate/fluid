@@ -1,3 +1,4 @@
+import { workshopMaterials } from "./workshop-materials";
 import { ROUNDED_PLATE_RENDER_TAG } from "./rigid-cut-render";
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
 import { RIGID_MOTOR_FLOATS, rigidMotorWGSL, rigidControlOwnerId, rigidMotorStrength, updateRigidMotorDrive, type RigidMotorDrive } from "./rigid-motor";
@@ -106,7 +107,15 @@ export function rigidMotorRecords(descriptions: readonly RigidBodyDescription[],
       const drive=drives[index];if(!drive)throw new Error(`Missing motor drive for ${description.id}`);
       motorData.set([m.pivot_m.x,m.pivot_m.y,m.pivot_m.z,parent+1,m.offset_m.x,m.offset_m.y,m.offset_m.z,m.phase_rad + drive.phaseOffset_rad,
         m.axis.x,m.axis.y,m.axis.z,m.angularSpeed_rad_s * drive.strength,m.orientation.w,m.orientation.x,m.orientation.y,m.orientation.z,m.startTime_s,m.rampUp_s,0,0],at);}
+    const hinge = description.springHingeZ;
+    if (hinge) {
+      const p = description.position_m, a = hinge.pivot_m;
+      motorData.set([a.x, a.y, a.z, -1, p.x-a.x, p.y-a.y, p.z-a.z,
+        2*Math.atan2(description.orientation.z,description.orientation.w),
+        hinge.stiffness_Nm_rad, hinge.damping_Nms_rad, ...hinge.limits_rad, hinge.neutral_rad ?? 0], at);
+    }
     if (description.launcher) motorData[at + 18] = 1;
+    if(description.finish && !skin) { motorData[at+19] = 1; motorData.set(workshopMaterials[description.finish].color, at+20); }
     if(skin)motorData.set([...skin.half,skin.shape],at+20);
     motorData.set(axles[index]!,at+RIGID_MOTOR_AXLE_FLOAT);
   });
@@ -584,6 +593,9 @@ fn editedTerrainContact(body:ptr<function,RigidBody>,index:u32){
 ${solidWorldContact ? rigidSolidWorldContactWGSL(solidWorldContact) : ""}
 fn solveBodyPair(aIndex: u32,bIndex: u32) {
   if(motors[aIndex].pivotParent.w>.5||motors[bIndex].pivotParent.w>.5){return;}
+  // The swept spheres of pinned mechanisms overlap even when their actual
+  // surfaces clear. Their axle constraints and end stops govern motion.
+  if(motors[aIndex].pivotParent.w < -0.5 && motors[bIndex].pivotParent.w < -0.5){return;}
   var a=rigidLocal[aIndex];var b=rigidLocal[bIndex];let rho=max(params.step.y,1e-9);
   let inverseA=a.inverseMassInertia.x/rho;let inverseB=b.inverseMassInertia.x/rho;let inverseTotal=inverseA+inverseB;
   if(inverseTotal<=0.0){return;}
@@ -607,7 +619,7 @@ fn publish(index: u32) {
   let body=bodies[index];let physicalShape=rigidShapeTag(body);let shape=select(physicalShape,-physicalShape-1,physicalShape<0);
   let skin=motors[index].renderHalfShape;
   let half=select(rigidShapeRenderHalf(shape,body.dimensions.xyz),skin.xyz,skin.w>0.0);
-  let color=select(rigidShapePalette(shape),vec3f(.044,.048,.054),motors[index].timing.z>0.5);
+  let color=select(select(rigidShapePalette(shape),skin.xyz,motors[index].timing.w>0.5),vec3f(.044,.048,.054),motors[index].timing.z>0.5);
   renderBodies[index]=RenderBody(vec4f(body.positionShape.xyz,select(body.dimensions.w,length(half),skin.w>0.0)),vec4f(half,select(select(f32(shape),${ROUNDED_PLATE_RENDER_TAG}.0,shape==5),skin.w,skin.w>0.0)),body.orientation,vec4f(color,body.material.w));
 }
 fn motionQuaternionXyzw(qWxyz:vec4f)->vec4f{return vec4f(qWxyz.yzw,qWxyz.x);}
@@ -624,7 +636,7 @@ fn publishMotion(index:u32,previousBody:RigidBody,currentBody:RigidBody,dt:f32){
   let old=rigidMotion[index];let generation=bitcast<u32>(currentBody.material.y);let previousGeneration=old.publication.x;
   let currentQ=svoPrimitiveMotionQuaternionNormalize(motionQuaternionXyzw(currentBody.orientation));var previousQ=svoPrimitiveMotionQuaternionNormalize(motionQuaternionXyzw(previousBody.orientation));var flags=0u;
   if(dot(previousQ,currentQ)<0.0){previousQ=-previousQ;flags|=SVO_PRIMITIVE_MOTION_SHORTEST_FLIP;}
-  let deltaPosition=currentBody.positionShape.xyz-previousBody.positionShape.xyz;let rotationDot=clamp(abs(dot(previousQ,currentQ)),0.0,1.0);let angularDisplacement=2.0*acos(rotationDot);let skinRadius=length(motors[index].renderHalfShape.xyz);let radius=max(max(currentBody.dimensions.w,skinRadius),1e-6);let maximumDisplacement=length(deltaPosition)+2.0*radius*sin(.5*angularDisplacement);let motionLimit=min(.5,2.0*max(params.coupling.w,1e-6));
+  let deltaPosition=currentBody.positionShape.xyz-previousBody.positionShape.xyz;let rotationDot=clamp(abs(dot(previousQ,currentQ)),0.0,1.0);let angularDisplacement=2.0*acos(rotationDot);let skinRadius=select(0.0,length(motors[index].renderHalfShape.xyz),motors[index].renderHalfShape.w>0.0);let radius=max(max(currentBody.dimensions.w,skinRadius),1e-6);let maximumDisplacement=length(deltaPosition)+2.0*radius*sin(.5*angularDisplacement);let motionLimit=min(.5,2.0*max(params.coupling.w,1e-6));
   let generationContinuous=generation!=0u&&generation==previousGeneration;let revisionContinuous=generationContinuous&&motionTransformMatches(old,previousBody);let teleport=maximumDisplacement>motionLimit;let valid=dt>1e-8&&generationContinuous&&revisionContinuous&&!teleport;
   if(valid){flags|=SVO_PRIMITIVE_MOTION_VALID;}if(length(deltaPosition)<=1e-8&&angularDisplacement<=1e-8){flags|=SVO_PRIMITIVE_MOTION_STATIC;}if(revisionContinuous){flags|=SVO_PRIMITIVE_MOTION_REVISION_CONTINUOUS;}if(generationContinuous){flags|=SVO_PRIMITIVE_MOTION_GENERATION_CONTINUOUS;}if(teleport){flags|=SVO_PRIMITIVE_MOTION_TELEPORT;}
   let previousRevision=old.identityRevision.z;let currentRevision=previousRevision+1u;let linearVelocity=select(vec3f(0.0),currentBody.linearVelocity.xyz,valid);let angularVelocity=select(vec3f(0.0),currentBody.angularVelocity.xyz,valid);let shape=i32(round(currentBody.positionShape.w));
@@ -712,6 +724,27 @@ fn rigidKicked(index:u32,count:u32)->RigidBody{
   let drag=-.5*rho*select(params.coupling.y,0.0,pressureCoupled)*3.141592653589793*body.dimensions.w*body.dimensions.w*immersed*speed*relative;
   let buoyancy=select(-rho*displaced*params.gravity.xyz,vec3f(0),pressureCoupled);
   let added=select(params.coupling.z*rho*displaced,0.0,pressureCoupled);
+  // A counterbalanced Z bearing supports the dry weight. Fluid force has
+  // both its moment about the body centre and the lever arm to the axle.
+  let bearing=motors[index];
+  if(bearing.pivotParent.w < -0.5){
+    let pivot=bearing.pivotParent.xyz;let arm=body.positionShape.xyz-pivot;
+    let spring=bearing.axisSpeed;let rest=bearing.offsetPhase.w;
+    let raw=2.0*atan2(body.orientation.w,body.orientation.x)-rest;
+    let theta=atan2(sin(raw),cos(raw));
+    let inertia=rho/max(body.inverseMassInertia.w,1e-9)+mass*dot(arm.xy,arm.xy);
+    let moment=angularImpulse.z+cross(arm,impulse+(drag+buoyancy)*dt).z;
+    let omega=(inertia*body.angularVelocity.z+moment-spring.x*(theta-bearing.orientation.x)*dt)/(inertia+spring.y*dt);
+    let next=clamp(theta+dt*omega,spring.z,spring.w);
+    let q=vec4f(cos(.5*next),0,0,sin(.5*next));
+    let constrainedPosition=pivot+qRotate(q,bearing.offsetPhase.xyz);
+    // rigidIntegrated uses a normalised Euler quaternion step.
+    let rate=2.0*tan(.5*(next-theta))/dt;
+    body.linearVelocity=vec4f((constrainedPosition-body.positionShape.xyz)/dt,body.linearVelocity.w);
+    body.angularVelocity=vec4f(0,0,rate,body.angularVelocity.w);
+    body.angularMomentumRestitution=vec4f(0,0,rate*rho/max(body.inverseMassInertia.w,1e-9),body.angularMomentumRestitution.w);
+    return body;
+  }
   let acceleration=(mass*params.gravity.xyz+impulse/max(dt,1e-8)+drag+buoyancy)/max(mass+added,1e-8);
   body.linearVelocity=vec4f(body.linearVelocity.xyz+acceleration*dt,body.linearVelocity.w);
   body.angularMomentumRestitution=vec4f(body.angularMomentumRestitution.xyz+angularImpulse,body.angularMomentumRestitution.w);
@@ -820,6 +853,24 @@ fn integrate(@builtin(global_invocation_id) id: vec3u) {
   // the host's to place) is not written here, whatever a pair did to its copy.
   let owned=select(1u<<thread,group&movable,movable!=0u);
   for(var index=0u;index<${GPU_RIGID_BODY_CAPACITY}u;index++){if(index>=count){break;}if(((owned>>index)&1u)==0u){continue;}
+    // The pin removes translation and tilt after the contact iterations too.
+    // A broad-phase sphere touching a neighbour cannot displace a fixed axle.
+    let bearing=motors[index];
+    if(bearing.pivotParent.w < -0.5 && rigidIsDynamic(rigidLocal[index])){
+      var b=rigidLocal[index];let prev=bodies[index];
+      let rest=bearing.offsetPhase.w;
+      let raw=2.0*atan2(b.orientation.w,b.orientation.x)-rest;
+      let theta=clamp(atan2(sin(raw),cos(raw)),bearing.axisSpeed.z,bearing.axisSpeed.w);
+      let rot=vec4f(cos(theta*.5),0,0,sin(theta*.5));
+      b.positionShape=vec4f(bearing.pivotParent.xyz+qRotate(rot,bearing.offsetPhase.xyz),b.positionShape.w);
+      b.orientation=vec4f(cos(.5*(theta+rest)),0,0,sin(.5*(theta+rest)));
+      b.linearVelocity=vec4f((b.positionShape.xyz-prev.positionShape.xyz)/dt,b.linearVelocity.w);
+      let oldAngle=2.0*atan2(prev.orientation.w,prev.orientation.x);
+      let delta=theta+rest-oldAngle;let rate=atan2(sin(delta),cos(delta))/dt;
+      b.angularVelocity=vec4f(0,0,rate,b.angularVelocity.w);
+      b.angularMomentumRestitution=vec4f(0,0,rate*params.step.y/max(b.inverseMassInertia.w,1e-9),b.angularMomentumRestitution.w);
+      rigidLocal[index]=b;
+    }
     rigidGatherCommit(index,count);
     let previous=bodies[index];bodies[index]=rigidLocal[index];
     publish(index);publishMotion(index,previous,rigidLocal[index],dt);
@@ -1119,10 +1170,11 @@ export class WebGPURigidBodySystem {
       c[o + 13] = body.held ? 1 : 0;
     }
   }
+  private hingeSignature = "";
   private uploadBodies(bodies: readonly RigidBodyState[]) {
     const active = bodies.slice(0, GPU_RIGID_BODY_CAPACITY);
     const ids = active.map((body) => body.description.id);
-    const structural = active.map((body) => JSON.stringify([body.description.shape,body.description.dimensions_m,body.description.density_kg_m3,body.description.restitution,body.description.friction,body.description.motion,body.description.renderHidden,body.description.fluidBoundary,body.description.motorAttachment,body.description.appearance]));
+    const structural = active.map((body) => JSON.stringify([body.description.shape,body.description.dimensions_m,body.description.density_kg_m3,body.description.restitution,body.description.friction,body.description.motion,body.description.renderHidden,body.description.fluidBoundary,body.description.motorAttachment,body.description.appearance,body.description.finish]));
     const authored = active.map((body) => JSON.stringify([body.description.position_m,body.description.orientation,body.description.linearVelocity_m_s,body.description.angularVelocity_rad_s]));
     const commands = active.map((body) => JSON.stringify([body.position_m,body.orientation,body.linearVelocity_m_s,body.angularVelocity_rad_s,Boolean(body.held)]));
     const sameBodies = JSON.stringify([ids,structural,authored,commands]) === JSON.stringify([this.bodyIds,this.structuralSignatures,this.authoredTransformSignatures,this.commandSignatures]);
@@ -1131,7 +1183,9 @@ export class WebGPURigidBodySystem {
       const parent = m && active.find(candidate => candidate.description.id === m.parentId);
       return rigidMotorStrength(parent ? parent.description : body.description, m?.channel);
     });
-    if (sameBodies && JSON.stringify(strengths) === JSON.stringify(this.motorStrengths)) return;
+    const hinges = JSON.stringify(active.map(body => body.description.springHingeZ ?? null));
+    if (sameBodies && hinges === this.hingeSignature && JSON.stringify(strengths) === JSON.stringify(this.motorStrengths)) return;
+    this.hingeSignature = hinges;
     this.motorStrengths = strengths;
     this.selectionOwners = active.map(body => ids.indexOf(rigidControlOwnerId(body.description)));
     const nextDrives = new Map<string, RigidMotorDrive>();
@@ -1181,7 +1235,7 @@ export class WebGPURigidBodySystem {
       stateWords[o+29]=nextMotionGenerations[index];
       const half = sceneShapeRenderHalfExtent_m(body.description.shape, d);
       const skin=rigidAppearanceSkin(body.description), renderHalf=skin?.half??half;
-      render.set([body.position_m.x,body.position_m.y,body.position_m.z,skin?.radius??state[o+7],renderHalf[0],renderHalf[1],renderHalf[2],skin?.shape??(body.description.shape==="rounded-plate"?ROUNDED_PLATE_RENDER_TAG:shape),q.w,q.x,q.y,q.z,...(body.description.launcher ? [.044,.048,.054] : palette[shape]),selection],index*GPU_RIGID_RENDER_FLOATS);
+      render.set([body.position_m.x,body.position_m.y,body.position_m.z,skin?.radius??state[o+7],renderHalf[0],renderHalf[1],renderHalf[2],skin?.shape??(body.description.shape==="rounded-plate"?ROUNDED_PLATE_RENDER_TAG:shape),q.w,q.x,q.y,q.z,...(body.description.launcher ? [.044,.048,.054] : body.description.finish ? workshopMaterials[body.description.finish].color : palette[shape]),selection],index*GPU_RIGID_RENDER_FLOATS);
       const volume = primitiveVolume(body.description.shape, body.description.dimensions_m);
       const waterline = this.scene.container.fillFraction * this.scene.container.height_m;
       if (body.description.shape === "sphere") {

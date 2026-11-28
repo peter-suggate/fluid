@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "sandstone-baori",
+  "origin": [
+    -4.0625,
+    -0.0625,
+    -4.0625
+  ],
+  "dimensions": [
+    264,
+    88,
+    264
+  ],
+  "cellSize": 0.03125,
+  "bandWidth": 0.09375,
+  "brickCount": 8228,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Ochre sandstone 1",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.27,
+        0.105,
+        0.045
+      ]
+    },
+    {
+      "name": "Ochre sandstone 2",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.29434782608695653,
+        0.12130434782608696,
+        0.05347826086956522
+      ]
+    },
+    {
+      "name": "Ochre sandstone 3",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.31869565217391305,
+        0.1376086956521739,
+        0.06195652173913044
+      ]
+    },
+    {
+      "name": "Ochre sandstone 4",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.34304347826086956,
+        0.15391304347826087,
+        0.07043478260869565
+      ]
+    },
+    {
+      "name": "Ochre sandstone 5",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3673913043478261,
+        0.17021739130434782,
+        0.07891304347826086
+      ]
+    },
+    {
+      "name": "Ochre sandstone 6",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.3917391304347826,
+        0.1865217391304348,
+        0.08739130434782609
+      ]
+    },
+    {
+      "name": "Ochre sandstone 7",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.4160869565217391,
+        0.20282608695652174,
+        0.09586956521739129
+      ]
+    },
+    {
+      "name": "Ochre sandstone 8",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.4404347826086956,
+        0.21913043478260869,
+        0.10434782608695653
+      ]
+    },
+    {
+      "name": "Ochre sandstone 9",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.46478260869565213,
+        0.23543478260869566,
+        0.11282608695652174
+      ]
+    },
+    {
+      "name": "Ochre sandstone 10",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.48913043478260865,
+        0.25173913043478263,
+        0.12130434782608696
+      ]
+    },
+    {
+      "name": "Ochre sandstone 11",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5134782608695652,
+        0.26804347826086955,
+        0.12978260869565217
+      ]
+    },
+    {
+      "name": "Ochre sandstone 12",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5378260869565217,
+        0.2843478260869565,
+        0.13826086956521738
+      ]
+    },
+    {
+      "name": "Ochre sandstone 13",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5621739130434782,
+        0.3006521739130435,
+        0.1467391304347826
+      ]
+    },
+    {
+      "name": "Ochre sandstone 14",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.5865217391304347,
+        0.3169565217391304,
+        0.15521739130434783
+      ]
+    },
+    {
+      "name": "Ochre sandstone 15",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.6108695652173912,
+        0.3332608695652174,
+        0.16369565217391305
+      ]
+    },
+    {
+      "name": "Ochre sandstone 16",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.6352173913043477,
+        0.34956521739130436,
+        0.1721739130434783
+      ]
+    },
+    {
+      "name": "Ochre sandstone 17",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.6595652173913042,
+        0.3658695652173913,
+        0.1806521739130435
+      ]
+    },
+    {
+      "name": "Ochre sandstone 18",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.6839130434782609,
+        0.38217391304347825,
+        0.18913043478260871
+      ]
+    },
+    {
+      "name": "Ochre sandstone 19",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.7082608695652173,
+        0.3984782608695652,
+        0.19760869565217393
+      ]
+    },
+    {
+      "name": "Ochre sandstone 20",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.7326086956521739,
+        0.41478260869565214,
+        0.20608695652173914
+      ]
+    },
+    {
+      "name": "Ochre sandstone 21",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.7569565217391304,
+        0.4310869565217391,
+        0.21456521739130435
+      ]
+    },
+    {
+      "name": "Ochre sandstone 22",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.7813043478260869,
+        0.4473913043478261,
+        0.22304347826086957
+      ]
+    },
+    {
+      "name": "Ochre sandstone 23",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.8056521739130434,
+        0.463695652173913,
+        0.23152173913043478
+      ]
+    },
+    {
+      "name": "Ochre sandstone 24",
+      "roughness": 0.8,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.83,
+        0.48,
+        0.24
+      ]
+    }
+  ]
+}

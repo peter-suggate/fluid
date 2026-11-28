@@ -20,7 +20,7 @@ const APPEARANCE_ACCENT: Partial<Record<NonNullable<RigidBodyDescription["appear
 export const rigidMotorWidgets: WidgetProvider<WidgetContext> = {
   id: "rigid-motor",
   widgets({ scene }) {
-    const owners = new Set(scene.rigidBodies.flatMap(body => body.motorAttachment ? [body.motorAttachment.parentId] : []));
+    const owners = new Set(scene.rigidBodies.flatMap(body => body.motorAttachment?.angularSpeed_rad_s ? [body.motorAttachment.parentId] : []));
     return scene.rigidBodies.filter(body => owners.has(body.id) && !body.motorAttachment).map((body): ControlWidget => ({
       id: `${PREFIX}${body.id}`,
       target: `body:${body.id}`,

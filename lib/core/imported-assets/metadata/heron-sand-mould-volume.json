@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "heron-sand-mould",
+  "origin": [
+    -3.046875,
+    -0.046875,
+    -2.296875
+  ],
+  "dimensions": [
+    264,
+    56,
+    200
+  ],
+  "cellSize": 0.0234375,
+  "bandWidth": 0.0703125,
+  "brickCount": 4970,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Graphite casting sand 1",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.018,
+        0.016,
+        0.014
+      ]
+    },
+    {
+      "name": "Graphite casting sand 2",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.025818181818181817,
+        0.021636363636363638,
+        0.017636363636363638
+      ]
+    },
+    {
+      "name": "Graphite casting sand 3",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.03363636363636363,
+        0.027272727272727275,
+        0.021272727272727273
+      ]
+    },
+    {
+      "name": "Graphite casting sand 4",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.04145454545454545,
+        0.03290909090909091,
+        0.02490909090909091
+      ]
+    },
+    {
+      "name": "Graphite casting sand 5",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.049272727272727274,
+        0.03854545454545455,
+        0.028545454545454547
+      ]
+    },
+    {
+      "name": "Graphite casting sand 6",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.05709090909090908,
+        0.04418181818181818,
+        0.032181818181818186
+      ]
+    },
+    {
+      "name": "Graphite casting sand 7",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.0649090909090909,
+        0.04981818181818182,
+        0.03581818181818182
+      ]
+    },
+    {
+      "name": "Graphite casting sand 8",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.07272727272727272,
+        0.05545454545454546,
+        0.03945454545454546
+      ]
+    },
+    {
+      "name": "Graphite casting sand 9",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.08054545454545455,
+        0.06109090909090909,
+        0.04309090909090909
+      ]
+    },
+    {
+      "name": "Graphite casting sand 10",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.08836363636363635,
+        0.06672727272727273,
+        0.04672727272727272
+      ]
+    },
+    {
+      "name": "Graphite casting sand 11",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.09618181818181817,
+        0.07236363636363637,
+        0.05036363636363637
+      ]
+    },
+    {
+      "name": "Graphite casting sand 12",
+      "roughness": 0.92,
+      "metallic": 0,
+      "baseColorLinear": [
+        0.104,
+        0.07799999999999999,
+        0.054
+      ]
+    }
+  ]
+}

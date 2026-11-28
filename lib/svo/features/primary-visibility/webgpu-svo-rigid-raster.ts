@@ -277,7 +277,7 @@ fn rigidProxyExtent(body:BodyGPU)->vec3f{
   var extent=max(body.halfSizeShape.xyz,vec3f(1e-6));
   if(shape==0){extent=vec3f(radius);}
   else if(shape==2){extent=vec3f(radius,max(body.halfSizeShape.y,0.0)+radius,radius);}
-  else if(shape==3){extent=vec3f(radius,max(body.halfSizeShape.y,1e-6),radius);}
+  else if(shape==3||shape==4){extent=vec3f(radius,max(body.halfSizeShape.y,1e-6),radius);}
   // A tiny world-space expansion makes the proxy conservative at silhouettes;
   // the analytic fragment test remains the sole visibility authority.
   return extent+vec3f(1e-5);
@@ -368,11 +368,13 @@ fn rigidCapsuleHit(origin:vec3f,direction:vec3f,radius:f32,halfHeight:f32)->Rigi
 fn rigidBodyHit(origin:vec3f,direction:vec3f,body:BodyGPU,bodyIndex:u32)->RigidRasterHit{
   let localOrigin=rigidQinv(body.orientation,origin-body.positionRadius.xyz);let localDirection=normalize(rigidQinv(body.orientation,direction));
   let shape=i32(round(body.halfSizeShape.w));var hit=rigidMiss();
+  if(shape==4&&textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).w<0.0){return hit;}
   if(shape==0&&rigidSurfaceCutCount(bodyIndex)>0u){let sphere=cutSphereSurfaceHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6),bodyIndex);hit=RigidRasterHit(sphere.t,sphere.normal,0u,select(0u,1u,sphere.t<1e19));}
   else if(shape==0){hit=rigidSphereHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6));}
   else if(shape==1){hit=rigidBoxHit(localOrigin,localDirection,max(body.halfSizeShape.xyz,vec3f(1e-6)));}
   else if(shape==2){hit=rigidCapsuleHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6),max(body.halfSizeShape.y,0.0));}
   else if(shape==3){hit=rigidCylinderHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6),max(body.halfSizeShape.y,1e-6));}
+  else if(shape==4){let cup=cupSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,body.halfSizeShape.y,bodyIndex);hit=RigidRasterHit(cup.t,cup.normal,0u,select(0u,1u,cup.t<1e19));}
   else if(shape==10){let plate=roundedPlateSurfaceHit(localOrigin,localDirection,body.halfSizeShape.xyz,bodyIndex);hit=RigidRasterHit(plate.t,plate.normal,0u,select(0u,1u,plate.t<1e19));}
   else if(shape==5){let robot=bubHit(localOrigin,localDirection,body.halfSizeShape.xyz);hit=RigidRasterHit(robot.t,robot.normal,0u,select(0u,1u,robot.t<1e19));}
   else if(shape>=6&&shape<=8){let boat=paddleboatHit(localOrigin,localDirection,shape);hit=RigidRasterHit(boat.t,boat.normal,0u,select(0u,1u,boat.t<1e19));}
@@ -380,7 +382,9 @@ fn rigidBodyHit(origin:vec3f,direction:vec3f,body:BodyGPU,bodyIndex:u32)->RigidR
   if(hit.valid!=0u){hit.normal=normalize(rigidQrot(body.orientation,hit.normal));}return hit;
 }
 
-fn rigidResolvedMaterialId(body:BodyGPU)->u32{
+fn rigidResolvedMaterialId(body:BodyGPU,index:u32)->u32{
+  let finish=u32(textureLoad(rigidSurfaceCuts,vec2i(i32(index),0),0).z);if(finish>0u){return finish;}
+  if(i32(round(body.halfSizeShape.w))==4){return ${VOXEL_MATERIAL_IDS.cup}u;}
   let shape=i32(round(body.halfSizeShape.w));if(shape==10){return ${VOXEL_MATERIAL_IDS["rounded-plate"]}u;}if(shape==0){return RIGID_RASTER_MATERIAL_SPHERE;}if(shape==1){return RIGID_RASTER_MATERIAL_BOX;}if(shape==2){return RIGID_RASTER_MATERIAL_CAPSULE;}return RIGID_RASTER_MATERIAL_CYLINDER;
 }
 struct RigidRasterMotion{velocity_m_s:vec3f,generation:u32,valid:u32}
@@ -403,7 +407,7 @@ fn rigidRasterSurface(input:RigidRasterVertexOut)->RigidRasterFragmentOut{
   if(input.bodyIndex>=bodyCount){discard;}
   let ray=rigidRasterRay(input.position.xy);let origin=ray[0];let direction=ray[1];let forward=normalize(rigidUniforms.cameraTarget.xyz-origin);
   let body=rigidBodies[input.bodyIndex];let hit=rigidBodyHit(origin,direction,body,input.bodyIndex);if(hit.valid==0u){discard;}
-  let materialId=rigidResolvedMaterialId(body);let worldSurfacePosition_m=origin+direction*hit.t;let motion=rigidRasterMotionSurface(input.bodyIndex,body,materialId,worldSurfacePosition_m);
+  let materialId=rigidResolvedMaterialId(body,input.bodyIndex);let worldSurfacePosition_m=origin+direction*hit.t;let motion=rigidRasterMotionSurface(input.bodyIndex,body,materialId,worldSurfacePosition_m);
   let media=select(vec2u(RIGID_RASTER_MEDIUM_OPAQUE,RIGID_RASTER_MEDIUM_AIR),vec2u(RIGID_RASTER_MEDIUM_AIR,RIGID_RASTER_MEDIUM_OPAQUE),dot(direction,hit.normal)<0.0);
   let flags=select(0u,SVO_GBUFFER_MOTION_VALID,motion.valid!=0u)|select(SVO_GBUFFER_HARD_FEATURE,0u,hit.featureId==RIGID_RASTER_FEATURE_SMOOTH)
     |svoGBufferProducerFlags(SVO_GBUFFER_PRODUCER_RIGID);
@@ -454,7 +458,7 @@ struct RigidSplitBridgeFragmentOut{
   let packedSurface=textureLoad(rigidPackedSurfaceRead,coordinate,0);let motionKind=packedSurface.z>>30u;if(motionKind!=RIGID_RASTER_MOTION_RIGID){return;}
   let identityMedia=textureLoad(rigidIdentityMediaRead,coordinate,0);let bodyIndex=identityMedia.y;
   let bodyCount=min(u32(round(max(rigidUniforms.options.z,0.0))),min(RIGID_RASTER_MAX_BODIES,arrayLength(&rigidBodies)));if(bodyIndex>=bodyCount){return;}
-  let body=rigidBodies[bodyIndex];if(identityMedia.x!=rigidResolvedMaterialId(body)){return;}
+  let body=rigidBodies[bodyIndex];if(identityMedia.x!=rigidResolvedMaterialId(body,bodyIndex)){return;}
   let ray=rigidRasterRay(vec2f(globalId.xy)+vec2f(.5));let hit=rigidBodyHit(ray[0],ray[1],body,bodyIndex);if(hit.valid==0u){return;}
   let metadata=(bodyIndex&0xffffu)|((hit.featureId&15u)<<16u)|(RIGID_RASTER_FIELD_ANALYTIC<<20u)|(RIGID_RASTER_MOTION_RIGID<<24u);
   textureStore(rigidSplitGeometryWrite,coordinate,vec4f(hit.normal,hit.t));textureStore(rigidSplitIdentityWrite,coordinate,vec4u(0x80000000u|bodyIndex,metadata,0u,0u));
