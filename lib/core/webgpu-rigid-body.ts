@@ -904,6 +904,8 @@ export class WebGPURigidBodySystem {
   private readonly renderScratch: GPUBuffer;
   private readonly motionScratch: GPUBuffer;
   private readonly motorBuffer: GPUBuffer;
+  /** The motor and bearing records (rigidMotorRecords), for a fluid solve that holds a bearing's constraint. */
+  get motors(): GPUBuffer { return this.motorBuffer; }
   /** The contact tables (`rigidContactTableLayout`): the host's header, then what `rigidTables` fills each step. */
   private readonly tableBuffer: GPUBuffer;
   private tablesPipeline!: GPUComputePipeline;
@@ -960,7 +962,7 @@ export class WebGPURigidBodySystem {
     this.stateScratch = device.createBuffer({ label: "GPU rigid-body roster scratch", size: GPU_RIGID_STATE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     this.renderScratch = device.createBuffer({ label: "GPU rigid render roster scratch", size: GPU_RIGID_RENDER_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     this.motionScratch = device.createBuffer({ label: "GPU rigid motion roster scratch", size: GPU_RIGID_MOTION_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-    this.motorBuffer = device.createBuffer({label:"Rigid motor attachments and skins",size:GPU_RIGID_BODY_CAPACITY*RIGID_MOTOR_FLOATS*4,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.motorBuffer = device.createBuffer({label:"Rigid motor attachments and skins",size:GPU_RIGID_BODY_CAPACITY*RIGID_MOTOR_FLOATS*4,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
     this.tableBuffer = device.createBuffer({ label: "GPU rigid-body contact tables", size: 16 * rigidContactTableLayout(GPU_RIGID_BODY_CAPACITY).rows, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.device.queue.writeBuffer(this.tableBuffer, 0, rigidContactTableHeader(new Float32Array(0), 0, GPU_RIGID_BODY_CAPACITY));
     this.paramsBuffer = device.createBuffer({ label: "GPU rigid-body step parameters", size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });

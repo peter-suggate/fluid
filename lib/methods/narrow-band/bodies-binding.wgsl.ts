@@ -13,10 +13,16 @@ export interface BrickBodiesFrame {
   readonly frame_m: Vec3;
   /** The cell size (m). */
   readonly h_m: number;
+  /** The fluid density (kg/m^3): the rigid records' inverse masses are scaled by it. With it, the pressure solve binds
+   * `bodyMotors` and holds a Z bearing's constraint (springHingeZ) in its body rows. */
+  readonly density_kg_m3?: number;
 }
 
 export const BODIES_RO: BrickBinding = { name: "bodies", kind: "ro", type: "array<PBRigidBody>" };
 export const BODY_CUTS_RO: BrickBinding = { name: "bodyCuts", kind: "ro", type: "array<vec4f>" };
+/** The rigid system's motor and bearing records (rigid-motor.ts RigidMotor, 128 B a body). */
+export const BODY_MOTORS_RO: BrickBinding = { name: "bodyMotors", kind: "ro", type: "array<PBMotor>" };
+export const PB_MOTOR_WGSL = /* wgsl */`struct PBMotor{pivotParent:vec4f,offsetPhase:vec4f,axisSpeed:vec4f,orientation:vec4f,timing:vec4f,renderHalfShape:vec4f,spare0:vec4f,spare1:vec4f}`;
 
 const f32 = (v: number) => { const s = Math.fround(v).toPrecision(9); return /[.e]/.test(s) ? s : `${s}.0`; };
 export const pbWgslVec3 = (v: Vec3) => `vec3f(${v.map(f32).join(",")})`;
@@ -63,6 +69,8 @@ export interface BrickBodiesBinding extends BrickBodiesFrame {
   readonly bodies: GPUBuffer;
   /** The body-local cut atlas (packRigidBodyCutAtlas), written only after pbCheckCutAtlas. */
   readonly cuts: GPUBuffer;
+  /** The rigid system's motor and bearing records (WebGPURigidBodySystem.motors), read by the pressure solve. */
+  readonly motors: GPUBuffer;
   /** The rigid exchange (the rigid system's): couple's words, GPU_RIGID_EXCHANGE_WORDS i32 a body. Zero before each
    * step's couple: the host clears it after the integrator reads it (integrate), and it starts zeroed. */
   readonly exchange: GPUBuffer;

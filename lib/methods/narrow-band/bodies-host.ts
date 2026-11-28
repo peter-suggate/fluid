@@ -84,6 +84,7 @@ export class BrickRigidBodies implements BrickBodiesBinding {
   /** The boundary's image for proceduralContact: word 0 the image's base (1), then the image (a live edit rewrites it). */
   private readonly boundary?: GPUBuffer;
   get bodies(): GPUBuffer { return this.system.stateBuffer; }
+  get motors(): GPUBuffer { return this.system.motors; }
   /** Optional: a buffer (COPY_DST, at least GPU_RIGID_EXCHANGE_BYTES) the exchange is copied into each step before the
    * integrator, for observers (tools/nbflip-rigid-gates.ts). Never set on the app's path. */
   tap?: GPUBuffer;

@@ -543,7 +543,7 @@ export class BrickEngine {
     const layout = new BrickLayout({ lattice: options.lattice, farPhi: options.farPhi, ...(options.box ? { box: options.box } : {}), ...(options.openTop ? { openTop: true } : {}), ...(options.openSides ? { openSides: true } : {}), ...options.capacities, apic: options.apic ?? nbfParticleApic(options.values ?? {}), ...(staticTiles ? { staticTiles: true } : {}), ...(wallView ? { wallView: true } : {}), ...(options.detail ? { detail: options.detail } : {}) });
     if (options.detail && (options.sources || options.liveDrops)) throw new Error("Brick engine: a detail engine has no sources (its liquid enters through the coupled shell)");
     const kPlain = layout.cap.k > 0 && (!deferred || options.bodies !== undefined);
-    const solverFor = (cuts?: false) => options.solver(layout, { ...(options.bodies ? { bodies: { frame_m: options.bodies.frame_m, h_m: options.bodies.h_m } } : {}), ...(cuts === false ? { cuts } : {}) });
+    const solverFor = (cuts?: false) => options.solver(layout, { ...(options.bodies ? { bodies: { frame_m: options.bodies.frame_m, h_m: options.bodies.h_m, density_kg_m3: options.bodies.density_kg_m3 } } : {}), ...(cuts === false ? { cuts } : {}) });
     const solver = solverFor(kPlain || !deferred ? undefined : false);
     validatePressureSolver(solver);
     const stagesFor = (statics: boolean) => options.stages({ layout, dt_s: options.dt_s, h_m: options.h_m, gravity_mps2: options.gravity_mps2, values: options.values ?? {}, fluid: options.fluid, particles: options.particles, sources: options.sources, ...(statics ? { statics: true, ...(mask ? { staticWalls: mask.walls } : {}) } : {}) });
@@ -740,7 +740,7 @@ export class BrickEngine {
     make("xfer", L.xferWords);
     make("census", brickCensusBuffers(L).census);
     const bodies = this.options.bodies;
-    if (bodies) { this.external.set("bodies", bodies.bodies); this.external.set("bodyCuts", bodies.cuts); this.external.set("bodyExchange", bodies.exchange); }
+    if (bodies) { this.external.set("bodies", bodies.bodies); this.external.set("bodyCuts", bodies.cuts); this.external.set("bodyExchange", bodies.exchange); this.external.set("bodyMotors", bodies.motors); }
     const mask = this.options.staticMask;
     // The terrain's columns follow the mask's words (brick-terrain.wgsl.ts: BrickStaticWalls.terrain.base).
     // The boundary's image follows them (brick-boundary.wgsl.ts: BrickStaticWalls.boundary.base).
@@ -761,7 +761,7 @@ export class BrickEngine {
     if (edges?.length) uploadWords(d.queue, src, 0, edges);
     const lane = [...Object.entries(this.solver.buffers), ...Object.entries(this.stages.buffers)];
     for (const [name, words] of lane) {
-      if ((ENGINE_BUFFERS as readonly string[]).includes(name) || name === "boot" || name === "bodies" || name === "bodyCuts" || name === "bodyExchange" || this.buffers.has(name)) throw new Error(`Brick engine: lane buffer ${name} shadows another buffer`);
+      if ((ENGINE_BUFFERS as readonly string[]).includes(name) || name === "boot" || name === "bodies" || name === "bodyCuts" || name === "bodyExchange" || name === "bodyMotors" || this.buffers.has(name)) throw new Error(`Brick engine: lane buffer ${name} shadows another buffer`);
       make(name, words);
     }
     // A deferred engine's statics variant binds the same buffers; one it adds is allocated now, and one it sizes

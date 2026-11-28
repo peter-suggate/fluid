@@ -86,7 +86,7 @@ import { FINE_ORDER, OC } from "./pressure-model";
 import { P_FLAG, P_WALL_C, pressureCompositeKernels, pressureResolveBox } from "./pressure-composite.wgsl";
 import { NP_K } from "./pressure-rows.wgsl";
 import { pressureFloatingPlacements } from "./pressure-floating.wgsl";
-import { BODIES_RO, BODY_CUTS_RO, pbBrickBodiesWGSL, type BrickBodiesFrame } from "./bodies-binding.wgsl";
+import { BODIES_RO, BODY_CUTS_RO, BODY_MOTORS_RO, PB_MOTOR_WGSL, pbBrickBodiesWGSL, type BrickBodiesFrame } from "./bodies-binding.wgsl";
 import { pbBodyCoupleWGSL } from "./bodies-shapes.wgsl";
 import { GPU_RIGID_BODY_CAPACITY } from "../../core/rigid-capacity";
 
@@ -715,6 +715,8 @@ fn pTileZero(lid:u32){for(var t=lid;t<1000u;t+=512u){tp[t]=0.0;}workgroupBarrier
   const bRW: BrickBinding = { name: "pmgB", kind: "rw", type: "array<u32>" };
   const cutRO: BrickBinding = { name: "cut", kind: "ro", type: "array<f32>" };
   const MB_B = bodies ? [bRW] : [];
+  // A Z bearing's constraint needs the motor records and the density the rigid records are scaled by.
+  const hinges = bodies?.density_kg_m3 !== undefined, MB_M = hinges ? [BODY_MOTORS_RO] : [];
   const MB = bodies ? /* wgsl */`
 const MB_N:u32=${u(NB)};const MB_Q:u32=0u;const MB_W:u32=${u(MB_W)};const MB_MK:u32=${u(MB_MK)};const MB_P:u32=${u(MB_P)};const MB_J:u32=${u(MB_J)};
 const MB_WZ:u32=0u;const MB_WX:u32=6u;const MB_WD:u32=12u;
@@ -760,11 +762,31 @@ fn mbSum6(lid:u32,lin:vec3f,ang:vec3f)->f32{
 fn mbImplicit(i:u32)->bool{let b=bodies[i];return b.material.z>0.5&&b.material.z<1.5&&b.inverseMassInertia.x>0.0;}
 // The solve's bodies: the ring's gate with the coupling on, past the boot (the kick has no couple; step 0 is the boot's ring).
 fn mbOn()->bool{return pbBrickBodiesOn()&&(nbRing(cfg.x,NB_RING_BODY_FLAGS)&NB_BODY_FLAG_COUPLING)!=0u&&nbRing(cfg.x,NB_RING_STEP)>0u;}
+// A Z bearing (springHingeZ, the integrator's rigidKicked): the body turns about its axle and nothing else, so its
+// row of M~ is s s^T / (I + c dt) with s = [z x arm; z] (arm the centre from the axle, I about the axle), and its V* is
+// the bearing's own step without the fluid, w* = (I w - k (theta - neutral) dt) / (I + c dt), no gravity (the bearing
+// carries the weight). A step that ends on an end stop is held there: no row, V* the stop's.
+${hinges ? PB_MOTOR_WGSL : ""}
+struct MBHinge{on:bool,arm:vec3f,inv:f32,dw:f32}
+fn mbHinge(i:u32)->MBHinge{
+  var out=MBHinge(false,vec3f(0.0),0.0,0.0);${hinges ? `
+  let m=bodyMotors[i];if(m.pivotParent.w>-0.5){return out;}
+  let b=bodies[i];let dt=nbRingF(cfg.x,NB_RING_DT);let rho=${Math.fround(bodies!.density_kg_m3!).toPrecision(9)};
+  let arm=b.positionShape.xyz-m.pivotParent.xyz;
+  let inertia=1.0/max(b.inverseMassInertia.w,1e-9)+dot(arm.xy,arm.xy)/b.inverseMassInertia.x;
+  let raw=2.0*atan2(b.orientation.w,b.orientation.x)-m.offsetPhase.w;let theta=atan2(sin(raw),cos(raw));
+  let w=b.angularVelocity.z;let den=inertia+m.axisSpeed.y*dt/rho;
+  var ws=(inertia*w-m.axisSpeed.x*(theta-m.orientation.x)*dt/rho)/den;var inv=1.0/den;
+  let next=theta+dt*ws;let held=clamp(next,m.axisSpeed.z,m.axisSpeed.w);
+  if(held!=next){ws=(held-theta)/dt;inv=0.0;}
+  out=MBHinge(true,arm,inv,ws-w);` : ""}
+  return out;
+}
 ` : "";
   // pmgBodyJ (the setup's head, after the rows; F_BODY, a workgroup a brick, as couple): a body brick's (K slot,
   // BMASK != 0) cells' face areas against its dynamic bodies, the RHS's V* (RHS -= dt h (a_c / h^2) . g) and the K
   // slot's marker; workgroup 0 writes the bodies' arm origins. A third dynamic body at one cell latches (0xb4).
-  const bodyJ = bodies && kernel("pmgBodyJ", [CFG, setRW, dirRO, presRW, cutRO, BODIES_RO, BODY_CUTS_RO, bRW], [], MB + mbBodies + pbBodyCoupleWGSL + /* wgsl */`
+  const bodyJ = bodies && kernel("pmgBodyJ", [CFG, setRW, dirRO, presRW, cutRO, BODIES_RO, BODY_CUTS_RO, bRW, ...MB_M], [], MB + mbBodies + pbBodyCoupleWGSL + /* wgsl */`
 var<workgroup> mbHead:vec4u;var<workgroup> mbAny:atomic<u32>;
 @compute @workgroup_size(512) fn pmgBodyJ(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let e=nbGroup(wid);
@@ -796,7 +818,10 @@ var<workgroup> mbHead:vec4u;var<workgroup> mbAny:atomic<u32>;
       if(all(q==vec3i(0))){continue;}
       let word=u32(q.x+4)|(u32(q.y+4)<<4u)|(u32(q.z+4)<<8u)|((i+1u)<<12u);
       if(n==0u){w0=word;}else if(n==1u){w1=word;}else{nbFail(NB_FAIL_UNSUPPORTED,0xb4000000u|nbFRec(s,NB_REC_KEY));}
-      n+=1u;dRhs-=dt*h*dot(0.25*vec3f(q),g);
+      n+=1u;
+      let hg=mbHinge(i);
+      if(hg.on){let a=0.25*vec3f(q)*(h*h);let z=vec3f(0.0,0.0,1.0);dRhs-=hg.dw*(dot(a,cross(z,hg.arm))+cross(pbWorldCell(c)-pbBodyPositionOf(i),a).z)/h;}
+      else{dRhs-=dt*h*dot(0.25*vec3f(q),g);}
     }
   }
   pmgB[MB_J+2u*(512u*k+lid)]=w0;pmgB[MB_J+2u*(512u*k+lid)+1u]=w1;
@@ -843,7 +868,7 @@ var<workgroup> mbHead2:vec2u;var<workgroup> mbMaskA:atomic<u32>;var<workgroup> m
   // (init): Wx from the guess, Wz = Wd = 0. A slot's: Wz; x += alpha_old d and d = z + beta d (pmgDirection's, beta
   // from the same fold of r.z and PH_RZ) carried on the W vectors, so pmgDirection and pmgUpdate take B z and
   // B (x + alpha d) without another reduction.
-  const bodyFoldKernel = (init: boolean) => bodies && kernel(init ? "pmgBodyFold0" : "pmgBodyFold", [CFG, setRW, dirRO, topRW, redRW, bRW, BODIES_RO, BODY_CUTS_RO], init ? [] : ["red", "reduce"], MB + mbBodies + /* wgsl */`
+  const bodyFoldKernel = (init: boolean) => bodies && kernel(init ? "pmgBodyFold0" : "pmgBodyFold", [CFG, setRW, dirRO, topRW, redRW, bRW, BODIES_RO, BODY_CUTS_RO, ...MB_M], init ? [] : ["red", "reduce"], MB + mbBodies + /* wgsl */`
 var<workgroup> mbG:array<f32,6>;var<workgroup> mbCount:u32;${init ? "" : "var<workgroup> wOpenB:u32;var<workgroup> wNF:u32;var<workgroup> wNC:u32;"}
 @compute @workgroup_size(512) fn ${init ? "pmgBodyFold0" : "pmgBodyFold"}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let i=wid.x;${init ? "" : `
@@ -862,8 +887,14 @@ var<workgroup> mbG:array<f32,6>;var<workgroup> mbCount:u32;${init ? "" : "var<wo
     var wl=vec3f(0.0);var wa=vec3f(0.0);
     if(mbImplicit(i)){
       let b=bodies[i];let q=b.orientation;
-      wl=b.inverseMassInertia.x*vec3f(mbG[0],mbG[1],mbG[2]);
-      wa=pbQuatRotate(q,b.inverseMassInertia.yzw*pbQuatRotate(vec4f(q.x,-q.yzw),vec3f(mbG[3],mbG[4],mbG[5])));
+      let hg=mbHinge(i);
+      if(hg.on){
+        let dw=hg.inv*(mbG[5]+cross(hg.arm,vec3f(mbG[0],mbG[1],mbG[2])).z);
+        wl=dw*cross(vec3f(0.0,0.0,1.0),hg.arm);wa=vec3f(0.0,0.0,dw);
+      }else{
+        wl=b.inverseMassInertia.x*vec3f(mbG[0],mbG[1],mbG[2]);
+        wa=pbQuatRotate(q,b.inverseMassInertia.yzw*pbQuatRotate(vec4f(q.x,-q.yzw),vec3f(mbG[3],mbG[4],mbG[5])));
+      }
     }
     let base=MB_W+18u*i;${init ? `
     for(var j=0u;j<18u;j++){pmgB[base+j]=0u;}

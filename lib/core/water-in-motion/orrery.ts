@@ -22,7 +22,7 @@ import {
 
 export const orreryCamera = camera(0.21, 0.24, 6.14, v(-0.02, 1.67, 0), 0.38);
 export function orrery() {
-  const s = world("brass-orrery", 5, 4, 4, 0.0625);
+  const s = world("brass-orrery", 5, 4, 4, 0.03125);
   const nodes: SceneryNode[] = [];
   // Two tipping scoops in series, each a hollow vessel on a sprung bearing whose axle runs out of the dial.
   //
@@ -96,11 +96,17 @@ export function orrery() {
   const basin = body("collecting-basin", "cup", v(0.15, 0.27, 0), v(1.34, 0.46, 0.125));
   basin.finish = "brass";
   s.rigidBodies.push(basin);
-  // The stream already hangs from the nozzle at t = 0 and the basin holds a 65 mm pool; the scoops start dry.
+  // The stream already hangs from the nozzle at t = 0 and the basin holds a 65 mm pool.
   // The brick engine only holds a body's cells fine at boot inside the pages its initial liquid reaches, so these two
   // volumes between them touch every page a vessel stands in (a dry vessel in an unreached page halts step 0).
   water(s, v(-0.74, 3.3, -0.1), v(-0.54, 3.55, 0.1));
   water(s, v(-0.7, 0.165, -0.8), v(1.0, 0.23, 0.8));
+  // The engine boots only the pages that hold liquid, and a body in a dry page halts it. At this cell size a page is
+  // 1 m, so each scoop starts with the film its last pour left and one drip hangs between them.
+  water(s, v(-0.95, 2.42, -0.25), v(-0.4, 2.46, 0.25));
+  water(s, v(-0.2, 1.2, -0.3), v(0.62, 1.24, 0.3));
+  s.fluid.initialLiquidVolumes!.push({ shape: "sphere", center_m: v(-0.62, 1.9, -0.02), radius_m: 0.06 });
+  s.fluid.brickPools = { f: 4500, c: 200, b: 16, k: 0, particles: 800_000 };
   // 61 L/s (pi 0.125^2 x 1.25): the upper scoop's 198 L takes two seconds to reach its tipping load, and the whole
   // 18 s run delivers 1.1 m3 into a basin that holds 1.55 m3. It lands 0.07 m to the pour side of the upper axle.
   jet(s, v(-0.64, 3.6, 0), v(0, -1.25, 0), 0.125);
