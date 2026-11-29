@@ -80,6 +80,12 @@ fn sdFVertex(v:vec3i)->f32{
 fn sdTileIndex(T:vec3i)->u32{let q=vec3u(T&vec3i(7));return q.x|(q.y<<3u)|(q.z<<6u);}
 fn sdBrickOf(cs:u32,k:u32)->vec3i{return 4*nbKeyCoord(nbCRec(cs,NB_REC_KEY))+vec3i(i32(k&3u),i32((k>>2u)&3u),i32(k>>4u));}
 fn sdTileOf(b:vec3i,j:u32)->vec3i{return 2*b+vec3i(i32(j&1u),i32((j>>1u)&1u),i32(j>>2u));}
+// A tile past the box (a padded lattice's tiles behind the container's walls, the lattice's skirt) is no tile, as in
+// cdTile: never supported, so never active, promoted or ringed. The ground's columns clamp to the box's edge
+// (sdTerrainTile), so without this a wet edge tile promoted the padding's tiles behind the wall, and their rings and
+// the residency's refine class kept F bricks two bricks past the walls: uCache's strict window (0x55430001) latched
+// on garden-dam-break at step 59.
+fn sdTileInBox(T:vec3i)->bool{return all(T>=vec3i(0))&&all(4*T<${BOX_TOKEN});}
 // umSolidTile over tile T: a mask voxel (nbStampMaskVoxel's: in the box, never the box rule) among the 6^3 cells of
 // the tile and its one-cell shell. The shell spans at most two mask pages (32 cells) an axis: when its eight corners'
 // pages are empty, so are all of its cells.
@@ -131,7 +137,7 @@ var<workgroup> sdActive:atomic<u32>;
   let cs=nbListSlot(NB_LIST_C_ALL,e);let n=lane>>3u;let k=8u*r+n;let j=lane&7u;
   let b=sdBrickOf(cs,k);let T=sdTileOf(b,j);let i=sdTileIndex(T);
   var sup=false;var act=false;
-  if(nbBrickInRange(b)&&sdSupportTile(T)){
+  if(nbBrickInRange(b)&&sdTileInBox(T)&&sdSupportTile(T)){
     sup=true;
     atomicOr(&sdCut,1u<<n);
     act=((atomicLoad(&nbSet[NB_S_WANT+16u*cs+(i>>5u)])>>(i&31u))&1u)!=0u;
@@ -203,13 +209,12 @@ var<workgroup> sdNear:atomic<u32>;
   if(((atomicLoad(&sdNear)>>n)&1u)==0u){return;}
   let fs=nbChild(cs,k);var cls=0u;if(fs<NB_SEAM){cls=nbFRec(fs,NB_REC_CLASS);}
   let cut=(sdBit(cs,0u,k)||(cls&NB_CLASS_CUT_STATIC)!=0u)&&(sdBit(cs,2u,k)||(cls&(NB_CLASS_LIQUID|NB_CLASS_PARTICLES))!=0u);
-  if(!near&&!cut){return;}
+  if((!near&&!cut)||!sdTileInBox(T)){return;}
   let bit=1u<<(i&31u);
   if((atomicOr(&nbSet[NB_S_WANT+16u*cs+(i>>5u)],bit)&bit)!=0u){return;}
   atomicAdd(&staticNeed[4u*NB_CCAP],1u);
   sdRing(T,cs);
 }`);
   // The box token is the census's (censusKernel resolves it); the statics read L.box directly.
-  void BOX_TOKEN;
   return { censusStaticActive, censusStaticPromote };
 }

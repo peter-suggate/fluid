@@ -96,7 +96,7 @@
  *   its 27 tiles) itself and appends its missing bricks as candidates.
  * - Destinations are bricks and pages; a destination off the brick range is the lattice's wall.
  */
-import { BOX_TOKEN, type BrickLayout } from "./brick-abi";
+import { BOX_TOKEN, boxPadded, type BrickLayout } from "./brick-abi";
 import { CFG, type BrickBinding } from "./brick-kernel";
 import { censusKernel } from "./brick-census.wgsl";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
@@ -171,6 +171,12 @@ fn rqBrick(q:vec3i,rpass:u32){
 }
 `;
   const pages = L.lattice.map(n => Math.ceil((Math.floor(n / 8) + 1) / 4));
+  // A brick source's last brick an axis: the lattice's, or on a padded lattice the box's wall brick (the one holding
+  // the box's upper face and vertex plane). No liquid passes the walls and every reader applies the box rule before
+  // its lookup, so no stage reads a brick past it, and a source's box grown by its flow or margin through a wall
+  // would keep bricks two past it: uCache's strict window (the 3^3 bricks about a brick) then misses the tiles its
+  // taps clamp to (0x55430001). cdTile and the static need rule keep their tiles the same way.
+  const top = boxPadded(L) ? `(${BOX_TOKEN}>>vec3u(3u))` : "NB_BRICKS-vec3i(1)";
   const resMark = censusKernel(L, "resMark", tiered ? [CFG, setRW, dirRW, phiRO, velRO] : [CFG, setRW, dirRW], (tiered ? brickOwnerWGSL({ phi: "phi", vel: "vel", box: BOX_TOKEN }) : "") + /* wgsl */`
 const RQ_PAGES:vec3i=vec3i(${pages.join(",")});
 const RM_OWN:f32=${tiered ? RES_MARGIN.own.tiered : RES_MARGIN.own.allH}.0;
@@ -261,7 +267,7 @@ fn rmFlowSide(s:u32,a:u32,side:u32)->f32{
           pLo[a]=lo[a];pHi[a]=hi[a];
           ${tiered ? `if(c==0u){let pl=RM_OWN_PAGES+fl;let ph=RM_OWN_PAGES+fh;pLo[a]=i32(floor(f32(o[a]+4*tlo[a])-pl));pHi[a]=i32(ceil(f32(o[a]+4*thi[a]+4)+ph));reach=max(reach,max(pl,ph));}` : ""}
         }
-        rmLo[nb]=max(lo>>vec3u(3u),vec3i(0));rmHi[nb]=min(hi>>vec3u(3u),NB_BRICKS-vec3i(1));
+        rmLo[nb]=max(lo>>vec3u(3u),vec3i(0));rmHi[nb]=min(hi>>vec3u(3u),${top});
         rmPLo[nb]=max(pLo>>vec3u(3u),vec3i(0));rmPHi[nb]=min(pHi>>vec3u(3u),NB_BRICKS-vec3i(1));nb++;
       }
       rmN=nb;

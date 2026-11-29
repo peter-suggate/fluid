@@ -17,21 +17,31 @@
 // - a cut brick 16 or more cells above the surface is never h (the rule is liquid-conditional, as the old one is:
 //   a dry cut brick far from liquid stays 4h or is not resident).
 // The rule must promote something (its count) at least once.
+// A padded lattice's tiles past the box are no tiles (cdTile's rule): the rule never supports or promotes one. CPU: the
+// padded text gates both. GPU: garden-dam-break (a 120 x 40 x 88 garden on a 128 x 64 x 96 lattice, the ground's
+// columns clamped to the box's edge) promoted the padding's tiles behind the far bank, their rings and the residency's
+// refine class kept F bricks two bricks past the walls, and uCache's strict window (0x55430001) latched at step 59.
+// With that fixed, a seed tile past the box (the census's TRIG) still grew its residency box to a brick two past the
+// walls: the residency's brick sources now stop at the box's wall brick. The GPU run holds every F brick within one
+// brick of the box.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getMethod } from "../../core/method-registry";
 import { resolveMethodValues } from "../../core/method-contract";
 import { sceneDocument } from "../../core/scene-definition";
 import { getSceneDefinition } from "../../core/scenes";
+import { initializeRigidBodies } from "../../core/rigid-body";
 import { solidVoxelsOnMovedLattice } from "../../core/scene-lattice";
 import { BrickLayout, CMASK_WORDS, F_CLASS, H, LIST, NONE, REC, SEAM, brickKeyCoord } from "./brick-abi";
 import { BrickEngine, type BrickEngineOptions, type Vec3 } from "./brick-engine";
 import { brickCensusKernels, brickCensusSchedule, brickTrigCensusSchedule } from "./brick-census.wgsl";
 import { brickInitialLiquid, brickInitialVelocity, bootParticleCount } from "./brick-initial";
 import { brickStaticMask, brickStaticMaskWalls } from "./brick-static.wgsl";
+import { brickResidencyKernels } from "./brick-residency.wgsl";
 import { fluidStagesAt } from "./brick-fluid-stages";
 import { compositeMGPCG } from "./brick-pressure-solver";
 import { snapshot } from "./brick-readback";
+import type { BrickNBFlipSolver } from "./brick-solver";
 import "../index";
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
@@ -59,6 +69,27 @@ test("brick static need: the rule's kernels and the census's static latches foll
   assert.doesNotMatch(trig[0]!.kernel.code, /nbSet\[NB_H_LIVE_K\]/, "but its censusBegin drops the static-K latch (the boot's cut K slots)");
   // Without the mask the census's text is unchanged.
   assert.equal(brickCensusKernels(L, { tiered: true }).censusDecide.code, brickCensusKernels(L, { tiered: true, statics: undefined }).censusDecide.code);
+});
+
+test("brick static need: a tile past a padded box is no tile (never supported, never promoted)", () => {
+  const lattice: Vec3 = [64, 64, 64], walls = brickStaticMaskWalls(lattice, false);
+  const padded = brickCensusKernels(new BrickLayout({ lattice, box: [56, 40, 48], f: 64, c: 8, b: 16, k: 16, particles: 1024 }), { tiered: true, statics: walls });
+  for (const k of [padded.censusStaticActive!, padded.censusStaticPromote!]) {
+    assert.match(k.code, /fn sdTileInBox\(T:vec3i\)->bool\{return all\(T>=vec3i\(0\)\)&&all\(4\*T<NB_BOX\);\}/, `${k.label}: the box's tile test`);
+    assert.doesNotMatch(k.code, /NB_WALL_BOX/, `${k.label}: the token resolved`);
+  }
+  assert.match(padded.censusStaticActive!.code, /if\(nbBrickInRange\(b\)&&sdTileInBox\(T\)&&sdSupportTile\(T\)\)\{/, "a tile past the box is not supported, so never active");
+  assert.match(padded.censusStaticPromote!.code, /if\(\(!near&&!cut\)\|\|!sdTileInBox\(T\)\)\{return;\}\n  let bit=1u<<\(i&31u\);/, "nor takes WANT (a wet cut brick's 8 tiles) or a ring");
+  // Unpadded, the box is the lattice (its skirt's tiles are past it, as cdTile's).
+  const plain = brickCensusKernels(new BrickLayout({ lattice, f: 64, c: 8, b: 16, k: 16, particles: 1024 }), { tiered: true, statics: walls });
+  assert.match(plain.censusStaticActive!.code, /all\(4\*T<NB_LATTICE\)/);
+});
+
+test("brick residency: a padded box's brick sources stop at the box's wall brick; unpadded, at the lattice's", () => {
+  const lattice: Vec3 = [64, 64, 64];
+  const at = (box?: Vec3) => brickResidencyKernels(new BrickLayout({ lattice, ...(box ? { box } : {}), f: 64, c: 8, b: 16, k: 16, particles: 1024 }), { tiered: true }).resMark.code;
+  assert.match(at([56, 40, 48]), /rmHi\[nb\]=min\(hi>>vec3u\(3u\),\(NB_BOX>>vec3u\(3u\)\)\);/, "padded: the box's wall brick");
+  assert.match(at(), /rmHi\[nb\]=min\(hi>>vec3u\(3u\),NB_BRICKS-vec3i\(1\)\);/, "unpadded: the lattice's last brick (the text unchanged)");
 });
 
 /** The still tank with the shelf and the block: the engine's options built directly (the scene's voxel gap aside: this is the rule's
@@ -131,4 +162,42 @@ test(`brick static need (GPU): ${name} keeps its wet cut bricks h from the boot 
       assert.ok(wetCutChecked > 0, "wet cut bricks were checked");
     } finally { e.destroy(); }
   }, ["subgroups"]);
+});
+
+test("brick static need (GPU): garden-dam-break keeps no F brick two bricks past its padded box, no latch, 136 steps (past 130)", GPU, async t => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const method = getMethod(METHOD), definition = getSceneDefinition("garden-dam-break"), base = sceneDocument(definition), profile = definition.methodProfile;
+  const dt = 1 / 60, scene = { ...base, numerics: { ...base.numerics, fixedDt_s: dt, maxDt_s: dt } };
+  const quality = profile?.methodId === METHOD ? profile.quality : "balanced";
+  const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
+  await withUniformDevice("brick static need garden-dam-break", async device => {
+    const s = await method.createSolverAsync!(device, scene, quality, values, undefined, () => {}) as BrickNBFlipSolver;
+    try {
+      await s.waitForSimulationReady?.();
+      s.setPresentationEnabled?.(false);
+      const e = s.brickEngine, L = e.layout, box = L.box!, bodies = initializeRigidBodies(scene.rigidBodies);
+      assert.ok(box && box.some((n, a) => n < L.lattice[a]!), `the lattice is padded past the box (${L.lattice} past ${box})`);
+      let past = 0;
+      for (let k = 1; k <= 136; k++) {
+        while (!s.advanceTo(k * dt + 1e-12, bodies)) {
+          if (s.info.simulationFailure) throw new Error(`step ${k}: ${s.info.simulationFailure.message}`);
+          await new Promise<void>(r => setImmediate(r));
+        }
+        if (k % 8 !== 0) continue;
+        const snap = await snapshot(e);
+        assert.equal(snap.header[H.FAIL], 0, `step ${k}: FAIL ${snap.header[H.FAIL]} info ${snap.header[H.FAIL_INFO]?.toString(16)}`);
+        let one = 0;
+        for (const key of snap.bricks.keys()) {
+          const b = brickKeyCoord(key);
+          // uCache's window (the 3^3 bricks about a brick) holds every tile its taps clamp to only for a brick at most one past the walls.
+          assert.ok(b.every((v, a) => 8 * v <= box[a]!), `step ${k}: F brick ${b} lies two bricks past the box ${box}`);
+          if (b.some((v, a) => 8 * v >= box[a]!)) one++;
+        }
+        past = Math.max(past, one);
+        t.diagnostic(`step ${k}: live F ${snap.header[H.LIVE_F]}, bricks one past the box ${one}`);
+      }
+      await e.fence(); await e.assertHealthy();
+      t.diagnostic(`at most ${past} F bricks one past the box`);
+    } finally { s.destroy(); }
+  });
 });
