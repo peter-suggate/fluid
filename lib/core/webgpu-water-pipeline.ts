@@ -2167,6 +2167,41 @@ fn refractedBackground(uv:vec2f,outgoing:vec3f)->vec3f{
   if(coverage>=1.0){return dry;}
   return mix(waterEnvironmentRadiance(outgoing),dry,coverage);
 }
+// Light reflected inside the liquid at a water-to-air exit stays in the
+// liquid: in a crater or a thick crest, total internal reflection sends it
+// down to the floor rather than out to the sky. March that ray against the
+// refined dry depth at geometrically growing distances (one cell to a
+// thousand: no scene scale is assumed), then bisect the bracketing step;
+// sixteen dry-scene taps at most. A pixel-exact SSR walk cannot be used here:
+// it accepts a receiver only within a depth tolerance of one pixel's sample,
+// and a floor seen at a grazing angle changes depth by more than that between
+// neighbouring pixels, so a steep ray steps over it. As in solidTerminatedHit,
+// a crossing whose overshoot exceeds its bracketing step is the ray passing
+// behind a silhouette and is refused. Returns (uv, travel, valid).
+fn internalReflectionHit(origin:vec3f,direction:vec3f,cell:f32)->vec4f{
+  let ro=u.cameraPosition.xyz;var lo=0.0;var hi=-1.0;var t=max(cell,1e-4);var overshoot=0.0;
+  for(var i=0;i<11;i+=1){let p=origin+direction*t;let uv=project(p);if(!waterInterfaceUVValid(uv)){break;}let behind=length(p-ro)-waterReflectionDepth(uv);if(behind>=0.0){hi=t;overshoot=behind;break;}lo=t;t*=2.0;}
+  if(hi<0.0){return vec4f(0.0);}
+  let bracket=hi-lo;
+  for(var i=0;i<5;i+=1){let mid=.5*(lo+hi);let p=origin+direction*mid;let behind=length(p-ro)-waterReflectionDepth(project(p));if(behind>=0.0){hi=mid;overshoot=behind;}else{lo=mid;}}
+  return vec4f(project(origin+direction*hi),hi,select(0.0,1.0,overshoot<=bracket));
+}
+// The receiver's dry radiance, with its caustic, absorbed over the added leg.
+// A ray that meets no visible receiver leaves the water along that direction
+// and takes the distant environment. The march is spent where the reflection
+// carries the exit's light: its share of the traced receiver rises from none
+// at a reflectance of 0.1 (an exit well inside the critical angle, whose
+// reflection is a few per cent of the pixel) to all of it at 0.3 and past,
+// up to total internal reflection; below, the distant environment stands in.
+fn internalWaterReflection(origin:vec3f,direction:vec3f,cell:f32,reflectance:f32)->vec3f{
+  let environment=waterEnvironmentRadiance(direction);
+  let traced=smoothstep(.1,.3,reflectance);
+  if(traced<=0.0){return environment;}
+  let hit=internalReflectionHit(origin,direction,cell);
+  if(hit.w<.5){return environment;}
+  let dry=safeSample(sceneTexture,hit.xy).rgb*causticModulation(hit.xy);
+  return mix(environment,unifiedAbsorbingTransmission(dry,waterAbsorption(),waterScatter(),hit.z),traced);
+}
 fn compositeRearWater(textureUV:vec2f,dryColor:vec3f)->vec3f{
   let ro=u.cameraPosition.xyz;let forward=normalize(u.cameraTarget.xyz-ro);let rd=cameraRay(textureUV);
   let front=safePositionSample(rearFrontPosition,textureUV);if(front.a<.5){return dryColor;}
@@ -2197,12 +2232,11 @@ fn compositeRearWater(textureUV:vec2f,dryColor:vec3f)->vec3f{
   else{if(dot(exitN,inside)<0.0){exitN=-exitN;}
   let internalReflection=reflect(inside,-exitN);let exitReflectance=dielectricInterfaceReflectance(dot(inside,exitN),waterIndexOfRefraction());
   outgoing=refract(inside,-exitN,waterIndexOfRefraction());if(length(outgoing)<1e-5){outgoing=internalReflection;}
-  let backgroundUV=project(back.xyz+outgoing*(.55+.45*thickness));transmitted=refractedBackground(backgroundUV,outgoing);
-  // Internal reflected radiance uses the distant environment approximation.
+  if(exitReflectance<1.0){let backgroundUV=project(back.xyz+outgoing*(.55+.45*thickness));transmitted=refractedBackground(backgroundUV,outgoing);}
   // Partition at this exit, then absorb the path already travelled through
   // water. A binary TIR tint after entrance Fresnel broke both continuity and
   // the energy partition at the critical angle.
-  transmitted=mix(transmitted,waterEnvironmentRadiance(internalReflection),exitReflectance);}
+  if(exitReflectance>0.0){transmitted=mix(transmitted,internalWaterReflection(back.xyz,internalReflection,cellSize,exitReflectance),exitReflectance);}}
   if(useWorldTransmission){thickness=worldTransmission.a;transmitted=worldTransmission.rgb;}
   let refracted=unifiedAbsorbingTransmission(transmitted,waterAbsorption(),waterScatter(),thickness);
   let reflectedDir=reflect(rd,n);let reflected=filteredWaterReflection(rearReflections,rearFrontPosition,rearFrontNormal,textureUV,front.xyz,n,reflectedDir,cellSize);
@@ -2305,8 +2339,8 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
   // where a rear water interval exists it shades its own receiver and applies
   // its own caustic, and multiplying that result again would count the floor's
   // concentration twice through two layers of water.
-  transmittedScene=compositeRearWater(backgroundUV,refractedBackground(backgroundUV,outgoing));
-  transmittedScene=mix(transmittedScene,waterEnvironmentRadiance(internalReflection),exitReflectance);}
+  if(exitReflectance<1.0){transmittedScene=compositeRearWater(backgroundUV,refractedBackground(backgroundUV,outgoing));}
+  if(exitReflectance>0.0){transmittedScene=mix(transmittedScene,internalWaterReflection(exitPoint,internalReflection,cellSize,exitReflectance),exitReflectance);}}
   // Absorption is the scene's, not the renderer's: the same clean-water rate
   // that turns a metre of water blue leaves a hand's breadth colourless.
   // A small in-scattering term keeps thick regions luminous instead of turning
