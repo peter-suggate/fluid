@@ -1,7 +1,7 @@
 /**
  * The particle skin (brick-detail-skin*.ts), on the CPU:
- * - the field: the Zhu–Bridson surface of the undrawn records united with the parent's drawn φ (mirrored here from
- *   the shader's text). A synthetic weir stream a cell across, the level set all air over it, encloses about the
+ * - the field: the Zhu–Bridson surface of the undrawn records, each record's kernel anisotropic, united with the
+ *   parent's drawn φ (mirrored here from the shader's text). A synthetic weir stream a cell across, the level set all air over it, encloses about the
  *   records' volume (h³ / 8 each); under a resolved surface (every record inside the drawn liquid) the field is the
  *   parent's φ, unchanged;
  * - the mask: a tile's undrawn volume and its positive part, gated by their share of the tile's records: a resolved
@@ -22,7 +22,7 @@ import { BrickLayout } from "./brick-abi";
 import { fluidLayout } from "./fluid-grid.wgsl";
 import { DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
 import { brickSkinSpec, SKIN_TILE_VERTICES } from "./brick-detail-skin";
-import { brickSkinDispatches, brickSkinWGSL, brickSkinWords, SKIN_RADIUS, SKIN_RECORD_RADIUS, SKIN_V } from "./brick-detail-skin.wgsl";
+import { brickSkinDispatches, brickSkinWGSL, brickSkinWords, SKIN_ANISO_RADIUS, SKIN_ANISO_RATIO, SKIN_MIN_NEIGHBOURS, SKIN_RADIUS, SKIN_REACH, SKIN_RECORD_RADIUS, SKIN_V } from "./brick-detail-skin.wgsl";
 import "../index";
 
 const METHOD = "uniform-narrow-band-flip";
@@ -37,17 +37,52 @@ const layout = { cells: [64, 64, 64] as [number, number, number], budget: 32 };
 const code = brickSkinWGSL(L, layout, { dt_s: 1 / 60, h_m: 0.01, runAt: fluidLayout(L).fcell.RUN, origin_m: [0, 0, 0], far_m: 1 });
 
 type V3 = readonly [number, number, number];
-/** skField's vertex φ (h): the Zhu–Bridson surface of the undrawn records within SKIN_RADIUS, united with the parent's. */
-function skinPhi(x: V3, records: readonly V3[], parent: (x: V3) => number): number {
-  let W = 0; const acc = [0, 0, 0];
-  for (const y of records) {
-    if (!(parent(y) > 0)) continue; // drawn: inside the parent's liquid
-    const s2 = ((y[0] - x[0]) ** 2 + (y[1] - x[1]) ** 2 + (y[2] - x[2]) ** 2) / SKIN_RADIUS ** 2;
-    if (s2 < 1) { const w = (1 - s2) ** 3; W += w; for (let a = 0; a < 3; a++) acc[a] += w * y[a]!; }
-  }
-  const phi = parent(x);
-  return W > 0 ? Math.min(phi, Math.hypot(x[0] - acc[0]! / W, x[1] - acc[1]! / W, x[2] - acc[2]! / W) - SKIN_RECORD_RADIUS) : phi;
+/** A symmetric 3×3's largest eigenvalue (skLambdaMax's closed form). */
+function lambdaMax(c00: number, c01: number, c02: number, c11: number, c12: number, c22: number): number {
+  const q = (c00 + c11 + c22) / 3, p2 = (c00 - q) ** 2 + (c11 - q) ** 2 + (c22 - q) ** 2 + 2 * (c01 ** 2 + c02 ** 2 + c12 ** 2);
+  if (p2 < 1e-20) return q;
+  const p = Math.sqrt(p2 / 6), [b00, b11, b22, b01, b02, b12] = [(c00 - q) / p, (c11 - q) / p, (c22 - q) / p, c01 / p, c02 / p, c12 / p];
+  const r = Math.min(1, Math.max(-1, 0.5 * (b00 * (b11 * b22 - b12 * b12) - b01 * (b01 * b22 - b12 * b02) + b02 * (b01 * b12 - b11 * b02))));
+  return q + 2 * p * Math.cos(Math.acos(r) / 3);
 }
+
+/** A record's kernel metric G (skField's): its undrawn neighbours' spread within SKIN_RADIUS, the least axes lifted
+ * by 1 / SKIN_ANISO_RATIO² of its most, a SKIN_ANISO_RADIUS sphere's volume. [G00, G11, G22, G01, G02, G12]. */
+function kernel(y0: V3, undrawn: readonly V3[]): number[] | undefined {
+  let W = 0; const m = [0, 0, 0], xx = [0, 0, 0], xy = [0, 0, 0];
+  for (const y of undrawn) {
+    const d = [y[0] - y0[0], y[1] - y0[1], y[2] - y0[2]] as const, a = Math.max(1 - (d[0] ** 2 + d[1] ** 2 + d[2] ** 2) / SKIN_RADIUS ** 2, 0), w = a ** 3;
+    W += w; for (let k = 0; k < 3; k++) { m[k] += w * d[k]!; xx[k] += w * d[k]! ** 2; } xy[0] += w * d[0] * d[1]; xy[1] += w * d[0] * d[2]; xy[2] += w * d[1] * d[2];
+  }
+  const mu = m.map(v => v / W), cxx = xx.map((v, k) => v / W - mu[k]! ** 2), cxy = [xy[0]! / W - mu[0]! * mu[1]!, xy[1]! / W - mu[0]! * mu[2]!, xy[2]! / W - mu[1]! * mu[2]!];
+  const lm = Math.max(lambdaMax(cxx[0]!, cxy[0]!, cxy[1]!, cxx[1]!, cxy[2]!, cxx[2]!), 1e-12);
+  const c = cxx.map(v => v / lm + 1 / SKIN_ANISO_RATIO ** 2), o = cxy.map(v => v / lm);
+  const jd = [c[1]! * c[2]! - o[2]! ** 2, c[0]! * c[2]! - o[1]! ** 2, c[0]! * c[1]! - o[0]! ** 2];
+  const jo = [o[1]! * o[2]! - o[0]! * c[2]!, o[0]! * o[2]! - o[1]! * c[1]!, o[0]! * o[1]! - c[0]! * o[2]!];
+  const det = c[0]! * jd[0]! + o[0]! * jo[0]! + o[1]! * jo[1]!, k = Math.cbrt(det) / (SKIN_ANISO_RADIUS ** 2 * det);
+  // Too few neighbours: drawn by neither surface.
+  return W < SKIN_MIN_NEIGHBOURS ? undefined : [...jd, ...jo].map(v => k * v);
+}
+
+/** skField's vertex φ (h): the Zhu–Bridson surface of the undrawn records, each record's kernel its own (kernel()),
+ * united with the parent's. */
+function skinPhi(x: V3, records: readonly V3[], parent: (x: V3) => number): number {
+  const phi = parent(x);
+  if (phi <= -SKIN_RECORD_RADIUS) return phi;
+  const undrawn = records.filter(y => parent(y) > 0); // drawn: inside the parent's liquid
+  let W = 0; const acc = [0, 0, 0];
+  for (const y of undrawn) {
+    const d = [y[0] - x[0], y[1] - x[1], y[2] - x[2]] as const;
+    if (Math.hypot(...d) > SKIN_REACH) continue;
+    const g = kernelOf(y, undrawn);
+    if (!g) continue;
+    const s2 = g[0]! * d[0] ** 2 + g[1]! * d[1] ** 2 + g[2]! * d[2] ** 2 + 2 * (g[3]! * d[0] * d[1] + g[4]! * d[0] * d[2] + g[5]! * d[1] * d[2]);
+    if (s2 < 1) { const w = (1 - s2) ** 3; W += w; for (let a = 0; a < 3; a++) acc[a] += w * d[a]!; }
+  }
+  return W > 0 ? Math.min(phi, Math.hypot(acc[0]! / W, acc[1]! / W, acc[2]! / W) - SKIN_RECORD_RADIUS) : phi;
+}
+const kernels = new Map<V3, number[] | undefined>();
+const kernelOf = (y: V3, undrawn: readonly V3[]) => { if (!kernels.has(y)) kernels.set(y, kernel(y, undrawn)); return kernels.get(y); };
 
 /** A deterministic jitter in [0, 1). */
 const jitter = (k: number) => { const s = Math.sin(k * 12.9898 + 78.233) * 43758.5453; return s - Math.floor(s); };
@@ -56,17 +91,21 @@ test("the field: a stream's skin encloses its records' volume; a resolved surfac
   // The mirror is the shader's.
   assert.ok(code.includes("let phi=mix(mix(mix(cv[0],cv[1],f.x),mix(cv[2],cv[3],f.x),f.y),mix(mix(cv[4],cv[5],f.x),mix(cv[6],cv[7],f.x),f.y),f.z);\n      if(phi<=0.0){continue;}"), "undrawn: outside the drawn liquid where it stands");
   assert.ok(code.includes("if(top<=0.0){continue;}"), "a cell the drawn liquid holds whole holds none");
-  assert.ok(code.includes("let y=skUnpack(wgPos[i]);let d=y-q;let s2=dot(d,d)/(SK_R*SK_R);") && code.includes("let a=1.0-s2;let wv=a*a*a;W+=wv;acc+=wv*y;"), "k(s) = (1 − s²)³");
+  assert.ok(code.includes("let d=skUnpack(wgPos[i])-y0;let a=max(1.0-dot(d,d)/(SK_R*SK_R),0.0);let wv=a*a*a;") && code.includes("W+=wv;m1+=wv*d;mxx+=wv*d*d;mxy+=wv*vec3f(d.x*d.y,d.x*d.z,d.y*d.z);"), "a record's neighbours' spread, k(s) = (1 − s²)³");
+  assert.ok(code.includes("let c=cxx/lm+vec3f(1.0/(SK_KR*SK_KR));let o=cxy/lm;"), "the least axes lifted");
+  assert.ok(code.includes("let det=c.x*jd.x+o.x*jo.x+o.y*jo.y;let k=pow(det,1.0/3.0)/(SK_RV*SK_RV*det);"), "a sphere's volume");
+  assert.ok(code.includes("let s0=dot(d,g);") && code.includes("{let a=max(1.0-(s0+hx+hy+hz+exy+exz+eyz),0.0);P7+=(a*a*a)*d4;}"), "the block's corners: (d − δ)ᵀ G (d − δ)");
+  assert.ok(code.includes("if(max(max(max(p0,p1),max(p2,p3)),max(max(p4,p5),max(p6,p7)))>-SK_RP){"), "deep in the drawn liquid, the parent's");
   assert.ok(code.includes("wgPhi[k]=skVertexPhi(4*T-vec3i(1)+vec3i(i32(k%7u),i32((k/7u)%7u),i32(k/49u)));"), "the parent's vertices under the tile");
-  assert.ok(code.includes("if(W>0.0){phi=min(phi,length(q-acc/W)-SK_RP);}"), "united with the parent's");
+  assert.ok(code.includes("var phi=p7;if(P7.w>0.0){phi=min(phi,length(P7.xyz/P7.w-SK_DF*vec3f(1.0,1.0,1.0))-SK_RP);}"), "united with the parent's");
+  assert.ok(code.includes(`const SK_REACH:f32=${SKIN_REACH.toFixed(6)};const SK_KR:f32=${SKIN_ANISO_RATIO.toFixed(4)};const SK_WMIN:f32=${SKIN_MIN_NEIGHBOURS.toFixed(4)};const SK_RV:f32=${SKIN_ANISO_RADIUS.toFixed(4)};`));
   assert.ok(code.includes(`const SK_R:f32=${SKIN_RADIUS.toFixed(4)};const SK_RP:f32=${SKIN_RECORD_RADIUS.toFixed(6)};`));
+  assert.ok(SKIN_REACH <= SKIN_RADIUS, "a kernel within its gather");
   assert.ok(Math.abs((4 / 3) * Math.PI * SKIN_RECORD_RADIUS ** 3 - 1 / DETAIL_THIN_RECORDS) < 1e-12, "a record's sphere is its volume");
   // A weir's stream as the thin trigger's test takes it (brick-detail.test.ts): a column of cells a third full,
   // three records an h of it, stratified along it (a record a third of an h, jittered within it) within 0.3 h of its
   // axis (x = z = 8.5, vertical, 16 h long); the level set all air over it (+0.5 h, a cell's half out, as over a
-  // stream it lost). Its skin over the middle 8 h against its records. (The skin draws a stream thinner than a cell
-  // as a tube of about a record's radius, 0.31 h, about the cell's third: a stream of more records an h is drawn
-  // thinner than its volume, until the level set draws it.)
+  // stream it lost). Its skin over the middle 8 h against its records.
   const air = () => 0.5, records: V3[] = [];
   for (let k = 0; k < 48; k++) {
     const r = 0.3 * Math.sqrt(jitter(3 * k)), a = 2 * Math.PI * jitter(3 * k + 1);
@@ -84,8 +123,14 @@ test("the field: a stream's skin encloses its records' volume; a resolved surfac
       if (phi < 0) inside++;
     }
   const skin = inside / 64 ** 2, held = records.filter(y => y[1] >= 4 && y[1] < 12).length / DETAIL_THIN_RECORDS;
-  // 2026-11-29: 0.75 of it (the tube's 0.31 h against the records' 0.35 h, its mean position's sampling noise).
-  assert.ok(skin / held > 0.7 && skin / held < 1.05, `the skin's ${skin.toFixed(3)} h³ against the records' ${held.toFixed(3)}`);
+  // 2026-11-29: 0.97 of it (an isotropic 2 h kernel drew 0.75: a tube of a record's radius).
+  assert.ok(skin / held > 0.9 && skin / held < 1.1, `the skin's ${skin.toFixed(3)} h³ against the records' ${held.toFixed(3)}`);
+  // Spray: a lone record and a pair draw nothing (a record's sphere is a few facets at h / 4); a droplet of four within
+  // h / 2 does.
+  assert.ok(code.includes("let gd=k*jd*vec3f(select(1.0,-1.0,W<SK_WMIN),1.0,1.0);") && code.includes("if(g.x<0.0){wgRaw[r].x=pack2x16float(vec2f(-g.x,g.y));wgPos[r]=vec2u(0u,wgPos[r].y&0xffff0000u);}"), "too few neighbours: moved out of reach");
+  const droplet = (recs: V3[]) => Math.min(...Array.from({ length: 125 }, (_, k) => skinPhi([3 + (k % 5) / 4, 3 + (Math.floor(k / 5) % 5) / 4, 3 + Math.floor(k / 25) / 4], recs, air)));
+  assert.ok(droplet([[3.5, 3.5, 3.5]]) >= 0.5 && droplet([[3.5, 3.5, 3.5], [4, 3.5, 3.5]]) >= 0.5, "a record and a pair: the parent's air");
+  assert.ok(droplet([[3.3, 3.3, 3.3], [3.7, 3.3, 3.3], [3.5, 3.7, 3.3], [3.5, 3.5, 3.7]]) < -0.2, "four records: a droplet");
   // A resolved surface: a pool's records below its drawn surface (φ = y − 8): none undrawn, the field the parent's.
   const pool = (x: V3) => x[1] - 8, below: V3[] = Array.from({ length: 4096 }, (_, k) => [16 * jitter(3 * k), 7.98 * jitter(3 * k + 1), 16 * jitter(3 * k + 2)]);
   for (let j = 0; j < 64; j++) { const x: V3 = [4 + jitter(j), 6 + j / 16, 4 + jitter(j + 99)]; assert.equal(skinPhi(x, below, pool), pool(x)); }
