@@ -1,10 +1,12 @@
 /**
  * Lane P's pool MGPCG (pressure-mgpcg.ts) against its Float64 oracle
- * (pressure-model.ts with the GPU's fixed 8 levels).
+ * (pressure-model.ts with the GPU's fixed levels, mgLevels: 8, or more for a
+ * lattice wider than the eight-level top holds).
  *
  * CPU:
  * - the solver passes the slot contract's validation, binds at most 8
- *   storage buffers, and sizes its buffers from capacities, not the lattice.
+ *   storage buffers, and sizes its buffers from capacities, not the lattice
+ *   (under an eight-level top); the top's levels follow the lattice.
  *
  * GPU (WEBGPU_NODE_MODULE):
  * - one V-cycle: with one slot and X0 = 0, Z is the preconditioner applied
@@ -23,7 +25,7 @@ import { validatePressureSolver } from "./brick-pressure-slot";
 import { MAX_STORAGE_BINDINGS } from "./brick-kernel";
 import { brickField, pressureOracle } from "./brick-oracle";
 import { snapshot, type BrickSnapshot } from "./brick-readback";
-import { MG_HEADER, poolMGPCG, type MGPCGOptions } from "./pressure-mgpcg";
+import { MG_HEADER, mgLayout, mgLevels, mgTop, poolMGPCG, type MGPCGOptions } from "./pressure-mgpcg";
 import { PressureModel, packCell } from "./pressure-model";
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
@@ -39,6 +41,12 @@ async function withDevice(label: string, run: (device: GPUDevice) => Promise<voi
   await withUniformDevice(label, run);
 }
 
+// The sheet again, inside a lattice of 33 x 1 x 33 pages: L7 can hold 81 rows, so the top has nine levels (mgTop), and
+// the sheet straddles the L6, L7 and L8 boundaries (x pages 4-10, z pages 5-10). Its pool: the sheet's bricks with the
+// owner margin on all four sides.
+const DEEP: BrickLiquidBox = { lo: [150, -8, 180], hi: [350.5, 6.3, 320.2] };
+const DEEP_LATTICE: Vec3 = [1056, 32, 1056];
+
 test("pool MGPCG: slot contract, bindings, and buffers from capacities", () => {
   const caps = { f: 300, c: 16, b: 0, k: 0, particles: 1024 };
   const A = new BrickLayout({ lattice: [64, 32, 64], ...caps }), B = new BrickLayout({ lattice: [256, 32, 64], ...caps });
@@ -49,6 +57,15 @@ test("pool MGPCG: slot contract, bindings, and buffers from capacities", () => {
   for (const p of [...a.setup, ...a.slot(0), ...a.slot(a.slots - 1), ...a.finish])
     assert.ok(p.kernel.bindings.filter(x => x.kind !== "uniform").length <= MAX_STORAGE_BINDINGS, p.kernel.label);
   assert.throws(() => poolMGPCG(A, { slots: 0 }), /0 slots/);
+  // The compact top: eight levels until L7 can hold more than 64 rows (the 16x deep lake's 32 x 8 x 32 pages), then
+  // smoothed levels at their lattice bounds and a dense level of at most 64.
+  assert.deepEqual(mgTop([512, 256, 512]), { top: 7, caps: [512, 64] });
+  assert.deepEqual(mgTop([1024, 256, 1024]), { top: 8, caps: [1024, 128, 64], bounds: [[16, 4, 16], [8, 2, 8], [4, 1, 4]] });
+  assert.equal(mgLevels([1024, 256, 1024]), 9);
+  const D = new BrickLayout({ lattice: DEEP_LATTICE, ...caps });
+  validatePressureSolver(poolMGPCG(D));
+  const T = mgLayout(D).top;
+  assert.ok(T.IX8! > T.IX7! && T.IX7! > T.IX6! && T.N8! > T.IX8! && T.words > T.N8!, "the direct tables and L8's count follow the eight-level words");
 });
 
 /** The engine's pres channels at the liquid cells, as the model's level 0. */
@@ -78,7 +95,7 @@ const WIDE_LATTICE: Vec3 = [256, 32, 160];
 // the 21 in z, 29 x 4 x 21. It was 2400 at the earlier margin of 12.
 const WIDE_F = 2600;
 
-for (const [name, lattice, box, f, c] of [["corner block", CORNER_LATTICE, CORNER, 600, 32], ["wide sheet", WIDE_LATTICE, WIDE, WIDE_F, 96]] as const)
+for (const [name, lattice, box, f, c] of [["corner block", CORNER_LATTICE, CORNER, 600, 32], ["wide sheet", WIDE_LATTICE, WIDE, WIDE_F, 96], ["sheet under a nine-level top", DEEP_LATTICE, DEEP, 3400, 96]] as const)
 test(`pool MGPCG (GPU): one V-cycle matches the Float64 model's (${name})`, GPU, async t => {
   await withDevice("pool mgpcg vcycle", async device => {
     // Without the Jacobi guess, so the first step's r0 is its RHS (x0 = 0).
@@ -87,7 +104,7 @@ test(`pool MGPCG (GPU): one V-cycle matches the Float64 model's (${name})`, GPU,
     const s = await snapshot(e);
     await e.assertHealthy();
     const sys = await readSystem(e, s, lattice);
-    const model = new PressureModel(sys.fine, { levels: 8 });
+    const levels = mgLevels(lattice), model = new PressureModel(sys.fine, { levels });
     // Model rows are sorted by key; map them back.
     const order = new Map(sys.keys.map((k, i) => [k, i]));
     const r = new Float64Array(model.fine.keys.length);
@@ -98,6 +115,10 @@ test(`pool MGPCG (GPU): one V-cycle matches the Float64 model's (${name})`, GPU,
     const scale = maxAbs(z), h = s.header;
     t.diagnostic(`rows ${model.fine.keys.length}, levels ${model.levels.map(l => l.keys.length).join("/")}; GPU N5/N6/N7 ${h[MG_HEADER.N5]}/${h[MG_HEADER.N6]}/${h[MG_HEADER.N7]}; |Z - Z64|/|Z| ${(err / scale).toExponential(2)}; its ${h[MG_HEADER.ITERATIONS]}`);
     assert.equal(h[MG_HEADER.N7], model.levels[7]!.keys.length, "L7 rows");
+    if (levels > 8) {
+      const top = new Uint32Array(await e.read("pmgTop")), T = mgLayout(e.layout).top;
+      for (let l = 8; l < levels; l++) assert.equal(top[T[`N${l}`]!], model.levels[l]!.keys.length, `L${l} rows`);
+    }
     assert.equal(h[MG_HEADER.N6], model.levels[6]!.keys.length, "L6 rows");
     assert.equal(h[MG_HEADER.N5], model.levels[5]!.keys.length, "L5 rows");
     assert.equal(h[MG_HEADER.ITERATIONS], 1);
@@ -149,7 +170,7 @@ test("pool MGPCG (GPU): the corner block converges to the Float64 MGPCG's X", GP
     const s = await snapshot(e);
     await e.assertHealthy();
     const sys = await readSystem(e, s, CORNER_LATTICE);
-    const model = new PressureModel(sys.fine, { levels: 8 });
+    const model = new PressureModel(sys.fine, { levels: mgLevels(CORNER_LATTICE) });
     const order = new Map(sys.keys.map((k, i) => [k, i]));
     const cell = (k: number) => sys.rows[order.get(k)!]!;
     const b = Float64Array.from(model.fine.keys.map(k => sys.RHS(cell(k))));

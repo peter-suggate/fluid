@@ -6,10 +6,10 @@ import { LATTICE_PAGE_CELLS } from "./scene-lattice-dimensions";
  * grows faster once the deep pages outnumber the surface's. The family measures that slope. */
 export const DEEP_LAKE_SIZES = [1, 4, 16] as const;
 export type DeepLakeSize = typeof DEEP_LAKE_SIZES[number];
-/** The sizes in the catalog. The 16x lake (1024 x 256 x 1024 cells, 12.7 GB at its pools) builds but latches
- * FAIL.UNSUPPORTED at step 2: the pressure's compact top (pressure-mgpcg.ts, one workgroup) holds MG_ROWS6 = 512 L6
- * (64h) rows and the lake has 769 (info 0x6000301). It stays a probe size (createDeepLakeScene(16)) until the top
- * scales. */
+/** The sizes in the catalog. The 16x lake (1024 x 256 x 1024 cells) runs (its pressure top has nine levels,
+ * pressure-mgpcg.ts mgTop; 600 steps without a FAIL latch, lane L2 2026-11-29) but its pools are 12.7 GB, nearly all
+ * the tiered boot's transient surface band (69829 F at the boot, at most 167 after step 1). It stays a probe size
+ * (createDeepLakeScene(16)) until the boot claims less. */
 export const DEEP_LAKE_CATALOG_SIZES = [1, 4] as const;
 export const deepLakeId = (size: DeepLakeSize) => `deep-lake-${size}x`;
 export const DEEP_LAKE_CELL_M = 0.05;

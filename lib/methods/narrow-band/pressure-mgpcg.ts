@@ -16,12 +16,13 @@
  * - L2 (4h, a tile), L3 (8h, a brick), L4 (16h) and L5 (32h, a page): 512,
  *   64, 8 and 1 rows a C slot, in `pmgC`. Level 2 holds every tile of a
  *   page, so C rows merge there when the tiers land (design §2.7);
- * - L6 (64h) and L7 (128h): compact rows in `pmgTop`, rebuilt each step by
- *   `pmgCoarsenTop`. L7 is the coarsest, at most 64 rows, inverted once a
+ * - L6 (64h) .. LT: compact rows in `pmgTop`, rebuilt each step by
+ *   `pmgCoarsenTop`. LT is the coarsest, at most 64 rows, inverted once a
  *   step by Gauss-Jordan without pivoting (Trottenberg, Oosterlee & Schuller
  *   2001, sec. 2.5; Golub & Van Loan 2013, sec. 4.2): a pivot <= 0 latches
- *   FAIL.PIVOT, more than 64 rows FAIL.UNSUPPORTED. The level count is fixed
- *   when the solver is built, never at run time.
+ *   FAIL.PIVOT. T is fixed from the lattice when the solver is built, never
+ *   at run time (mgTop): 7 for every catalog scene, more for a lattice whose
+ *   L7 could hold more than 64 rows, so no level can overflow.
  *
  * Smoothers (pressure-model.ts):
  * - L0: the staggered block Schwarz of Smith, Bjorstad & Gropp 1996 (ch. 1-2),
@@ -137,9 +138,39 @@ export const MG_TOLERANCE = 0.05;
 export const MG_WALL_DECISIONS = 1, MG_WALL_LOOSE = Infinity;
 /** L0's Schwarz passes by default (MGPCGOptions.fineOrder). */
 export const MG_FINE_ORDER: "BS" | "BSB" = FINE_ORDER;
-/** Levels of the hierarchy (L0..L7) and the compact top's row caps. */
-export const MG_LEVELS = 8;
+/** The eight-level top's row caps (L6, L7), and the dense level's at every top: Gauss-Jordan in one workgroup. */
 export const MG_ROWS6 = 512, MG_ROWS7 = 64;
+/**
+ * The compact top's levels, fixed when the solver is built from the lattice (never at run time). Every row lives in a
+ * page holding a lattice cell (a row is a liquid cell or a native tile inside the box), so level l >= 5 has at most
+ * R_l = prod_a ceil(P_a / 2^(l-5)) rows, P_a = ceil(lattice_a / 32) the lattice's pages. The dense level T is the first
+ * l >= 7 with R_T <= MG_ROWS7, so it always fits the inverse.
+ * - T = 7 (every catalog scene): L6 holds at most 8 R_7 <= 512 = MG_ROWS6 rows, found by the workgroup hashes; the
+ *   eight levels of the original top.
+ * - T >= 8 (a lattice wider than 128 pages' worth: the 16x deep lake): L6 .. L(T-1) are smoothed levels at their
+ *   bounds R_l, and each level's rows are numbered from a direct table IX_l over its bounded coordinates in pmgTop
+ *   (R_l words; too large for the workgroup), in index order. Their counts above L7 are pmgTop's N words.
+ */
+export interface MGTop {
+  /** The dense level (the coarsest). */
+  readonly top: number;
+  /** Row caps of L6 .. L(top), in order: the smoothed levels' then the dense level's (MG_ROWS7). */
+  readonly caps: readonly number[];
+  /** T >= 8: each level's coordinate bound, L6 .. L(top) (rows within ceil(P / 2^(l-5)) an axis). */
+  readonly bounds?: readonly (readonly [number, number, number])[];
+}
+export function mgTop(lattice: readonly number[]): MGTop {
+  const pages = lattice.map(n => Math.ceil(n / 32));
+  const bound = (l: number) => pages.map(p => Math.max(1, Math.ceil(p / 2 ** (l - 5)))) as [number, number, number];
+  const rows = (l: number) => bound(l).reduce((a, b) => a * b, 1);
+  let top = 7;
+  while (rows(top) > MG_ROWS7) top++;
+  if (top === 7) return { top, caps: [MG_ROWS6, MG_ROWS7] };
+  const levels = Array.from({ length: top - 5 }, (_, k) => 6 + k);
+  return { top, caps: levels.map(l => l === top ? MG_ROWS7 : rows(l)), bounds: levels.map(bound) };
+}
+/** Levels of the hierarchy (L0 .. L(top)): the Float64 reference's `levels` (pressure-model.ts). */
+export const mgLevels = (lattice: readonly number[]) => mgTop(lattice).top + 1;
 /** pmgTopCycle's workgroup vectors' budget, bytes (of WebGPU's 16 KB minimum maxComputeWorkgroupStorageSize). */
 const MG_TOP_WG_BYTES = 16384;
 const HS6 = 1024, HS7 = 256;
@@ -156,14 +187,19 @@ const CH = { D: 0, K: 1, B: 4, EPRE: 5, EPOST: 6, KU: 7, N: 10, N0: 10, R1: 11, 
  * over F_ALL), listed in RB (RBN of them) by pmgCoarsenTop. P owns this list and reads no F_LIQ: on the tiered
  * dam 613 of 3492 F bricks hold an h row (the rest are the native tiles' bricks).
  */
-export function mgTopLayout(C: number, F: number) {
+export function mgTopLayout(C: number, F: number, top: MGTop = mgTop([0, 0, 0])) {
   let at = 0;
   const take = (n: number) => { const o = at; at += n; return o; };
-  const r6 = MG_ROWS6, r7 = MG_ROWS7;
+  const T = top.top, rd = top.caps.at(-1)!, levels: Record<string, number> = {};
+  const l5 = { SLOT5: take(C), IDX5: take(C), PAR5: take(C), NBR5: take(6 * C), C5: take(6 * C), D5: take(C), B5: take(C), E5: take(C), F5: take(C), P5: take(C), R5: take(C) };
+  // The smoothed levels L6 .. L(T-1), then the dense level T.
+  top.caps.slice(0, -1).forEach((r, k) => {
+    const l = 6 + k;
+    for (const [n, w] of [["KEY", 1], ["PAR", 1], ["NBR", 6], ["C", 6], ["D", 1], ["B", 1], ["E", 1], ["F", 1], ["P", 1], ["R", 1], ["CH", 8]] as const) levels[`${n}${l}`] = take(w * r);
+  });
+  for (const [n, w] of [["KEY", 1], ["CH", 8], ["B", 1], ["E", 1]] as const) levels[`${n}${T}`] = take(w * rd);
   const t = {
-    SLOT5: take(C), IDX5: take(C), PAR5: take(C), NBR5: take(6 * C), C5: take(6 * C), D5: take(C), B5: take(C), E5: take(C), F5: take(C), P5: take(C), R5: take(C),
-    KEY6: take(r6), PAR6: take(r6), NBR6: take(6 * r6), C6: take(6 * r6), D6: take(r6), B6: take(r6), E6: take(r6), F6: take(r6), P6: take(r6), R6: take(r6), CH6: take(8 * r6),
-    KEY7: take(r7), CH7: take(8 * r7), B7: take(r7), E7: take(r7), INV: take(r7 * r7),
+    ...l5, ...levels, INV: take(rd * rd),
     RBN: take(1), RB: take(F), RBF: take(F), SBN: take(1), SB: take(4 * F),
     /** The live lists' counts HB, HP, ZL, RL (pressureRowsList appends, pmgListArgs moves them on and zeroes them). */
     HBN: take(4),
@@ -178,7 +214,13 @@ export function mgTopLayout(C: number, F: number) {
     /** DRYL's count (projectF appends, projectDry reads, pmgListArgs zeroes it for the step's projection). */
     DRYN: take(1),
   };
-  return { ...t, words: at };
+  // T >= 8: the direct tables IX_l (L6 .. LT; a level's bounded coordinates, x fastest: NONE, or the row) and the
+  // counts N_l of L8 .. LT (the header holds N5 .. N7).
+  const deep: Record<string, number> = {};
+  top.bounds?.forEach((b, k) => { deep[`IX${6 + k}`] = take(b[0] * b[1] * b[2]); });
+  for (let l = 8; l <= T; l++) deep[`N${l}`] = take(1);
+  // The level words by name (KEY6, IX8, N8 ...: the levels mgTop builds), with the fixed ones typed.
+  return { ...t, ...deep, words: at } as typeof t & { readonly words: number } & Readonly<Record<string, number | undefined>>;
 }
 
 /** pmgF's and pmgC's words (brick-abi.md §2.3: "MG levels above 4h are P's own"). */
@@ -209,7 +251,7 @@ export function mgLayout(L: BrickLayout) {
   // bricks, F slots in append order (top DRYN their count): projectDry's list.
   const STG = L1 + CH.N * 64 * F, RKU = STG + 81 * F, FC = RKU + 3 * BRICK_STRIDE * F, QSTG = SEAMN + C;
   const HBL = FC + 7 * BRICK_STRIDE * F, HPL = HBL + F, ZLL = HPL + F, RLL = ZLL + F, RLN = RLL + F, DRY = RLN + 1, DRYL = DRY + F;
-  return { W0, W1, L1, STG, RKU, FC, HBL, HPL, ZLL, RLL, RLN, DRY, DRYL, fWords: DRYL + F, L2, L3, L4, L5, PDELTA, PH, SEAMT, SEAML, SEAMF, SEAMN, QSTG, cWords: QSTG + 27 * C, top: mgTopLayout(C, F) };
+  return { W0, W1, L1, STG, RKU, FC, HBL, HPL, ZLL, RLL, RLN, DRY, DRYL, fWords: DRYL + F, L2, L3, L4, L5, PDELTA, PH, SEAMT, SEAML, SEAMF, SEAMN, QSTG, cWords: QSTG + 27 * C, top: mgTopLayout(C, F, mgTop(L.lattice)) };
 }
 
 const setRW: BrickBinding = { name: "set", kind: "rw", type: "array<atomic<u32>>" };
@@ -343,7 +385,7 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
   const wallDecisions = Math.min(options.wallDecisions ?? MG_WALL_DECISIONS, 0xffffffff), wallLoose = options.wallLoose ?? MG_WALL_LOOSE, audit = options.audit ?? false, cuts = options.cuts ?? L.cap.k > 0;
   if (!(wallDecisions >= 0) || !(wallLoose >= 1)) throw new Error(`Pool MGPCG: walls policy ${wallDecisions}/${wallLoose}`);
   const guessWalls = guessOn && walls && wallDecisions > 0 && guessWalls0;
-  const M = mgLayout(L), T = M.top;
+  const M = mgLayout(L), T = M.top, TOP = mgTop(L.lattice), TL = TOP.top, deepTop = TL > 7;
   const u = (n: number) => `${n >>> 0}u`;
   const live = options.live ?? mgLive(L);
   const bodies = options.bodies;
@@ -359,7 +401,7 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
     ...Object.entries(MG_HEADER).map(([n, v]) => `const PH_${n}:u32=${u(v)};`),
     ...Object.entries(MG_GATE).map(([n, v]) => `const P_GATE_${n}:u32=${u(v)};`),
     ...Object.entries(CH).map(([n, v]) => `const CH_${n}:u32=${u(v)};`),
-    ...Object.entries(T).filter(([n]) => n !== "words").map(([n, v]) => `const T_${n}:u32=${u(v)};`),
+    ...Object.entries(T).filter(([n]) => n !== "words").map(([n, v]) => `const T_${n}:u32=${u(v!)};`),
     `const P_OC:f32=${OC.toFixed(6)};const P_SOC:f32=${Math.sqrt(OC).toFixed(7)};`,
     `const P_W0:u32=${u(M.W0)};const P_W1:u32=${u(M.W1)};const P_L1:u32=${u(M.L1)};`,
     `const P_SEAMT:u32=${u(M.SEAMT)};const P_SEAML:u32=${u(M.SEAML)};const P_SEAMF:u32=${u(M.SEAMF)};const P_SEAMN:u32=${u(M.SEAMN)};`,
@@ -367,7 +409,7 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
     `${cuts ? `const P_FC:u32=${u(M.FC)};` : ""}const P_HBL:u32=${u(M.HBL)};const P_HPL:u32=${u(M.HPL)};const P_ZLL:u32=${u(M.ZLL)};const P_RLL:u32=${u(M.RLL)};const P_RLN:u32=${u(M.RLN)};`,
     `const P_L2:u32=${u(M.L2)};const P_L3:u32=${u(M.L3)};const P_L4:u32=${u(M.L4)};const P_L5:u32=${u(M.L5)};`,
     `const P_FS2:u32=${u(2 * fineSweeps)};const P_CS2:u32=${u(2 * coarseSweeps)};const P_NS2:u32=${u(2 * nativeSweeps)};const P_SLOTS:u32=${u(slots)};`,
-    `const P_ROWS6:u32=${u(MG_ROWS6)};const P_ROWS7:u32=${u(MG_ROWS7)};`,
+    TOP.caps.map((r, k) => `const P_ROWS${6 + k}:u32=${u(r)};`).join(""),
     /* wgsl */`
 fn pUnit(a:u32)->vec3i{var e=vec3i(0);e[a]=1;return e;}
 fn pPar(c:vec3i)->u32{return u32((c.x+c.y+c.z)&1);}
@@ -1216,17 +1258,9 @@ fn ${name}(key:u32)->u32{
   }
 }`;
 
-  // One workgroup: L5 rows (one a page), L6 and L7 by hashing keys, their Galerkin
-  // operators, L7's inverse, and slot 0's gate (the check before the first V-cycle).
-  const coarsenTop = kernel("pmgCoarsenTop", [CFG, setRW, dirRO, cRW, topRW, argsRW], ["gate"], TOPCOMMON + /* wgsl */`
-var<workgroup> hk6:array<atomic<u32>,${HS6}>;var<workgroup> hv6:array<u32,${HS6}>;
-var<workgroup> hk7:array<atomic<u32>,${HS7}>;var<workgroup> hv7:array<u32,${HS7}>;
-var<workgroup> cN:array<atomic<u32>,4>;
-var<workgroup> gA:array<f32,${MG_ROWS7 * MG_ROWS7}>;
-var<workgroup> wNC:u32;var<workgroup> wN5:u32;var<workgroup> wN6:u32;var<workgroup> wN7:u32;var<workgroup> wRB:atomic<u32>;var<workgroup> wSB:atomic<u32>;
-${hashInsert("hIns6", "hk6", HS6)}
-${hashInsert("hIns7", "hk7", HS7)}
-@compute @workgroup_size(1024) fn pmgCoarsenTop(@builtin(local_invocation_index) t:u32){
+  // One workgroup: L5 rows (one a page), L6 .. LT (mgTop: T = 7 by hashing keys, T >= 8 numbered from the direct
+  // tables), their Galerkin operators, LT's inverse, and slot 0's gate (the check before the first V-cycle).
+  const coarsenHead = /* wgsl */`@compute @workgroup_size(1024) fn pmgCoarsenTop(@builtin(local_invocation_index) t:u32){
   // The row bricks: F_ALL's slots with an h row (RBF, pmgSetupF's), listed for the slot's brick kernels.
   if(t==0u){atomicStore(&wRB,0u);atomicStore(&wSB,0u);}
   workgroupBarrier();
@@ -1247,9 +1281,8 @@ ${hashInsert("hIns7", "hk7", HS7)}
   }
   workgroupBarrier();
   if(t==0u){pmgTop[T_RBN]=atomicLoad(&wRB);pmgTop[T_SBN]=atomicLoad(&wSB);}
-  for(var j=t;j<${HS6}u;j+=1024u){atomicStore(&hk6[j],NB_NONE);}
-  if(t<${HS7}u){atomicStore(&hk7[t],NB_NONE);}
-  if(t<4u){atomicStore(&cN[t],0u);}
+`;
+  const coarsenL5 = /* wgsl */`  if(t<4u){atomicStore(&cN[t],0u);}
   if(t==0u){wNC=nbListCount(NB_LIST_C_ALL);}
   let nC=workgroupUniformLoad(&wNC);
   for(var e=t;e<nC;e+=1024u){
@@ -1259,7 +1292,101 @@ ${hashInsert("hIns7", "hk7", HS7)}
   sbwb();
   if(t==0u){wN5=atomicLoad(&cN[0]);}
   let n5=workgroupUniformLoad(&wN5);
-  for(var i=t;i<n5;i+=1024u){
+`;
+  // The dense level T: its operator, row R by lane R, Gauss-Jordan, and the gate.
+  const deepCounts = Array.from({ length: TL - 7 }, (_, k) => `pmgTop[T_N${8 + k}]=n${8 + k};`).join("");
+  const coarsenDense = /* wgsl */`  // L${TL}: the dense operator, row R by lane R.
+  if(t<n${TL}){
+    var D=0.0;
+    for(var k=0u;k<8u;k++){
+      let r=pmgTop[T_CH${TL}+8u*t+k];if(r==NB_NONE){continue;}
+      D+=tF(T_D${TL - 1}+r);
+      for(var f=0u;f<6u;f++){
+        let j=pmgTop[T_NBR${TL - 1}+6u*r+f];let w=tF(T_C${TL - 1}+6u*r+f);if(j==NB_NONE||w==0.0){continue;}
+        let pj=pmgTop[T_PAR${TL - 1}+j];
+        if(pj==t){if((f&1u)==0u){D-=2.0*w;}}else{gA[t*P_ROWS${TL}+pj]-=w/P_OC;}
+      }
+    }
+    gA[t*P_ROWS${TL}+t]=D/P_OC;
+  }
+  workgroupBarrier();
+  // Gauss-Jordan without pivoting (SPD), four entries a lane.
+  for(var pv=0u;pv<n${TL};pv++){
+    let app=gA[pv*P_ROWS${TL}+pv];
+    var a:array<f32,4>;var aip:array<f32,4>;var apj:array<f32,4>;
+    for(var m=0u;m<4u;m++){let e=t+1024u*m;let i=e/P_ROWS${TL};let j=e%P_ROWS${TL};a[m]=gA[e];aip[m]=gA[i*P_ROWS${TL}+pv];apj[m]=gA[pv*P_ROWS${TL}+j];}
+    workgroupBarrier();
+    if(t==0u&&!(app>0.0)){nbFail(NB_FAIL_PIVOT,pv);}
+    let rp=1.0/app;
+    for(var m=0u;m<4u;m++){
+      let e=t+1024u*m;let i=e/P_ROWS${TL};let j=e%P_ROWS${TL};
+      var v=a[m]-aip[m]*apj[m]*rp;
+      if(i==pv&&j==pv){v=rp;}else if(i==pv){v=apj[m]*rp;}else if(j==pv){v=-aip[m]*rp;}
+      gA[e]=v;
+    }
+    workgroupBarrier();
+  }
+  for(var e=t;e<${MG_ROWS7 * MG_ROWS7}u;e+=1024u){tS(T_INV+e,gA[e]);}
+  if(t==0u){
+    let rmax=atomicExchange(&nbSet[PH_RMAX],0u);
+    atomicStore(&nbSet[PH_RMAX0],rmax);atomicStore(&nbSet[PH_RLAST],rmax);pHist(0u,rmax);
+    atomicStore(&nbSet[PH_N5],n5);atomicStore(&nbSet[PH_N6],n6);atomicStore(&nbSet[PH_N7],n7);${deepCounts}
+    // The native rows' bound (the old root's nBound, uniform-pressure-arena.ts): the tolerance, or a tenth of their
+    // initial max|r| down to the floor nFloor (1e-4 1/s, band-equivalent), whichever is smaller. The slots count a
+    // native row's residual times tol / nBound (nStopScale), so one threshold stops both; a native start above the
+    // floor always runs (it is met only at a tenth of itself), so the stored pressure's imbalance cannot accumulate
+    // under the tolerance at rest (the old tank's natives sit at f32 round-off).
+    let tolR=pTolR();let hh=nbRingF(cfg.x,NB_RING_H);let floorR=1e-4*hh*hh;let nr=bitcast<f32>(atomicLoad(&nbSet[PH_NSCALE]));
+    let nb=min(tolR,max(0.1*nr,floorR));atomicStore(&nbSet[PH_NSCALE],bitcast<u32>(select(1.0,tolR/nb,nb>0.0&&nb<tolR)));
+    pGate(bitcast<f32>(rmax)>tolR||nr>floorR);
+  }
+}`;
+  // T >= 8: level l's rows are the parents of L(l-1)'s, marked in IX_l (NONE at the head) and numbered in index order
+  // (tNumber), so no level can overflow its table; a row outside its level's bound (no lattice page) latches
+  // FAIL.UNSUPPORTED (l << 24 | 0xf00000).
+  const childCoord = (l: number) => l === 5 ? "tPage(pmgTop[T_SLOT5+i])" : `nbKeyCoord(pmgTop[T_KEY${l}+i])`;
+  const deepNumber = (l: number) => /* wgsl */`
+  // L${l}'s rows.
+  for(var i=t;i<n${l - 1};i+=1024u){let q=${childCoord(l - 1)}>>vec3u(1u);if(any(q>=P_IXB${l})){atomicOr(&cN[3],1u);}else{pmgTop[T_IX${l}+tIx(q,P_IXB${l})]=0u;}}
+  sbwb();
+  if(t==0u){wF=atomicLoad(&cN[3]);}
+  if(workgroupUniformLoad(&wF)!=0u){if(t==0u){nbFail(NB_FAIL_UNSUPPORTED,${u((l << 24) | 0xf00000)});pGate(false);}return;}
+  let n${l}=tNumber(T_IX${l},${u(TOP.bounds ? TOP.bounds[l - 6]!.reduce((a, b) => a * b, 1) : 0)},T_KEY${l},P_IXB${l},t);
+  for(var i=t;i<n${l - 1};i+=1024u){pmgTop[T_PAR${l - 1}+i]=pmgTop[T_IX${l}+tIx(${childCoord(l - 1)}>>vec3u(1u),P_IXB${l})];}
+  for(var j=t;j<8u*n${l};j+=1024u){pmgTop[T_CH${l}+j]=NB_NONE;}
+  sbwb();
+  for(var i=t;i<n${l - 1};i+=1024u){pmgTop[T_CH${l}+8u*pmgTop[T_PAR${l - 1}+i]+pI4(${childCoord(l - 1)})]=i;}
+  sbwb();`;
+  // A smoothed level's rows (l >= 6): D, and the six couplings (lower faces crossing out of the row, then upper).
+  const deepOperator = (l: number) => /* wgsl */`
+  // L${l} rows: D, and the six couplings (lower faces crossing out of the row, then upper).
+  for(var r=t;r<n${l};r+=1024u){
+    var D=0.0;var K=array<f32,6>(0.0,0.0,0.0,0.0,0.0,0.0);var nb=array<u32,6>(NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE);
+    for(var k=0u;k<8u;k++){
+      let i=pmgTop[T_CH${l}+8u*r+k];if(i==NB_NONE){continue;}
+      D+=tF(T_D${l - 1}+i);
+      for(var f=0u;f<6u;f++){
+        let j=pmgTop[T_NBR${l - 1}+6u*i+f];let w=tF(T_C${l - 1}+6u*i+f);if(j==NB_NONE||w==0.0){continue;}
+        let pj=pmgTop[T_PAR${l - 1}+j];
+        if(pj==r){if((f&1u)==0u){D-=2.0*w;}}else{K[f]+=w;nb[f]=pj;}
+      }
+    }
+    tS(T_D${l}+r,D/P_OC);
+    for(var f=0u;f<6u;f++){pmgTop[T_NBR${l}+6u*r+f]=select(NB_NONE,nb[f],K[f]!=0.0);tS(T_C${l}+6u*r+f,K[f]/P_OC);}
+  }
+  sbwb();`;
+  const deepLevels = Array.from({ length: TL - 5 }, (_, k) => 6 + k);
+  const coarsenTop = kernel("pmgCoarsenTop", [CFG, setRW, dirRO, cRW, topRW, argsRW], ["gate"], TOPCOMMON + (!deepTop ? /* wgsl */`
+var<workgroup> hk6:array<atomic<u32>,${HS6}>;var<workgroup> hv6:array<u32,${HS6}>;
+var<workgroup> hk7:array<atomic<u32>,${HS7}>;var<workgroup> hv7:array<u32,${HS7}>;
+var<workgroup> cN:array<atomic<u32>,4>;
+var<workgroup> gA:array<f32,${MG_ROWS7 * MG_ROWS7}>;
+var<workgroup> wNC:u32;var<workgroup> wN5:u32;var<workgroup> wN6:u32;var<workgroup> wN7:u32;var<workgroup> wRB:atomic<u32>;var<workgroup> wSB:atomic<u32>;
+${hashInsert("hIns6", "hk6", HS6)}
+${hashInsert("hIns7", "hk7", HS7)}
+` + coarsenHead + /* wgsl */`  for(var j=t;j<${HS6}u;j+=1024u){atomicStore(&hk6[j],NB_NONE);}
+  if(t<${HS7}u){atomicStore(&hk7[t],NB_NONE);}
+` + coarsenL5 + /* wgsl */`  for(var i=t;i<n5;i+=1024u){
     let k6=nbKey(tPage(pmgTop[T_SLOT5+i])>>vec3u(1u));let h=hIns6(k6);
     if(h==NB_NONE){atomicOr(&cN[3],1u);pmgTop[T_PAR5+i]=0u;}
     else{let hp=h&0x7fffffffu;if(h!=hp){let r=atomicAdd(&cN[1],1u);hv6[hp]=r;if(r<P_ROWS6){pmgTop[T_KEY6+r]=k6;}}pmgTop[T_PAR5+i]=hp;}
@@ -1310,52 +1437,42 @@ ${hashInsert("hIns7", "hk7", HS7)}
   sbwb();
   for(var r=t;r<n6;r+=1024u){pmgTop[T_CH7+8u*pmgTop[T_PAR6+r]+pI4(nbKeyCoord(pmgTop[T_KEY6+r]))]=r;}
   sbwb();
-  // L7: the dense operator, row R by lane R.
-  if(t<n7){
-    var D=0.0;
-    for(var k=0u;k<8u;k++){
-      let r=pmgTop[T_CH7+8u*t+k];if(r==NB_NONE){continue;}
-      D+=tF(T_D6+r);
-      for(var f=0u;f<6u;f++){
-        let j=pmgTop[T_NBR6+6u*r+f];let w=tF(T_C6+6u*r+f);if(j==NB_NONE||w==0.0){continue;}
-        let pj=pmgTop[T_PAR6+j];
-        if(pj==t){if((f&1u)==0u){D-=2.0*w;}}else{gA[t*P_ROWS7+pj]-=w/P_OC;}
-      }
+` : /* wgsl */`
+var<workgroup> cN:array<atomic<u32>,4>;
+var<workgroup> gA:array<f32,${MG_ROWS7 * MG_ROWS7}>;
+var<workgroup> wNC:u32;var<workgroup> wN5:u32;var<workgroup> wF:u32;var<workgroup> wT:u32;var<workgroup> wRB:atomic<u32>;var<workgroup> wSB:atomic<u32>;
+var<workgroup> wScan:array<u32,1024>;
+${deepLevels.map(l => `const P_IXB${l}:vec3i=vec3i(${TOP.bounds![l - 6]!.join(",")});`).join("")}
+fn tIx(q:vec3i,b:vec3i)->u32{return u32(q.x+b.x*(q.y+b.y*q.z));}
+// The marked words (0, not NONE) of direct table ix (n words, bound b) numbered in index order: word j becomes its row
+// and KEY[row] its key (nbKey of j's coordinates). Returns the count. One workgroup, uniform.
+fn tNumber(ix:u32,n:u32,key:u32,b:vec3i,t:u32)->u32{
+  let per=(n+1023u)/1024u;let a=min(t*per,n);let e=min(a+per,n);
+  var c=0u;for(var j=a;j<e;j++){if(pmgTop[ix+j]!=NB_NONE){c++;}}
+  wScan[t]=c;workgroupBarrier();
+  for(var o=1u;o<1024u;o<<=1u){var v=0u;if(t>=o){v=wScan[t-o];}workgroupBarrier();wScan[t]+=v;workgroupBarrier();}
+  var r=wScan[t]-c;let bx=u32(b.x);let by=u32(b.y);
+  for(var j=a;j<e;j++){if(pmgTop[ix+j]!=NB_NONE){pmgTop[ix+j]=r;pmgTop[key+r]=nbKey(vec3i(i32(j%bx),i32((j/bx)%by),i32(j/(bx*by))));r++;}}
+  if(t==1023u){wT=wScan[1023];}
+  storageBarrier();
+  return workgroupUniformLoad(&wT);
+}
+` + coarsenHead + /* wgsl */`${deepLevels.map(l => `  for(var j=t;j<${u(TOP.bounds![l - 6]!.reduce((a, b) => a * b, 1))};j+=1024u){pmgTop[T_IX${l}+j]=NB_NONE;}`).join("\n")}
+` + coarsenL5 + deepNumber(6) + /* wgsl */`
+  for(var i=t;i<n5;i+=1024u){
+    let cs=pmgTop[T_SLOT5+i];tS(T_D5+i,pmgC[pL5(CH_D,cs)]);
+    for(var a=0u;a<3u;a++){
+      let wl=tNbr(cs,a,false);var jl=NB_NONE;if(wl!=NB_NONE){jl=pmgTop[T_IDX5+wl];}
+      pmgTop[T_NBR5+6u*i+2u*a]=jl;tS(T_C5+6u*i+2u*a,select(0.0,pmgC[pL5(CH_K+a,cs)],jl!=NB_NONE));
+      let wu=tNbr(cs,a,true);var ju=NB_NONE;if(wu!=NB_NONE){ju=pmgTop[T_IDX5+wu];}
+      pmgTop[T_NBR5+6u*i+2u*a+1u]=ju;var ku=0.0;if(ju!=NB_NONE){ku=pmgC[pL5(CH_K+a,wu)];}tS(T_C5+6u*i+2u*a+1u,ku);
     }
-    gA[t*P_ROWS7+t]=D/P_OC;
   }
+  sbwb();
+` + deepLevels.slice(0, -1).map(l => (l > 6 ? deepNumber(l) : "") + deepOperator(l)).join("") + deepNumber(TL) + /* wgsl */`
+  for(var e=t;e<${MG_ROWS7 * MG_ROWS7}u;e+=1024u){let i=e/P_ROWS${TL};let j=e%P_ROWS${TL};gA[e]=select(0.0,1.0,i==j&&i>=n${TL});}
   workgroupBarrier();
-  // Gauss-Jordan without pivoting (SPD), four entries a lane.
-  for(var pv=0u;pv<n7;pv++){
-    let app=gA[pv*P_ROWS7+pv];
-    var a:array<f32,4>;var aip:array<f32,4>;var apj:array<f32,4>;
-    for(var m=0u;m<4u;m++){let e=t+1024u*m;let i=e/P_ROWS7;let j=e%P_ROWS7;a[m]=gA[e];aip[m]=gA[i*P_ROWS7+pv];apj[m]=gA[pv*P_ROWS7+j];}
-    workgroupBarrier();
-    if(t==0u&&!(app>0.0)){nbFail(NB_FAIL_PIVOT,pv);}
-    let rp=1.0/app;
-    for(var m=0u;m<4u;m++){
-      let e=t+1024u*m;let i=e/P_ROWS7;let j=e%P_ROWS7;
-      var v=a[m]-aip[m]*apj[m]*rp;
-      if(i==pv&&j==pv){v=rp;}else if(i==pv){v=apj[m]*rp;}else if(j==pv){v=-aip[m]*rp;}
-      gA[e]=v;
-    }
-    workgroupBarrier();
-  }
-  for(var e=t;e<${MG_ROWS7 * MG_ROWS7}u;e+=1024u){tS(T_INV+e,gA[e]);}
-  if(t==0u){
-    let rmax=atomicExchange(&nbSet[PH_RMAX],0u);
-    atomicStore(&nbSet[PH_RMAX0],rmax);atomicStore(&nbSet[PH_RLAST],rmax);pHist(0u,rmax);
-    atomicStore(&nbSet[PH_N5],n5);atomicStore(&nbSet[PH_N6],n6);atomicStore(&nbSet[PH_N7],n7);
-    // The native rows' bound (the old root's nBound, uniform-pressure-arena.ts): the tolerance, or a tenth of their
-    // initial max|r| down to the floor nFloor (1e-4 1/s, band-equivalent), whichever is smaller. The slots count a
-    // native row's residual times tol / nBound (nStopScale), so one threshold stops both; a native start above the
-    // floor always runs (it is met only at a tenth of itself), so the stored pressure's imbalance cannot accumulate
-    // under the tolerance at rest (the old tank's natives sit at f32 round-off).
-    let tolR=pTolR();let hh=nbRingF(cfg.x,NB_RING_H);let floorR=1e-4*hh*hh;let nr=bitcast<f32>(atomicLoad(&nbSet[PH_NSCALE]));
-    let nb=min(tolR,max(0.1*nr,floorR));atomicStore(&nbSet[PH_NSCALE],bitcast<u32>(select(1.0,tolR/nb,nb>0.0&&nb<tolR)));
-    pGate(bitcast<f32>(rmax)>tolR||nr>floorR);
-  }
-}`);
+`) + coarsenDense);
 
   // ---- the slot ------------------------------------------------------------
   // Level 0 passes: the bricks (U) or the shifted blocks (S), from plane src to dst.
@@ -1569,8 +1686,9 @@ var<workgroup> wR:array<f32,64>;var<workgroup> wE:array<f32,8>;
   // L5 and L6 has its own lane (C and MG_ROWS6 <= 1024), the lane holds its row's links (D, colour, the six
   // neighbours, couplings and same-parent bits; topLinks) in registers for the whole cycle, so a pass reads only the
   // vectors; the sums are the uncached loop's, term for term.
-  const topCached = L.cap.c <= 1024 && MG_ROWS6 <= 1024;
-  const topLinks = (lv: 5 | 6, n: string, parOf: string) => !topCached ? "" : /* wgsl */`
+  const sparseCaps = TOP.caps.slice(0, -1), sparseLevels = sparseCaps.map((_, k) => 6 + k), denseCap = TOP.caps.at(-1)!;
+  const topCached = L.cap.c <= 1024 && sparseCaps.every(r => r <= 1024);
+  const topLinks = (lv: number, n: string, parOf: string) => !topCached ? "" : /* wgsl */`
   var l${lv}D=0.0;var l${lv}c=2u;var l${lv}j=array<u32,6>(NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE);var l${lv}w=array<f32,6>();var l${lv}m=0u;
   if(t<${n}){
     let i=t;l${lv}D=tF(T_D${lv}+i);l${lv}c=${parOf};let pi=pmgTop[T_PAR${lv}+i];
@@ -1579,7 +1697,7 @@ var<workgroup> wR:array<f32,64>;var<workgroup> wE:array<f32,8>;
       if(j!=NB_NONE){l${lv}w[f]=tF(T_C${lv}+6u*i+f);if(pmgTop[T_PAR${lv}+j]==pi){l${lv}m|=1u<<f;}}
     }
   }`;
-  const topPasses = (lv: 5 | 6, rev: boolean, n: string, parOf: string) => topCached ? /* wgsl */`
+  const topPasses = (lv: number, rev: boolean, n: string, parOf: string) => topCached ? /* wgsl */`
   for(var ps=0u;ps<P_CS2;ps++){
     let colour=${rev ? "1u-(ps&1u)" : "ps&1u"};
     if(l${lv}D>0.0&&l${lv}c==colour){
@@ -1608,7 +1726,7 @@ var<workgroup> wR:array<f32,64>;var<workgroup> wE:array<f32,8>;
     }
     tbar();
   }`;
-  const topResidual = (lv: 5 | 6, n: string) => topCached ? /* wgsl */`
+  const topResidual = (lv: number, n: string) => topCached ? /* wgsl */`
   if(t<${n}){
     let e=tF(T_E${lv}+t);tS(T_P${lv}+t,e);
     var r=tF(T_B${lv}+t)-l${lv}D*e;
@@ -1628,26 +1746,33 @@ var<workgroup> wR:array<f32,64>;var<workgroup> wE:array<f32,8>;
   // (B, E, F, P, R of L5 and L6; B, E of L7) live only inside this kernel, so they are held in workgroup memory
   // (wv; 4 (5 C + 5 ROWS6 + 2 ROWS7) bytes, 14.6 KB at C 192) instead of pmgTop when they fit: every pass of the one
   // workgroup then reads them at threadgroup latency, not device memory's. pmgTop keeps their words (the larger pools').
-  const C = L.cap.c, wvWords = 5 * C + 5 * MG_ROWS6 + 2 * MG_ROWS7, wvFits = 4 * wvWords <= MG_TOP_WG_BYTES;
+  const C = L.cap.c, sparseWords = 5 * sparseCaps.reduce((a, b) => a + b, 0), wvWords = 5 * C + sparseWords + 2 * denseCap, wvFits = 4 * wvWords <= MG_TOP_WG_BYTES;
   const wvAt: Record<string, number> = {};
-  ["B", "E", "F", "P", "R"].forEach((x, k) => { wvAt[`${x}5`] = k * C; wvAt[`${x}6`] = 5 * C + k * MG_ROWS6; });
-  wvAt.B7 = 5 * C + 5 * MG_ROWS6; wvAt.E7 = wvAt.B7 + MG_ROWS7;
+  // Each vector's level 5 then its smoothed levels' words (the declarations' order).
+  const sparseAt = sparseCaps.map((_, j) => 5 * C + 5 * sparseCaps.slice(0, j).reduce((a, r) => a + r, 0));
+  ["B", "E", "F", "P", "R"].forEach((x, k) => { wvAt[`${x}5`] = k * C; sparseCaps.forEach((r, j) => { wvAt[`${x}${6 + j}`] = sparseAt[j]! + k * r; }); });
+  wvAt[`B${TL}`] = 5 * C + sparseWords; wvAt[`E${TL}`] = wvAt[`B${TL}`]! + denseCap;
   const topVectors = (code: string) => !wvFits ? "fn tbar(){storageBarrier();workgroupBarrier();}" + code : /* wgsl */`
 var<workgroup> wv:array<f32,${wvWords}>;
 fn tbar(){workgroupBarrier();}
 fn vF(i:u32)->f32{return wv[i];}
 fn vS(i:u32,v:f32){wv[i]=v;}
 ${Object.entries(wvAt).map(([n, v]) => `const V_${n}:u32=${u(v)};`).join("")}
-` + code.replace(/t([FS])\(T_([BEFPR][567])\+/g, (_m, fs: string, n: string) => {
+` + code.replace(/t([FS])\(T_([BEFPR]\d+)\+/g, (_m, fs: string, n: string) => {
     if (wvAt[n] === undefined) throw new Error(`pmgTopCycle: no workgroup vector ${n}`);
     return `v${fs}(V_${n}+`;
   });
   // The L4 post-smoothing's cells a lane each, their E in wv's L6 words, when they fit (8 C lanes and words).
-  const l4Cached = wvFits && 8 * C <= 1024 && 8 * C <= 5 * MG_ROWS6;
+  const l4Cached = wvFits && 8 * C <= 1024 && 8 * C <= 5 * sparseCaps[0]!;
+  // Level l's right side from its children's residuals (l - 1); the dense level's rows are q, a smoothed level's r.
+  const restrictTo = (l: number) => {
+    const [o, c] = l === TL ? ["q", "r"] : ["r", "i"];
+    return `for(var ${o}=t;${o}<n${l};${o}+=1024u){var s=0.0;for(var k=0u;k<8u;k++){let ${c}=pmgTop[T_CH${l}+8u*${o}+k];if(${c}!=NB_NONE){s+=tF(T_R${l - 1}+${c});}}tS(T_B${l}+${o},s);}`;
+  };
   const top = kernel("pmgTopCycle", [CFG, setRW, dirRO, cRW, topRW], [], TOPCOMMON + topVectors(/* wgsl */`
-var<workgroup> wN5:u32;var<workgroup> wN6:u32;var<workgroup> wN7:u32;
+${[5, ...sparseLevels, TL].map(l => `var<workgroup> wN${l}:u32;`).join("")}
 fn par5(i:u32)->u32{return pPar(tPage(pmgTop[T_SLOT5+i]));}
-fn par6(r:u32)->u32{return pPar(nbKeyCoord(pmgTop[T_KEY6+r]));}
+${sparseLevels.map(l => `fn par${l}(r:u32)->u32{return pPar(nbKeyCoord(pmgTop[T_KEY${l}+r]));}`).join("\n")}
 // L4 cell k of page cs: the page holding the neighbour across (a, up) (from the page's stage cache, QSTG, whose
 // index steps 1, 3, 9 along x, y, z are nbNeighbourOffset's), and its local index.
 fn l4Nbr(cs:u32,k:u32,a:u32,up:bool)->vec2u{
@@ -1658,10 +1783,9 @@ fn l4Nbr(cs:u32,k:u32,a:u32,up:bool)->vec2u{
 }
 @compute @workgroup_size(1024) fn pmgTopCycle(@builtin(local_invocation_index) t:u32){
   // A direct dispatch (one workgroup, no indirect validation): a closed slot (PH_OPEN 0) returns, wN5 NB_NONE.
-  if(t==0u){wN5=select(NB_NONE,min(atomicLoad(&nbSet[PH_N5]),NB_CCAP),atomicLoad(&nbSet[PH_OPEN])!=0u);wN6=min(atomicLoad(&nbSet[PH_N6]),P_ROWS6);wN7=min(atomicLoad(&nbSet[PH_N7]),P_ROWS7);}
-  let n5=workgroupUniformLoad(&wN5);if(n5==NB_NONE){return;}let n6=workgroupUniformLoad(&wN6);let n7=workgroupUniformLoad(&wN7);
-${topLinks(5, "n5", "par5(i)")}
-${topLinks(6, "n6", "par6(i)")}
+  if(t==0u){wN5=select(NB_NONE,min(atomicLoad(&nbSet[PH_N5]),NB_CCAP),atomicLoad(&nbSet[PH_OPEN])!=0u);${[...sparseLevels, TL].map(l => `wN${l}=min(${l <= 7 ? `atomicLoad(&nbSet[PH_N${l}])` : `pmgTop[T_N${l}]`},P_ROWS${l});`).join("")}}
+  let n5=workgroupUniformLoad(&wN5);if(n5==NB_NONE){return;}${[...sparseLevels, TL].map(l => `let n${l}=workgroupUniformLoad(&wN${l});`).join("")}
+${[5, ...sparseLevels].map(l => topLinks(l, `n${l}`, `par${l}(i)`)).join("\n")}
   // L4's residual into each L5 row: the page's own part and its face neighbours' (pmgDown3's CH4R; a page across
   // with no rows, IDX5 NONE, has no part this step).
   for(var i=t;i<n5;i+=1024u){
@@ -1675,22 +1799,18 @@ ${topLinks(6, "n6", "par6(i)")}
     }
     tS(T_B5+i,sum);tS(T_E5+i,0.0);
   }
-  for(var r=t;r<n6;r+=1024u){tS(T_E6+r,0.0);}
+${sparseLevels.map(l => `  for(var r=t;r<n${l};r+=1024u){tS(T_E${l}+r,0.0);}`).join("\n")}
   sbwb();
-  ${topPasses(5, false, "n5", "par5(i)")}
-  ${topResidual(5, "n5")}
-  for(var r=t;r<n6;r+=1024u){var s=0.0;for(var k=0u;k<8u;k++){let i=pmgTop[T_CH6+8u*r+k];if(i!=NB_NONE){s+=tF(T_R5+i);}}tS(T_B6+r,s);}
+${[5, ...sparseLevels].map(l => /* wgsl */`  ${topPasses(l, false, `n${l}`, `par${l}(i)`)}
+  ${topResidual(l, `n${l}`)}
+  ${restrictTo(l + 1)}
+  sbwb();`).join("\n")}
+  // L${TL}: one product with the inverse.
+  for(var q=t;q<n${TL};q+=1024u){var s=0.0;for(var j=0u;j<n${TL};j++){s+=tF(T_INV+q*P_ROWS${TL}+j)*tF(T_B${TL}+j);}tS(T_E${TL}+q,s);}
   sbwb();
-  ${topPasses(6, false, "n6", "par6(i)")}
-  ${topResidual(6, "n6")}
-  for(var q=t;q<n7;q+=1024u){var s=0.0;for(var k=0u;k<8u;k++){let r=pmgTop[T_CH7+8u*q+k];if(r!=NB_NONE){s+=tF(T_R6+r);}}tS(T_B7+q,s);}
+${[...sparseLevels].reverse().map(l => /* wgsl */`  for(var r=t;r<n${l};r+=1024u){let e=tF(T_P${l}+r)+tF(T_E${l + 1}+pmgTop[T_PAR${l}+r]);tS(T_E${l}+r,e);tS(T_F${l}+r,e);}
   sbwb();
-  // L7: one product with the inverse.
-  for(var q=t;q<n7;q+=1024u){var s=0.0;for(var j=0u;j<n7;j++){s+=tF(T_INV+q*P_ROWS7+j)*tF(T_B7+j);}tS(T_E7+q,s);}
-  sbwb();
-  for(var r=t;r<n6;r+=1024u){let e=tF(T_P6+r)+tF(T_E7+pmgTop[T_PAR6+r]);tS(T_E6+r,e);tS(T_F6+r,e);}
-  sbwb();
-  ${topPasses(6, true, "n6", "par6(i)")}
+  ${topPasses(l, true, `n${l}`, `par${l}(i)`)}`).join("\n")}
   for(var i=t;i<n5;i+=1024u){let e=tF(T_P5+i)+tF(T_E6+pmgTop[T_PAR5+i]);tS(T_E5+i,e);tS(T_F5+i,e);}
   sbwb();
   ${topPasses(5, true, "n5", "par5(i)")}
