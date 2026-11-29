@@ -9,7 +9,7 @@
  *   velocity is no flow) at the liquid cells within DETAIL_SURFACE cells of the surface, the tile's largest, held
  *   with a decay: H = max(raw, H_last e^(−Δt / τ)). A splash's crown, a sheet stretching and breaking, a jet's neck
  *   are where the surface deforms fastest; a still pool, a falling blob, a uniform flow have none. A tile with
- *   H ≥ DETAIL_HEAT_MIN is a candidate, counted in a log histogram (four bins an octave), a tile on last step
+ *   H ≥ DETAIL_HEAT_MIN (an absolute admission: the deformation's Courant number 1) is a candidate, counted in a log histogram (four bins an octave), a tile on last step
  *   DETAIL_HOLD_BINS bins up (hysteresis: the mask turns over only for markedly hotter tiles). And the thin trigger:
  *   liquid the parent holds as particles but its level set does not hold, the tile's undrawn volume: over its h cells
  *   that hold records, the particles' volume (n / 8 cells, eight records a cell, NBF_PARTICLE_SETTINGS) less the level
@@ -45,8 +45,15 @@ import { DETAIL_BLOCK, DETAIL_FRESH, DETAIL_HASH_WGSL, DETAIL_META, brickDetailH
 
 /** A cell is the parent's surface within this many cells (|φ| in h). */
 export const DETAIL_SURFACE = 1.5;
-/** The least heat (dt ‖∇u‖, a step's deformation) that asks for detail. */
-export const DETAIL_HEAT_MIN = 0.05;
+/** The least heat that asks for detail: dt ‖∇u‖ = 1, the deformation's Courant number at the parent's cell. A step's
+ * velocity difference across a parent cell moves the liquid a whole cell against its neighbour (‖∇u‖ = 60 /s at
+ * 60 Hz): the parent's surface is torn or folded within the step, and a cell's worth of shape it cannot carry is
+ * made each step. Below it the parent carries the surface's shape to within a cell a step and the fine engine adds
+ * nothing the thin trigger does not. An absolute admission (the budget is a cap, never a fill target): a still or
+ * gently moving scene asks for no tile and its fine engine runs empty. cm12-figure-6's crown, 2026-11-29: 12 tiles
+ * past it at its impact (step 40), 272-502 as the crown rises (steps 60-90; up to 7); monsoon-market-awning's rain
+ * hitting its pond 13-31 tiles (up to 3), its weir streams' landings in the bowls 5-19. */
+export const DETAIL_HEAT_MIN = 1;
 /** The heat's memory (s): a tile stays hot this long after its deformation stops (e-folding). */
 export const DETAIL_HEAT_TAU = 0.25;
 /** The heat histogram's bins (four an octave above DETAIL_HEAT_MIN). */
@@ -110,7 +117,7 @@ ${DETAIL_HASH_WGSL(H)}
 const DT_TILES:vec3i=vec3i(${d.tiles.join(",")});const DT_B:u32=${d.budget}u;const DT_S:u32=${d.slots}u;const DT_H:u32=${H}u;
 const DT_HEAT_B:f32=${Math.max(1, d.budget - o.forced)}.0;const DT_NF:u32=${o.forced}u;const DT_CAND:u32=${a.cand}u;
 const DT_PLANE:u32=${brickDetailPlaneWords(d)}u;const DT_R:f32=${d.factor}.0;
-const DT_DT:f32=${o.dt_s};const DT_HM:f32=${o.h_m};const DT_TAU:f32=${DETAIL_HEAT_TAU};const DT_HMIN:f32=${DETAIL_HEAT_MIN};const DT_SURF:f32=${DETAIL_SURFACE};
+const DT_DT:f32=${o.dt_s};const DT_HM:f32=${o.h_m};const DT_TAU:f32=${DETAIL_HEAT_TAU};const DT_HMIN:f32=${DETAIL_HEAT_MIN.toFixed(4)};const DT_SURF:f32=${DETAIL_SURFACE};
 const DT_NBINS:u32=${DETAIL_ALL_BINS}u;const DT_HBINS:u32=${DETAIL_BINS}u;const DT_TBINS:u32=${DETAIL_THIN_BINS}u;const DT_TMIN:f32=${DETAIL_THIN_MIN.toFixed(4)};const DT_RUN:u32=${o.runAt}u;const DT_HW:u32=${DETAIL_HEAT_WORDS}u;
 const DT_TREC:f32=${DETAIL_THIN_RECORDS}.0;const DT_TFIX:f32=${THIN_FIXED}.0;const DT_TSHARE:f32=${DETAIL_THIN_SHARE};
 const S_META:u32=${s.meta}u;const S_MAP:u32=${s.map}u;const S_KEYS:u32=${s.keys}u;const S_FRESH:u32=${s.fresh}u;const S_GONE:u32=${s.gone}u;const S_NODES:u32=${s.nodes}u;const S_PX:u32=${s.px}u;
@@ -246,14 +253,17 @@ fn dtUndrawn(s:u32,l:u32,c:vec3i,t:u32){
     }
     atomicStore(&al[at],bitcast<u32>(heat));atomicStore(&al[at+1u],step);atomicStore(&al[at+2u],i+1u);atomicStore(&al[at+3u],bitcast<u32>(thin));
   }
-  let isThin=thin>=DT_TMIN;
-  if(!isThin&&heat<DT_HMIN){return;}
-  // Hysteresis: a tile on last step holds its place against a newcomer up to DETAIL_HOLD_BINS hotter.
-  let held=select(0u,${DETAIL_HOLD_BINS}u,dtPrevSlot(i)<dtSt(${ST.PREV_ACTIVE}u));
-  var bin=min(u32(4.0*log2(heat/DT_HMIN))+held,DT_HBINS-1u);
-  if(isThin){bin=DT_HBINS+min(u32(4.0*log2(thin/DT_TMIN))+held,DT_TBINS-1u);}
+  // Hysteresis: a tile on last step holds its place against a newcomer up to DETAIL_HOLD_BINS hotter, and stays a
+  // candidate down to DETAIL_HOLD_BINS bins under either admission (its heat or its thin mean e^(−ln2·3/4) = 0.59 of
+  // the least: a feature on stays on through its flicker about the threshold).
+  let held=f32(select(0u,${DETAIL_HOLD_BINS}u,dtPrevSlot(i)<dtSt(${ST.PREV_ACTIVE}u)));
+  let hb=4.0*log2(heat/DT_HMIN)+held;let tb=4.0*log2(thin/DT_TMIN)+held;
+  let isThin=thin>0.0&&tb>=0.0;
+  if(!isThin&&!(heat>0.0&&hb>=0.0)){return;}
+  var bin=min(u32(hb),DT_HBINS-1u);
+  if(isThin){bin=DT_HBINS+min(u32(tb),DT_TBINS-1u);}
   let k=atomicAdd(&al[A_ST+${ST.CAND}u],1u);
-  if(k<DT_CAND){atomicStore(&al[A_CT+k],i);atomicStore(&al[A_CB+k],bin);atomicAdd(&al[A_HIST+bin],1u);if(held!=0u){atomicAdd(&al[A_HISTH+bin],1u);}}
+  if(k<DT_CAND){atomicStore(&al[A_CT+k],i);atomicStore(&al[A_CB+k],bin);atomicAdd(&al[A_HIST+bin],1u);if(held>0.0){atomicAdd(&al[A_HISTH+bin],1u);}}
 }
 
 @compute @workgroup_size(1) fn dtlThreshold(){

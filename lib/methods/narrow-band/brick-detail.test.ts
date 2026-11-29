@@ -17,7 +17,7 @@
  *   cell runs) past its share of the particles', its mean over the heat's time scale, binned above every heat bin;
  *   a weir's stream a cell across is thin, a resolved surface and a lone drop's pass are not;
  * - the fine engine's bodies: the parent's, one-way (no coupling), a K slot a fine brick; monsoon-market-awning's
- *   bowls and canopy are no gap, and its detail authored;
+ *   bowls and canopy are no gap;
  * - the fine surface caps the side walls and the lid, leaves the floor open, and its pool is the budget's;
  * - the scene document: automatic detail and its budget validate, a detail region survives the editor's round trip,
  *   a detail change re-seeds the solve, and the uniform engine refuses detail.
@@ -40,7 +40,7 @@ import { BrickDetailBodies, brickDetailPools, brickDetailSpecs, DETAIL_RING } fr
 import { brickDetailPlan, DETAIL_DEFAULT_BUDGET } from "./brick-detail-regions";
 import { brickDetailSceneGaps, brickDetailSubScene } from "./brick-detail-scene";
 import { brickDetailHash, brickDetailPlaneWords, brickDetailSrc, brickDetailWGSL, DETAIL_HASH_WGSL, type BrickDetailLayout } from "./brick-detail.wgsl";
-import { brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords, DETAIL_ALL_BINS, DETAIL_BINS, DETAIL_HEAT_WORDS, DETAIL_THIN_BINS, DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
+import { brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords, DETAIL_ALL_BINS, DETAIL_BINS, DETAIL_HEAT_MIN, DETAIL_HEAT_WORDS, DETAIL_HOLD_BINS, DETAIL_THIN_BINS, DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
 import { fluidLayout } from "./fluid-grid.wgsl";
 import { brickDetailSurfaceCapacity, brickDetailSurfaceWGSL } from "./brick-detail-surface";
 import { BRICK_SOURCE_WGSL, brickSourceWGSL } from "./brick-source.wgsl";
@@ -232,7 +232,7 @@ function undrawn(cells: { n: number; phi: number }[]) {
 }
 function thinMean(per: number[], dt = 1 / 60, tau = 0.25) { let m = 0, peak = 0; for (const u of per) { m = m * Math.exp(-dt / tau) + u * (1 - Math.exp(-dt / tau)); peak = Math.max(peak, m); } return { m, peak }; }
 
-test("the thin trigger: a stream a cell across is thin, a resolved surface and a passing drop are not", () => {
+test("admission: absolute heat and the thin trigger; a stream a cell across is thin, a resolved surface and a passing drop are not", () => {
   const L = new BrickLayout({ lattice: [64, 64, 64], box: [64, 64, 64], f: 512, c: 8, b: 16, k: 0, particles: 1024 });
   const runAt = fluidLayout(L).fcell.RUN;
   const code = brickDetailAllocWGSL(L, { factor: 4, tiles: [16, 16, 16], budget: 64, slots: 192 }, { dt_s: 1 / 60, h_m: 0.01, forced: 0, runAt });
@@ -242,6 +242,14 @@ test("the thin trigger: a stream a cell across is thin, a resolved surface and a
   assert.ok(code.includes("undrawn>=DT_TSHARE*f32(atomicLoad(&wgRec[lane]))/DT_TREC"), "past its share of the particles'");
   assert.ok(code.includes("thin+=bitcast<f32>(atomicLoad(&al[at+3u]))*decay"), "a mean, not a held peak");
   assert.ok(code.includes("bin=DT_HBINS+min("), "binned above every heat bin");
+  // Admission is absolute (the budget a cap, never a fill target): a tile is a candidate only while its heat is the
+  // deformation's Courant number 1 or its thin mean DETAIL_THIN_MIN, a tile on last step down to DETAIL_HOLD_BINS bins
+  // under either; nothing hot and nothing thin, no candidate and an empty mask.
+  assert.equal(DETAIL_HEAT_MIN, 1, "dt ‖∇u‖ = 1");
+  assert.ok(code.includes(`const DT_HMIN:f32=${DETAIL_HEAT_MIN.toFixed(4)};`));
+  assert.ok(code.includes("let hb=4.0*log2(heat/DT_HMIN)+held;let tb=4.0*log2(thin/DT_TMIN)+held;"));
+  assert.ok(code.includes("let isThin=thin>0.0&&tb>=0.0;") && code.includes("if(!isThin&&!(heat>0.0&&hb>=0.0)){return;}"), "no candidate under both");
+  assert.ok(code.includes(`select(0u,${DETAIL_HOLD_BINS}u,dtPrevSlot(i)<dtSt(`), "the hysteresis a tile on last step");
   assert.ok(code.includes(`const DT_NBINS:u32=${DETAIL_ALL_BINS}u;`) && DETAIL_ALL_BINS === DETAIL_BINS + DETAIL_THIN_BINS);
   const d: BrickDetailLayout = { factor: 4, tiles: [16, 16, 16], budget: 64, slots: 192 }, w = brickDetailAllocWords(d, L, 0);
   assert.equal(w.histHeld - w.hist, DETAIL_ALL_BINS, "one histogram over both");
@@ -259,9 +267,12 @@ test("the thin trigger: a stream a cell across is thin, a resolved surface and a
 });
 
 test("the fine engine's bodies: the parent's, one-way, a K slot a fine brick", () => {
-  const awning = sceneDocument(getSceneDefinition("monsoon-market-awning"));
+  // monsoon-market-awning with its streams at h/4 (opt-in: its rain's impacts and splashes pass the admission too, and
+  // the fine step costs more than the parent's; the scene does not author it).
+  const authored = sceneDocument(getSceneDefinition("monsoon-market-awning"));
+  assert.equal(authored.fluid.automaticDetail, undefined, "opt-in, not authored");
+  const awning = { ...authored, fluid: { ...authored.fluid, automaticDetail: { factor: 4 as const, budget: 256 } } };
   assert.ok((awning.rigidBodies?.length ?? 0) > 0, "the bowls and the canopy");
-  assert.deepEqual(awning.fluid.automaticDetail, { factor: 4, budget: 256 }, "the weirs' streams authored h/4");
   assert.deepEqual(brickDetailSceneGaps(awning), [], "bodies are no gap");
   assert.equal(brickDetailSubScene(awning, 4).rigidBodies?.length, 0, "the fine scene holds none of its own: the parent integrates them");
   const [spec] = specs(awning);

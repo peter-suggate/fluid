@@ -135,10 +135,6 @@ export function awning() {
   }));
   // The rain wets every brick of the canopy; the sizing rule's film estimate is too small for it (peak F 3400).
   s.fluid.brickPools = { f: 7000, c: 252, b: 16, k: 0, particles: 3_100_000 };
-  // The weirs' streams fall a cell or less across, held as the parent's particles its level set draws a few cells
-  // under the notches: the detail engine's thin trigger (brick-detail-alloc.wgsl.ts) gives them h/4 to the bowls.
-  // 256 tiles: the three streams' tiles with the rain's and the pond's hottest beside them (fine step ~70 ms).
-  s.fluid.automaticDetail = { factor: 4, budget: 256 };
   const timber = wood([0.24, 0.095, 0.042]);
   for (const x of [-1.58, 1.58]) {
     for (const z of [-1.6, 1.4])
