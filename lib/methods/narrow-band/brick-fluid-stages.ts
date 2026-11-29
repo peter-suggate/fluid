@@ -109,8 +109,12 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context =>
     [T.levelAnalysis, [...analysis, ...retire]],
     [T.levelPublish, [at(l.lPublish, all), ...coarse("lcPublish"), ...resolve, at(p.pSeed, all), ...(l.lWall ? [at(l.lWall, all)] : [])]],
   ]);
-  const velocity = runs([[T.velocityAdvect, [at(v.uAdvect, tiered ? { indirect: ARGS.FCA2_G1 } : all)]], [T.velocityDeposit, [at(v.pDeposit, all)]],
-    [T.velocityViscous, v.viscous ? [at(v.uViscous, bothAct)] : []], [T.velocityTransfer, [at(v.uTransfer, tiered ? { indirect: ARGS.FCA2_G1 } : all)]]]);
+  // The 16h velocity (lane L5, M3b; velocity-kernels.wgsl.ts deepVelocity16): the DEEP pages of C_ACT (C_DEEP) advect
+  // at 16h (uDeep16, beside uAdvect: both read US and write UP) and take their forces after uTransfer (uDeep16Kick, which
+  // reads the page above's resolved UP); uAdvect and uTransfer run C_LS's pages (FCL2_G1). Else C_ACT's (FCA2_G1).
+  const velocityPages: BrickDispatch = tiered ? { indirect: v.deep16 ? ARGS.FCL2_G1 : ARGS.FCA2_G1 } : all, pagesDeep = list(LIST.C_DEEP, "G1");
+  const velocity = runs([[T.velocityAdvect, [at(v.uAdvect, velocityPages), ...(v.uDeep16 ? [at(v.uDeep16, pagesDeep)] : [])]], [T.velocityDeposit, [at(v.pDeposit, all)]],
+    [T.velocityViscous, v.viscous ? [at(v.uViscous, bothAct)] : []], [T.velocityTransfer, [at(v.uTransfer, velocityPages), ...(v.uDeep16Kick ? [at(v.uDeep16Kick, pagesDeep)] : [])]]]);
   const tail = runs([[T.tailExtend, [...ext4, at(v.uExtend, all)]], [T.tailParticles, [args(0, 1), at(p.pJoin, records), at(p.pDelta, records)]]]);
   const stages: BrickStages = {
     label: tiered ? "lane F (NB-FLIP tiered)" : "lane F (NB-FLIP all-h)", bringUp: false, tiered,

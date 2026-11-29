@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ARGS, BrickLayout, LIST } from "./brick-abi";
 import { fluidStagesAt } from "./brick-fluid-stages";
+import { BRICK_DEEP } from "./brick-region-heat.wgsl";
 import { fluidLayout } from "./fluid-grid.wgsl";
 
 const f32 = Math.fround;
@@ -165,26 +166,33 @@ test("the redistance's crossings are open cells outside body bricks (arenaCross:
 // counts: a kernel on a C_ACT word (C_ACT's own, FCA, FCA2, C_ACT4, C_ACT2) reads C_ACT's count and slots only, one on a
 // C_LS word (C_LS's own, C_LS2, C_LS4: the deep hold's level-set pages) C_LS's only, one on a C_ALL word (C_ALL's own,
 // FC, FA, C_ALL2) C_ALL's only.
-test("every tiered fluid placement reads the C list its dispatch counts (C_ACT, C_LS or C_ALL)", () => {
+// The 16h velocity (lane L5, M3b): inviscid, uAdvect and uTransfer run C_LS's pages (FCL2) and uDeep16, uDeep16Kick
+// C_DEEP's; viscous, C_ACT's.
+for (const viscosity_Pa_s of [1e-3, 0]) test(`every tiered fluid placement reads the C list its dispatch counts (C_ACT, C_LS, C_DEEP or C_ALL), viscosity ${viscosity_Pa_s}`, () => {
   const L = new BrickLayout({ lattice: [128, 128, 128], f: 600, c: 40, b: 0, k: 0, particles: 1 << 16 });
-  const stages = fluidStagesAt(true)({ layout: L, values: { volumeControlSeconds: 0 }, fluid: { viscosity_Pa_s: 1e-3, density_kg_m3: 1000, surfaceTension_N_m: 0 } } as never);
+  const stages = fluidStagesAt(true)({ layout: L, values: { volumeControlSeconds: 0 }, fluid: { viscosity_Pa_s, density_kg_m3: 1000, surfaceTension_N_m: 0 } } as never);
+  const deep16 = viscosity_Pa_s === 0 && BRICK_DEEP;
   type P = { kernel: { label: string; code: string }; dispatch: { indirect?: number } };
   const s = stages as unknown as { move: P[]; rebin: P[]; levelSet: P[]; velocity: P[]; tail: P[]; boot: P[]; kick: { force: P[]; after: P[]; seed: P[] } };
   const all = [...s.move, ...s.rebin, ...s.levelSet, ...s.velocity, ...s.tail, ...s.boot, ...s.kick.force, ...s.kick.after, ...s.kick.seed];
   const span = (from: number, n: number) => (w: number) => w >= from && w < from + n;
   const act = [span(ARGS.PER_LIST * LIST.C_ACT, ARGS.PER_LIST), span(ARGS.FCA_G1, 9), span(ARGS.FCA2_G1, 3), span(ARGS.C_ACT4_G1, 3), span(ARGS.C_ACT2_G1, 3)];
-  const ls = [span(ARGS.PER_LIST * LIST.C_LS, ARGS.PER_LIST), span(ARGS.C_LS2_G1, 3), span(ARGS.C_LS4_G1, 3)];
+  const ls = [span(ARGS.PER_LIST * LIST.C_LS, ARGS.PER_LIST), span(ARGS.C_LS2_G1, 3), span(ARGS.C_LS4_G1, 3), span(ARGS.FCL2_G1, 3)];
+  const deep = [span(ARGS.PER_LIST * LIST.C_DEEP, ARGS.PER_LIST)];
   const whole = [span(ARGS.PER_LIST * LIST.C_ALL, ARGS.PER_LIST), span(ARGS.FC_G1, 9), span(ARGS.FA_G1, 9), span(ARGS.C_ALL2_G1, 3)];
   const seen = new Set<string>();
   for (const p of all) {
     const w = p.dispatch.indirect;
     if (w === undefined) continue;
-    const want = act.some(f => f(w)) ? "C_ACT" : ls.some(f => f(w)) ? "C_LS" : whole.some(f => f(w)) ? "C_ALL" : undefined;
+    const want = act.some(f => f(w)) ? "C_ACT" : ls.some(f => f(w)) ? "C_LS" : deep.some(f => f(w)) ? "C_DEEP" : whole.some(f => f(w)) ? "C_ALL" : undefined;
     if (!want) continue;
-    const reads = new Set([...p.kernel.code.matchAll(/nbList(?:Count|Slot)\(NB_LIST_(C_ALL|C_ACT|C_LS)\b/g)].map(m => m[1]));
+    const reads = new Set([...p.kernel.code.matchAll(/nbList(?:Count|Slot)\(NB_LIST_(C_ALL|C_ACT|C_LS|C_DEEP)\b/g)].map(m => m[1]));
     assert.deepEqual([...reads], [want], `${p.kernel.label} (args word ${w}) reads ${[...reads].join(", ") || "no C list"}, its dispatch counts ${want}`);
     seen.add(`${p.kernel.label}:${want}`);
   }
-  for (const l of ["uExt4", "uAdvect", "uTransfer", "uViscous"]) assert.ok(seen.has(`${l}:C_ACT`), `${l} is on a C_ACT word`);
+  for (const l of ["uExt4", ...(deep16 ? [] : ["uAdvect", "uTransfer", "uViscous"])]) assert.ok(seen.has(`${l}:C_ACT`), `${l} is on a C_ACT word`);
+  for (const l of deep16 ? ["uAdvect", "uTransfer"] : []) assert.ok(seen.has(`${l}:C_LS`), `${l} is on a C_LS word`);
+  for (const l of deep16 ? ["uDeep16", "uDeep16Kick"] : []) assert.ok(seen.has(`${l}:C_DEEP`), `${l} is on a C_DEEP word`);
+  assert.equal(all.some(p => p.kernel.label === "uDeep16"), deep16);
   for (const l of ["lDilateC", "uExt4Seed", "lcAdvect", "lcCouple", "lcRetire", "lcClear", "lcPublish"]) assert.ok(seen.has(`${l}:C_LS`), `${l} is on a C_LS word`);
 });

@@ -15,6 +15,9 @@
 //   out (its dwell restarts) for the following steps;
 // - with the drop, save and restore with DEEP pages: the restored buffers equal the saved words and the steps after reproduce the
 //   DEEP pages and C_LS of the same steps run straight on.
+// - the 16h velocity (lane L5, M3b; inviscid, as the lake): each C_DEEP page's kept field its last field plus the
+//   prolongation of its 16h means' change (tangentially constant, normal-linear), each 4h cell's divergence change its
+//   16h cell's; a disturbance on the seam face the page above owns sends the page below out the same step.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BRICK_STRIDE, BrickLayout, F_CLASS, H, LIST, REC } from "./brick-abi";
@@ -22,6 +25,7 @@ import { BrickEngine, type BrickEngineState } from "./brick-engine";
 import { CENSUS, RG, brickCensusSchedule } from "./brick-census.wgsl";
 import { BRICK_DEEP, DEEP_HOLD, brickRegionHeatSchedule } from "./brick-region-heat.wgsl";
 import { fluidStagesAt } from "./brick-fluid-stages";
+import { deepVelocity16 } from "./velocity-kernels.wgsl";
 import { compositeMGPCG } from "./brick-pressure-solver";
 import { brickSceneSetup, type BrickSceneSetup } from "./brick-scene";
 import { snapshot } from "./brick-readback";
@@ -77,12 +81,14 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
     });
     try {
       const L = e.layout, S = CENSUS.STRIDE, dt = s.dt_s, h = s.h_m;
+      const deep16 = deepVelocity16(true, { viscosity_Pa_s: s.viscosity_Pa_s, density_kg_m3: s.density_kg_m3, surfaceTension_N_m: s.surfaceTension_N_m }, false);
       const floor = DEEP_HOLD.floorH * h / dt;
       const state = async () => {
         await e.fence();
         const s = await snapshot(e), census = await e.read("census");
         const U = await Promise.all([0, 1, 2].map(async a => new Float32Array((await e.read("vel", L.base("vel", "C", `U${a}`), L.cap.c * BRICK_STRIDE)).buffer)));
-        return { s, census, U };
+        const UP = await Promise.all([0, 1, 2].map(async a => new Float32Array((await e.read("vel", L.base("vel", "C", `UP${a}`), L.cap.c * BRICK_STRIDE)).buffer)));
+        return { s, census, U, UP };
       };
       type State = Awaited<ReturnType<typeof state>>;
       const keyOf = (P: number[]) => P[0]! | (P[1]! << 10) | (P[2]! << 20);
@@ -129,6 +135,18 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
             worst = Math.max(worst, error / (DEEP_HOLD.relative * speed + DEEP_HOLD.floorH * h / dt)); fastest = Math.max(fastest, speed);
           }
         }
+        // M3b's test one level up: the twelve 16h lines (planes 0, 4 and 8 of the page's 16h face means).
+        const mean16 = (T: number[], a: number) => {
+          const u = (a + 1) % 3, v = (a + 2) % 3; let sum = 0;
+          for (let j = 0; j < 16; j++) { const X = [...T]; X[u]! += j & 3; X[v]! += j >> 2; sum += face(before, X, a); }
+          return sum / 16;
+        };
+        for (let l = 0; l < 12; l++) {
+          const a = l >> 2, T = P.map(x => 8 * x); T[(a + 1) % 3]! += 4 * (l & 1); T[(a + 2) % 3]! += 4 * ((l >> 1) & 1);
+          const lo = mean16(T, a); T[a]! += 4; const mid = mean16(T, a); T[a]! += 4; const hi = mean16(T, a);
+          const error = Math.abs(mid - 0.5 * (lo + hi)), speed = Math.max(Math.abs(lo), Math.abs(mid), Math.abs(hi));
+          worst = Math.max(worst, Number.isFinite(error) ? error / (DEEP_HOLD.relative * speed + DEEP_HOLD.floorH * h / dt) : Infinity);
+        }
         return { ratio: Number.isFinite(worst) ? worst : Infinity, speed: fastest };
       };
       const dwellOf = (x: State, cs: number) => (x.census[reg(cs, 0) + RG.HOOD]! >>> 8) & 255;
@@ -146,8 +164,10 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
           if (near(P) || before.s.pages.get(key) !== cs) { tally.churn++; continue; }
           const d0 = dwellOf(before, cs), d1 = dwellOf(after, cs);
           let want = false, dwell = 0;
-          if (!hollow(after, P)) {
-            const x = ratio(before, P).ratio;
+          const r = ratio(before, P);
+          // The reach (M3b): the fastest 4h face under DEEP_HOLD.reachCells h a step, else structurally out.
+          if (!hollow(after, P) && r.speed * dt <= DEEP_HOLD.reachCells * h) {
+            const x = r.ratio;
             if (Math.abs(x - 1) < 1e-3 || Math.abs(x - DEEP_HOLD.leave) < 2e-3) { tally.borderline++; continue; }
             if (was) { want = x < DEEP_HOLD.leave; dwell = want ? d0 : 0; }
             else { dwell = x < 1 ? Math.min(d0 + 1, 255) : 0; want = dwell >= DEEP_HOLD.dwell; }
@@ -157,6 +177,50 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
           tally.pages++; if (deep) tally.deep++;
         }
       };
+      // The 16h velocity (M3b): each C_DEEP page's kept field after the step (U - UP: uExt4 publishes UP = U - the
+      // keep on a DEEP page) is its own faces' last field (the last step's U, which uExt4 published as US) plus the
+      // prolongation of its 16h means' change: the change constant across each 16h face on planes 0 and 4, linear along
+      // the normal on planes 1..3 (between 0 and 4) and 5..7 (from 4 toward the page above's plane 0), so every 4h
+      // cell's divergence change is its 16h cell's. Checked on pages C_DEEP both steps.
+      const prolong = { faces: 0, cells: 0, worst: 0, div: 0, moved: 0 };
+      const checkProlong = (before: State, x: State) => {
+        const deepList = new Set(x.s.list(LIST.C_DEEP)), was = new Set(before.s.list(LIST.C_DEEP));
+        for (const cs of deepList) {
+          if (!was.has(cs)) continue;
+          const P = pageOf(x.s.dir[L.dir.crec + 32 * cs + REC.KEY]!);
+          const at = (t: number[]) => BRICK_STRIDE * cs + (t[0]! | (t[1]! << 3) | (t[2]! << 6));
+          const change = (a: number, t: number[]) => { const i = at(t); return (x.U[a]![i]! - x.UP[a]![i]!) - before.U[a]![i]!; };
+          const scale = (a: number) => { let m = 0; for (let i = 0; i < 512; i++) m = Math.max(m, Math.abs(x.U[a]![BRICK_STRIDE * cs + i]!)); return m; };
+          for (let a = 0; a < 3; a++) {
+            const u = (a + 1) % 3, v = (a + 2) % 3, tol = 1e-6 + 1e-5 * scale(a);
+            for (let n = 0; n < 8; n++) for (let tu = 0; tu < 8; tu++) for (let tv = 0; tv < 8; tv++) {
+              const t = [0, 0, 0]; t[a] = n; t[u] = tu; t[v] = tv;
+              if (4 * (8 * P[a]! + n) === 0) continue; // the wall's face
+              const got = change(a, t);
+              const c0 = [...t]; c0[u] = tu & ~3; c0[v] = tv & ~3;
+              let want: number;
+              if ((n & 3) === 0) { want = change(a, c0); }
+              else if (n < 4) { const lo = [...c0], hi = [...c0]; lo[a] = 0; hi[a] = 4; const f = n / 4; want = (1 - f) * change(a, lo) + f * change(a, hi); }
+              else { const p4 = [...c0], p5 = [...c0]; p4[a] = 4; p5[a] = 5; const d = change(a, p5) - change(a, p4); want = change(a, p4) + (n - 4) * d; }
+              prolong.faces++; prolong.worst = Math.max(prolong.worst, Math.abs(got - want) / tol); prolong.moved = Math.max(prolong.moved, Math.abs(got));
+              assert.ok(Math.abs(got - want) <= tol, `page ${P} axis ${a} tile ${t}: change ${got}, the prolongation's ${want}`);
+            }
+          }
+          // The divergence change of each 4h cell of the page's region-0 16h cells against its 16h cell's.
+          for (let r = 0; r < 8; r++) for (let c = 0; c < 64; c++) {
+            const o = [4 * (r & 1), 2 * (r & 2), (r & 4)], t = [o[0]! + (c & 3), o[1]! + ((c >> 2) & 3), o[2]! + (c >> 4)];
+            let d4 = 0, d16 = 0, ok = true;
+            for (let a = 0; a < 3 && ok; a++) {
+              const up = [...t]; up[a]! += 1;
+              const mLo = [...o], mHi = [...o]; mHi[a]! += 4;
+              if (up[a]! < 8 && mHi[a]! < 8) { d4 += change(a, up) - change(a, t); d16 += (change(a, mHi) - change(a, mLo)) / 4; }
+              else ok = false;
+            }
+            if (!ok) continue;
+            prolong.cells++; prolong.div = Math.max(prolong.div, Math.abs(d4 - d16));
+          }
+        }
+      };
       e.advance(2 * DEEP_HOLD.dwell); await e.assertHealthy();
       let prev = await state();
       const tally = { pages: 0, deep: 0, borderline: 0, churn: 0 };
@@ -164,7 +228,13 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
         e.advance(1);
         const cur = await state();
         checkStep(prev, cur, tally);
+        if (deep16) checkProlong(prev, cur);
         prev = cur;
+      }
+      if (deep16) {
+        console.log(`deep hold ${drop ? "drop" : "rest"} 16h prolongation: ${prolong.faces} faces, worst ${prolong.worst.toFixed(3)} of the tolerance, max |change| ${prolong.moved.toExponential(2)} m/s; ${prolong.cells} cells, max |div4 - div16| ${prolong.div.toExponential(2)} m/s`);
+        if (drop) assert.ok(prolong.faces > 0 && prolong.cells > 0, "the drop's lake integrates C_DEEP pages at 16h");
+        assert.ok(prolong.div <= 1e-5, "a 4h cell's divergence is its 16h cell's");
       }
       await e.assertHealthy();
       const deep = deepSet(prev), act = listKeys(prev, LIST.C_ACT), live = [...deep].filter(k => act.has(k));
@@ -200,6 +270,30 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
         assert.ok(dwellOf(cur, vcs) <= step + 1);
       }
       await e.assertHealthy();
+
+      // The leave test is tier-invariant (M3b): a disturbance outside a DEEP page, on the 16h face the page above
+      // owns (its plane 0, the page's plane 8: all 16 subfaces kicked 1 m/s), sends the page out the same step,
+      // though the page's own 4h faces stay the prolongation's line.
+      if (deep16) {
+        const now = await state(), deepNow = deepSet(now), actNow = listKeys(now, LIST.C_ACT);
+        const seamVictim = [...deepNow].find(k => {
+          const Q = pageOf(k); Q[1]! += 1;
+          return actNow.has(k) && !hollow(now, pageOf(k)) && 32 * Q[1]! < N[1]! && now.s.pages.has(keyOf(Q));
+        });
+        assert.ok(seamVictim !== undefined, "a C_DEEP page with a page above");
+        const sP = pageOf(seamVictim), sQ = [...sP]; sQ[1]! += 1;
+        const scs = now.s.pages.get(seamVictim)!, qcs = now.s.pages.get(keyOf(sQ))!;
+        for (let j = 0; j < 16; j++) {
+          const t = (j & 3) | (0 << 3) | ((j >> 2) << 6), at = L.base("vel", "C", "U1") + BRICK_STRIDE * qcs + t;
+          e.write("vel", at, new Float32Array([now.U[1]![BRICK_STRIDE * qcs + t]! + 1.0]));
+        }
+        const seamKicked = await state();
+        assert.ok(ratio(seamKicked, sP).ratio > DEEP_HOLD.leave, "the seam kick fails the victim's 16h stay threshold");
+        e.advance(1); cur = await state();
+        assert.equal(classOf(cur, scs) & F_CLASS.DEEP, 0, `the page ${sP} below a disturbed seam leaves DEEP the same step`);
+        assert.ok(listKeys(cur, LIST.C_LS).has(seamVictim), "and rejoins C_LS");
+        await e.assertHealthy();
+      }
 
       // Save and restore with DEEP pages.
       const saved: BrickEngineState = await e.save();

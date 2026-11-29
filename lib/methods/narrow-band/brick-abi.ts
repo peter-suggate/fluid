@@ -172,12 +172,15 @@ export const LIST = {
   /** The level-set pages (deep hold, M3a): C_ACT less the DEEP pages. The C level set (lcAdvect, lcCouple, lcRetire,
    * lcClear, lcPublish, lDilateC) and the 4h extension's seeds (uExt4Seed) run over it; uExt4 stays on C_ACT. */
   C_LS: 19,
+  /** The 16h velocity pages (lane L5, M3b): the DEEP pages of C_ACT. Their 4h faces are the prolongation of 16h face
+   * means advected at 16h (velocity-kernels.wgsl.ts uDeep16 and uDeep16Kick); uAdvect and uTransfer run C_LS. */
+  C_DEEP: 20,
 } as const;
 export const LIST_SLOTS = 32;
 export type ListName = keyof typeof LIST;
-const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k === 18 || k === 19 ? "C" : "F";
-/** The last list index with entries (C_LS); list slots above it have capacity 0. */
-const LAST_LIST = 19;
+const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k >= 18 && k <= 20 ? "C" : "F";
+/** The last list index with entries (C_DEEP); list slots above it have capacity 0. */
+const LAST_LIST = 20;
 
 /** Indirect arguments: 12 words a list (G1, G8, G64, X8: eight workgroups an entry), then FC_* at 384 (F_ALL's bricks, then
  * C_ALL's pages), FA_* at 400 (F_ACT's bricks, then C_ALL's pages) and FCA_* at 412 (F_ALL's bricks, then C_ACT's
@@ -185,10 +188,11 @@ const LAST_LIST = 19;
  * workgroups), C_ACT4_G1 at 424 (C_ACT's pages four times: uExt4Seed, a page over four workgroups) and C_ALL2_G1
  * at 427 (C_ALL's pages twice: pressureRowsC, a page over two) and C_ACT2_G1 at 430 (C_ACT's pages twice: lcAdvect,
  * a page over two workgroups of four z planes), C_LS2_G1 at 433 and C_LS4_G1 at 436 (C_LS's pages twice and four times:
- * lcAdvect and uExt4Seed on the level-set pages). Lanes: P from 512, F from 2048. */
-export const ARGS = { PER_LIST: 12, G1: 0, G8: 3, G64: 6, X8: 9, FC_G1: 384, FC_G8: 387, FC_G64: 390, XFER_G1: 396, FA_G1: 400, FA_G8: 403, FA_G64: 406, FCA_G1: 412, FCA_G8: 415, FCA_G64: 418, FCA2_G1: 421, C_ACT4_G1: 424, C_ALL2_G1: 427, C_ACT2_G1: 430, C_LS2_G1: 433, C_LS4_G1: 436, LANE_P: 512, LANE_F: 2048, WORDS: 4096 } as const;
+ * lcAdvect and uExt4Seed on the level-set pages) and FCL2_G1 at 439 (C_LS's pages twice, then F_ALL's bricks, at least
+ * one workgroup: uAdvect's and uTransfer's pages less the 16h velocity's). Lanes: P from 512, F from 2048. */
+export const ARGS = { PER_LIST: 12, G1: 0, G8: 3, G64: 6, X8: 9, FC_G1: 384, FC_G8: 387, FC_G64: 390, XFER_G1: 396, FA_G1: 400, FA_G8: 403, FA_G64: 406, FCA_G1: 412, FCA_G8: 415, FCA_G64: 418, FCA2_G1: 421, C_ACT4_G1: 424, C_ALL2_G1: 427, C_ACT2_G1: 430, C_LS2_G1: 433, C_LS4_G1: 436, FCL2_G1: 439, LANE_P: 512, LANE_F: 2048, WORDS: 4096 } as const;
 /** The end of the list arguments a stage may dispatch from, below the lanes' regions (the last triple's last word + 1). */
-export const ARGS_LIST_END = ARGS.C_LS4_G1 + 3;
+export const ARGS_LIST_END = ARGS.FCL2_G1 + 3;
 
 /**
  * The active class (brick-abi.md §5.5), a word an F slot (set region ACT):

@@ -23,6 +23,7 @@
  */
 import { BRICK_SOURCE_RING_WGSL, BRICK_SOURCE_WGSL } from "./brick-source.wgsl";
 import { brickDetailWGSL } from "./brick-detail.wgsl";
+import { BRICK_DEEP } from "./brick-region-heat.wgsl";
 import type { BrickLayout } from "./brick-abi";
 import type { BrickKernel } from "./brick-kernel";
 import { CFG } from "./brick-kernel";
@@ -181,7 +182,16 @@ fn vOcc4(t:vec3i,hy:f32)->f32{return nbfOccupancy(fgTileCentre4(t)*hy,hy,4u);}
  * - Then the forces of uTransfer at width 4: UP = the resolved value, US = U = it plus g dt where either owner's
  *   occupancy or coarse mass holds. A closed face reads 0 in all three.
  * Not ported: the thaw term and the far-air owner (umFarAirOwner, the 16h residency the brick engine does not keep). */
-const V_TRANSFER4_WGSL = /* wgsl */`
+const V_INFLOW4_WGSL = /* wgsl */`
+// umInflow at a 4h face (T, a): the old +face of the owner below, its texels 4T - e_a + i e_u + j e_v.
+fn vcInflowForced(T:vec3i,a:u32,forced:f32)->f32{
+ let u=select(select(vec3i(1,0,0),vec3i(0,1,0),a==0u),vec3i(1,0,0),a==1u);let v=select(select(vec3i(0,1,0),vec3i(0,0,1),a==0u),vec3i(0,0,1),a==1u);
+ let base=4*T-fgUnit(a);var sum=0.0;
+ for(var j=0;j<4;j++){for(var i=0;i<4;i++){sum+=nbInflowForced(base+i*u+j*v,a,forced);}}
+ return sum/16.0;
+}
+`;
+const V_TRANSFER4_WGSL = V_INFLOW4_WGSL + /* wgsl */`
 fn vcWeight(x:f32)->f32{let a=abs(x);if(a<0.5){return 0.75-a*a;}let b=max(0.0,1.5-a);return 0.5*b*b;}
 fn vcHeat(p:vec3f,surface:bool)->f32{
  let q=p/4.0-0.5;let base=vec3i(floor(q));let f=fract(q);var theta=0.0;var covered=0.0;
@@ -217,13 +227,6 @@ fn vcTransferFace(T:vec3i,a:u32,original:f32,bank:u32)->f32{
  if(total<1e-5){return original;}
  let blend=vcHeat(q,false)*mix(min(1.0,total/nbfP2GExpected(depth)),1.0,vcHeat(q,true));
  return mix(original,momentum/total,blend);
-}
-// umInflow at a 4h face (T, a): the old +face of the owner below, its texels 4T - e_a + i e_u + j e_v.
-fn vcInflowForced(T:vec3i,a:u32,forced:f32)->f32{
- let u=select(select(vec3i(1,0,0),vec3i(0,1,0),a==0u),vec3i(1,0,0),a==1u);let v=select(select(vec3i(0,1,0),vec3i(0,0,1),a==0u),vec3i(0,0,1),a==1u);
- let base=4*T-fgUnit(a);var sum=0.0;
- for(var j=0;j<4;j++){for(var i=0;i<4;i++){sum+=nbInflowForced(base+i*u+j*v,a,forced);}}
- return sum/16.0;
 }
 fn vcTransferPage(slot:u32,lid:u32,sub:u32){
  let dt=vDt();let h=vH();let gravity=vGravity();let bank=(cfg.y^cfg.z^1u)&1u;
@@ -328,6 +331,14 @@ fn x4SeedCoarse(T:vec3i,a:u32)->vec3f{
 /** statics: the scene binds a static voxel mask (closed owners exist: the capillarity reads them). */
 export interface VelocityPhysics { readonly viscosity_Pa_s: number; readonly density_kg_m3: number; readonly surfaceTension_N_m?: number; readonly statics?: boolean; readonly volumeControl_1_s?: number }
 
+/** Kernels whose only φ-pool write is the C FLAGS word's KICK bits (the gravity rule, still-tank A): no φ writer to a
+ * cache of φ (FC_LIQ, fluid-staging.test.ts). */
+export const PHI_KICK_ONLY: ReadonlySet<string> = new Set(["uDeep16Kick"]);
+
+/** The 16h velocity (lane L5, M3b) is on: tiered, the deep hold on, inviscid, no surface tension, no detail child. */
+export const deepVelocity16 = (tiered: boolean, physics: VelocityPhysics, detail: boolean): boolean =>
+  tiered && BRICK_DEEP && !(physics.viscosity_Pa_s > 0) && !((physics.surfaceTension_N_m ?? 0) > 0) && !detail;
+
 /** An f32 literal that rounds to x's f32 (9 significant digits round-trip). */
 const f32Bits = (x: number) => `${Math.fround(x).toPrecision(9)}f`;
 
@@ -337,6 +348,11 @@ export function velocityKernels(L: BrickLayout, F: FluidLayout, physics: Velocit
   if (!(control >= 0 && Number.isFinite(control))) throw new Error(`NB-FLIP brick engine: volume control gain ${control} 1/s is not a gain`);
   const sigma = physics.surfaceTension_N_m ?? 0;
   if (!(sigma >= 0 && Number.isFinite(sigma))) throw new Error(`NB-FLIP brick engine: surface tension ${sigma} N/m is not a surface tension`);
+  // The 16h velocity (lane L5, M3b): a DEEP page's faces from 16h face means (uDeep16, uDeep16Kick), its pages off
+  // uAdvect's and uTransfer's list (C_LS). Inviscid, tensionless and without a detail child only: the 16h trace
+  // carries neither term, nor the detail shell's relaxation; elsewhere a DEEP page keeps the 4h velocity (C_ACT).
+  const deep16 = deepVelocity16(F.tiered, physics, L.detail !== undefined);
+  const pageList = deep16 ? "C_LS" : "C_ACT";
   const physicsWGSL = `const V_VISCOUS:bool=${viscous};const V_MU:f32=${f32Bits(physics.viscosity_Pa_s)};const V_RHO:f32=${f32Bits(physics.density_kg_m3)};const V_CONTROL:f32=${f32Bits(control)};const V_TENSION:bool=${sigma > 0};const V_STATICS:bool=${physics.statics === true};const V_SIGMA:f32=${f32Bits(sigma)};`;
   const base = [FG_SLOT_WGSL, FG_FCELL_WGSL, FG_PHI_WGSL, FG_VEL_WGSL, V_WGSL, physicsWGSL].join("\n");
   // The window alone (uCache's F bricks, uExtend): a lookup outside it latches WINDOW (info: the kernel's tag, + 1 for
@@ -385,10 +401,11 @@ fn fgTileH(t:vec3i)->bool{return (fgWinTile[fgWinTileStrict(t)]>>31u)!=0u;}`],
   // gate: code between the window and the ring (uAdvect's ring-brick exit, so a ring brick stages no ring).
   // pagesFirst k (GPU-shape M4, docs/plans/gpu-shape/m4-clist.md): the C pages first, a page over k workgroups (page's
   // third argument the k-th), then the F bricks at nbGroup - k nC; the dispatch is k nC + nF exactly (FCA2_G1, k 2).
-  const stagedHead = (page: string, ring?: number, lanes = 256, gate = "", pagesFirst = 0) => (pagesFirst ? /* wgsl */`
- if(lid==0u){sSplit=select(0u,${pagesFirst}u*nbListCount(NB_LIST_C_ACT),FG_TIERED);}
+  // pageList: the pages-first list (C_ACT; C_LS where the 16h velocity takes the DEEP pages, FCL2_G1).
+  const stagedHead = (page: string, ring?: number, lanes = 256, gate = "", pagesFirst = 0, pageList = "C_ACT") => (pagesFirst ? /* wgsl */`
+ if(lid==0u){sSplit=select(0u,${pagesFirst}u*nbListCount(NB_LIST_${pageList}),FG_TIERED);}
  let pages=workgroupUniformLoad(&sSplit);let g0=nbGroup(wid);
- if(g0<pages){${page}(nbListSlot(NB_LIST_C_ACT,g0/${pagesFirst}u),lid,g0%${pagesFirst}u);return;}
+ if(g0<pages){${page}(nbListSlot(NB_LIST_${pageList},g0/${pagesFirst}u),lid,g0%${pagesFirst}u);return;}
  if(lid==0u){sSplit=nbListCount(NB_LIST_F_ALL);}
  let split=workgroupUniformLoad(&sSplit);let g=g0-pages;if(g>=split){return;}` : /* wgsl */`
  if(lid==0u){sSplit=nbListCount(NB_LIST_F_ALL);}
@@ -480,7 +497,7 @@ fn vLiveF(c:vec3i)->bool{
 ${stagedHead("vcAdvectPageOf", -1, A_LANES, `
  vRingMark(o,lid,true);workgroupBarrier();
  if(lid==0u){sRing=select(0u,1u,vRingOf(true));}
- if(workgroupUniformLoad(&sRing)!=0u&&g!=0u){return;}`, 2)}
+ if(workgroupUniformLoad(&sRing)!=0u&&g!=0u){return;}`, 2, pageList)}
  vLive4Low=(o>>vec3u(2u))-vec3i(1);
  if(FG_TIERED&&lid<27u){let T=vLive4Low+vec3i(i32(lid%3u),i32((lid/3u)%3u),i32(lid/9u));wLive4[lid]=select(0u,1u,!foCellOwnerH(4*T)&&vLive4(T));}
  workgroupBarrier();
@@ -711,7 +728,7 @@ fn vOcc(c:vec3i,hy:f32)->f32{
 fn vCoarseMassS(c:vec3i)->bool{return (vSeam(c)&2u)!=0u;}
 var<workgroup> sSplit:u32;
 @compute @workgroup_size(256) fn uTransfer(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
-${stagedHead("vcTransferPage", -1, 256, "", 2)}
+${stagedHead("vcTransferPage", -1, 256, "", 2, pageList)}
  let live=true;tOrigin=o;tLow=(tOrigin>>vec3u(2u))-vec3i(2);
  // A ring brick only clears its deposit (and stores its FC_LIQ words).
  vRingMark(o,lid,true);workgroupBarrier();
@@ -1313,5 +1330,124 @@ fn vGaugePage(slot:u32,lid:u32){
  vGaugeAdd(atomicLoad(&wSum));
 }`);
 
-  return { uAdvect, pDeposit, uViscous, uTransfer, uKick, uExtend, uExt4Seed, uExt4, uCache, uCache4, vGauge, viscous };
+  // The 16h velocity (lane L5, M3b; the old engine's BULK16 momentum, uniform-pressure-arena.ts pBulkRows' bAdvect,
+  // and its prolongation, uniform-bulk-pages-reference.ts bpProlongFace). A DEEP page of C_ACT (C_DEEP) is eight 16h
+  // cells: its 36 face means (bpFace order) the area means of their 16 4h subfaces. Its advection is the 16h trace of
+  // the means, applied to the 4h faces as an increment: each 4h face keeps its own value (US: the last projected
+  // field) plus the prolongation of its means' advective change (the traced mean less the mean), linear along the
+  // normal between the changes either side and constant across. The 4h detail the means do not hold is kept, not
+  // advected (a DEEP page's detail is under the hold's linearity bound, and its faces move under 8 h a step); a
+  // native 16h field instead (each step the restriction's prolongation) loses the 4h pressure's detail each step
+  // and damps the swell (deep-lake-1x 0.57 -> 0.39 cells at 10 s). The increment's 4h divergence is its 16h cell's,
+  // so a field divergence-free at 4h stays so up to the 16h change's divergence.
+  // - uDeep16 (with uAdvect: it reads US, the last step's extended field, and writes UP): a workgroup a C_DEEP page.
+  //   The means of the 16h nodes about the page (each component's nodes -1..3 along it, -1..2 across: the face means
+  //   within half a 16h cell of its faces and of the page above's plane 0), restricted from US; each of the page's
+  //   36 means (planes 0, 1 and 2 a component; plane 2 the page above's plane 0, traced here as its owner would at 16h)
+  //   traced at 16h, bAdvect's RK2 midpoint through the trilinear of the nodes; then every 4h face of the page
+  //   UP = US + its prolonged change. A node outside the box across its axis is its box neighbour's (free slip), along
+  //   its normal past a wall 0; a node with an open subface no C face holds (an h owner beside, or no page) holds at
+  //   the page (its nearest own node, bNode's rule). Under the deep hold's reach bound a trace moves under half a 16h
+  //   cell, so it reads the staged nodes alone.
+  // - uDeep16Kick (after uTransfer): uTransfer's forces at width 4 on deep liquid: US = U = UP + g dt where open
+  //   (every owner of a DEEP page holds liquid: its tiles' corners are under 0), the gravity rule's KICK bits, the
+  //   nozzle. A closed face reads 0 in all three.
+  const uDeep16 = deep16 ? k("uDeep16", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRO, FB.fcell], base + V_CADDR_WGSL + /* wgsl */`
+var<workgroup> dNode:array<f32,240>;
+var<workgroup> dOk:array<u32,240>;
+var<workgroup> dDelta:array<f32,36>;
+var<workgroup> sGo:u32;
+// Node m (-1..3 along component a, -1..2 across, the page's 16h cells) of component a in the stage.
+fn dAt(a:u32,m:vec3i)->u32{return 80u*a+u32((m[a]+1)+5*(m[(a+1u)%3u]+1)+20*(m[(a+2u)%3u]+1));}
+// The area mean of the 16 US subfaces of component a's 16h node G (16h units), pairwise (bpPair16); y 0 where an open
+// subface is no C face. A closed subface (a wall's, or past the box) is 0.
+fn dRestrict(a:u32,G:vec3i)->vec2f{
+ let u=(a+1u)%3u;let v=(a+2u)%3u;var s:array<f32,16>;var ok=1.0;
+ for(var j=0u;j<16u;j++){
+  var T=4*G;T[u]+=i32(j&3u);T[v]+=i32(j>>2u);
+  var x=0.0;
+  if(fgFaceOpen(4*T,a)){
+   let cs=nbCSlotOfPage(T>>vec3u(3u));
+   if(cs==NB_NONE||foTileOwnerH(T)||foTileOwnerH(T-fgUnit(a))){ok=0.0;}
+   else{x=vel[vcAt(NB_VEL_C_US0,cs,a,u32((T.x&7)|((T.y&7)<<3)|((T.z&7)<<6)))];}
+  }
+  s[j]=x;
+ }
+ for(var w=8u;w>0u;w>>=1u){for(var i=0u;i<w;i++){s[i]+=s[i+w];}}
+ return vec2f(s[0]/16.0,ok);
+}
+// Node m of component a: held at the page's own nodes (0..2 along a, 0..1 across) where it is no C node.
+fn dNodeAt(a:u32,m:vec3i)->f32{
+ var lo=vec3i(-1);var hi=vec3i(2);hi[a]=3;var n=clamp(m,lo,hi);
+ if(dOk[dAt(a,n)]==0u){var own=vec3i(1);own[a]=2;n=clamp(n,vec3i(0),own);}
+ return dNode[dAt(a,n)];
+}
+// bSample: component a at page position x (16h cells; a's nodes at integer a and half-integer across).
+fn dSample(a:u32,x:vec3f)->f32{
+ var q=x-vec3f(0.5);q[a]=x[a];let b=vec3i(floor(q));let f=q-vec3f(b);
+ var c:array<f32,8>;
+ for(var k=0u;k<8u;k++){c[k]=dNodeAt(a,b+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
+ let y0=mix(mix(c[0],c[1],f.x),mix(c[2],c[3],f.x),f.y);let y1=mix(mix(c[4],c[5],f.x),mix(c[6],c[7],f.x),f.y);
+ return mix(y0,y1,f.z);
+}
+fn dVelocity(x:vec3f)->vec3f{return vec3f(dSample(0u,x),dSample(1u,x),dSample(2u,x));}
+// bAdvect: face mean k (bpFace order: 12 a + 4 n + u + 2 v) advected over dt, less the mean (its change).
+// A closed mean (a wall's) and a mean the stage does not hold change by 0.
+fn dChange(P:vec3i,k:u32)->f32{
+ let a=k/12u;let n=(k%12u)/4u;var x=vec3f(0.5);x[a]=f32(n);x[(a+1u)%3u]+=f32(k&1u);x[(a+2u)%3u]+=f32((k>>1u)&1u);
+ var m=vec3i(0);m[a]=i32(n);m[(a+1u)%3u]=i32(k&1u);m[(a+2u)%3u]=i32((k>>1u)&1u);
+ if(dOk[dAt(a,m)]==0u||!fgFaceOpen(16*(P+m),a)){return 0.0;}
+ let cell=16.0*vH();let dt=vDt();
+ let mid=x-0.5*dt*dVelocity(x)/cell;
+ return dSample(a,x-dt*dVelocity(mid)/cell)-dNode[dAt(a,m)];
+}
+@compute @workgroup_size(240) fn uDeep16(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+ let g=nbGroup(wid);
+ if(lid==0u){sGo=select(0u,1u,g<nbListCount(NB_LIST_C_DEEP));}
+ if(workgroupUniformLoad(&sGo)==0u){return;}
+ let slot=nbListSlot(NB_LIST_C_DEEP,g);let P=nbCOrigin(slot)>>vec3u(4u);// the page's low 16h cell
+ {
+  let a=lid/80u;let r=lid%80u;var m=vec3i(0);m[a]=i32(r%5u)-1;m[(a+1u)%3u]=i32((r/5u)%4u)-1;m[(a+2u)%3u]=i32(r/20u)-1;
+  // The node's 16h coordinates, in the box: across a, its box neighbour's; along a, the wall's plane at most.
+  let top=(NB_WALL_BOX+vec3i(15))/16;var G=P+m;
+  for(var b=0u;b<3u;b++){G[b]=clamp(G[b],0,select(top[b]-1,top[b],b==a));}
+  let x=dRestrict(a,G);dNode[dAt(a,m)]=x.x;dOk[dAt(a,m)]=select(0u,1u,x.y!=0.0);
+ }
+ workgroupBarrier();
+ if(lid<36u){dDelta[lid]=dChange(P,lid);}
+ workgroupBarrier();
+ // Each 4h face: its own value plus the prolonged change (bpProlongFace: plane n's 16h cell r = n >> 2, its fraction
+ // (n & 3) / 4 between the changes on planes r and r + 1); a closed face 0.
+ for(var i=lid;i<1536u;i+=240u){
+  let a=i/512u;let l=i%512u;let T=vcTile(slot,l);
+  if(!vcFace(T,a)){continue;}
+  let iu=vcAt(NB_VEL_C_UP0,slot,a,l);
+  if(!fgFaceOpen(4*T,a)){vel[iu]=0.0;continue;}
+  let q=vec3u(l&7u,(l>>3u)&7u,l>>6u);let u=(a+1u)%3u;let v=(a+2u)%3u;
+  let n=q[a];let e=12u*a+4u*(n>>2u)+(q[u]>>2u)+2u*(q[v]>>2u);let f=f32(n&3u)/4.0;
+  vel[iu]=vel[vcAt(NB_VEL_C_US0,slot,a,l)]+(1.0-f)*dDelta[e]+f*dDelta[e+4u];
+ }
+}`) : undefined;
+  const uDeep16Kick = deep16 ? k("uDeep16Kick", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRW, FB.fcell], base + V_CADDR_WGSL + BRICK_SOURCE_RING_WGSL + V_INFLOW4_WGSL + nbfMomentumWGSL.slice(nbfMomentumWGSL.indexOf("// A cell's occupancy")) + /* wgsl */`
+var<workgroup> sGo:u32;
+@compute @workgroup_size(256) fn uDeep16Kick(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+ let g=nbGroup(wid);
+ if(lid==0u){sGo=select(0u,1u,g<nbListCount(NB_LIST_C_DEEP));}
+ if(workgroupUniformLoad(&sGo)==0u){return;}
+ let slot=nbListSlot(NB_LIST_C_DEEP,g);let dt=vDt();let gravity=vGravity();
+ for(var r=0u;r<2u;r++){
+  let j=lid+256u*r;let T=vcTile(slot,j);
+  var kick=0u;
+  for(var a=0u;a<3u;a++){
+   if(!vcFace(T,a)){continue;}
+   let iu=vcAt(NB_VEL_C_UP0,slot,a,j);
+   if(!fgFaceOpen(4*T,a)){vel[iu]=0.0;vel[vcAt(NB_VEL_C_U0,slot,a,j)]=0.0;vel[vcAt(NB_VEL_C_US0,slot,a,j)]=0.0;continue;}
+   var value=nbfGravityKick(vel[iu],dt,gravity[a]);kick|=NB_FLAG_KICK0<<a;
+   if(nbInflowOn()){value=vcInflowForced(T,a,value);}
+   vel[vcAt(NB_VEL_C_US0,slot,a,j)]=value;vel[vcAt(NB_VEL_C_U0,slot,a,j)]=value;
+  }
+  let fw=NB_PHI_C_FLAGS+NB_STRIDE*slot+j;phi[fw]=(phi[fw]&~(7u*NB_FLAG_KICK0))|kick;
+ }
+}`) : undefined;
+  return { uAdvect, pDeposit, uViscous, uTransfer, uKick, uExtend, uExt4Seed, uExt4, uCache, uCache4, vGauge, viscous, uDeep16, uDeep16Kick, deep16 };
 }

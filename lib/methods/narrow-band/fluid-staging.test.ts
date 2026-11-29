@@ -10,7 +10,7 @@ import { fluidStagesAt } from "./brick-fluid-stages";
 import { fluidLayout } from "./fluid-grid.wgsl";
 import { levelSetKernels } from "./levelset-kernels.wgsl";
 import { particleKernels } from "./particles-kernels.wgsl";
-import { velocityKernels } from "./velocity-kernels.wgsl";
+import { PHI_KICK_ONLY, velocityKernels } from "./velocity-kernels.wgsl";
 import { BrickEngine } from "./brick-engine";
 import { brickPressureSolver } from "./brick-pressure-solver";
 import { RESOLVED_OWNER_KERNELS, RESOLVED_OWNER_MARK } from "./brick-owner.wgsl";
@@ -71,7 +71,8 @@ test("FC_LIQ: every reader runs after its writer, with no φ writer between", ()
   const L = new BrickLayout({ lattice: [128, 128, 128], f: 600, c: 40, b: 0, k: 0, particles: 1 << 16 });
   type K = { label: string; code: string; bindings: readonly { name: string; kind: string }[] };
   const writes = (k: K) => k.code.includes("fcStore(FC_LIQ+"), reads = (k: K) => k.code.includes("fcLoad(FC_LIQ+");
-  const phiWriter = (k: K) => k.bindings.some(b => b.name === "phi" && b.kind === "rw");
+  // A kernel writing only the C FLAGS word's KICK bits (PHI_KICK_ONLY) leaves φ as it was.
+  const phiWriter = (k: K) => k.bindings.some(b => b.name === "phi" && b.kind === "rw") && !PHI_KICK_ONLY.has(k.label);
   let readers = 0;
   for (const tiered of [false, true]) {
     for (const viscosity_Pa_s of [0, 1e-3]) {
@@ -85,6 +86,7 @@ test("FC_LIQ: every reader runs after its writer, with no φ writer between", ()
       for (const [name, list] of Object.entries(schedules)) {
         let written = false;
         for (const k of list) {
+          if (PHI_KICK_ONLY.has(k.label)) assert.ok(!/\bphi\[[^\]]*\]\s*=(?!=)/.test(k.code.split("phi[fw]=(phi[fw]&~(7u*NB_FLAG_KICK0))|kick;").join("")) && !/atomic\w*\(&phi\[/.test(k.code), `${k.label} writes only φ's KICK bits`);
           if (phiWriter(k)) written = false;
           if (writes(k)) written = true;
           if (reads(k)) { readers++; assert.ok(written, `${name} (tiered ${tiered}): ${k.label} reads FC_LIQ before its writer or after a φ write`); }

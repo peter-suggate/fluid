@@ -70,7 +70,7 @@ export const BRICK_STILL = !(typeof process !== "undefined" && process.env?.NB_B
 export const BRICK_DEEP = BRICK_STILL && !(typeof process !== "undefined" && process.env?.NB_BRICK_DEEP === "0");
 /** The deep hold's rule: DEEP_DWELL consecutive heads under the BULK16 velocity threshold to enter, under
  * DEEP_LEAVE x the threshold to stay (uniform-bulk-tier.ts bulkScan's test: 0.1 speed + 0.002 h / dt). */
-export const DEEP_HOLD = { dwell: 30, leave: 2, relative: 0.1, floorH: 0.002 } as const;
+export const DEEP_HOLD = { dwell: 30, leave: 2, relative: 0.1, floorH: 0.002, reachCells: 8 } as const;
 
 /** The heat's constants (uniform-region-heat.ts): the fade (2 / 0.5 s), the freeze budgets, the still words. */
 export const REGION_HEAT = { fadeSeconds: 0.5, residual: 0.05, stillRoundoff: 256, stillH: 0.01, holdFrames: 2 } as const;
@@ -253,6 +253,8 @@ var<workgroup> wgWarm:atomic<u32>;${BRICK_DEEP ? `
 var<workgroup> wgHollow:atomic<u32>;
 var<workgroup> wgRatio:atomic<u32>;
 var<workgroup> wgSpeed:atomic<u32>;
+var<workgroup> wgError16:atomic<u32>;
+var<workgroup> wgSpeed16:atomic<u32>;
 // Region R beyond the lattice: 0 inside, 1 past a closed wall, 2 past an open side${L.openTop || L.openSides ? "" : " (none here)"}.
 fn rsBeyond(R:vec3i)->u32{
   let lo=R<vec3i(0);let hi=16*R>=NB_LATTICE;
@@ -289,10 +291,26 @@ fn rsLinear(R:vec3i,a:u32)->vec2f{
   }
   let ratio=error/(${DEEP_HOLD.relative}*speed+${DEEP_HOLD.floorH}*ncH()/ncDt());
   return vec2f(select(3.0e38,ratio,ratio>=0.0&&ratio<3.0e38),select(3.0e38,speed,speed<3.0e38));
+}
+// The 16h face mean (lane L5, M3b) over tile T along a (T the 16h face's low tangential corner): its 16 4h faces' mean.
+fn rsMean16(T:vec3i,a:u32)->f32{
+  let u=(a+1u)%3u;let v=(a+2u)%3u;var s=0.0;
+  for(var j=0u;j<16u;j++){var X=T;X[u]+=i32(j&3u);X[v]+=i32(j>>2u);s+=rsFace(X,a);}
+  return s/16.0;
+}
+// The BULK16 test one level up (pBulkRows' leave test, tier-invariant: the 16h means are the 4h faces' restriction,
+// whether the page's faces are 4h or the 16h prolongation): line l (axis l / 4, its tangential 16h cell l & 3) of page P
+// at tile o, its middle mean (plane 4) against the mean of its outer two (planes 0 and 8); x the error, y the largest
+// |mean| of the three.
+fn rsLine16(o:vec3i,l:u32)->vec2f{
+  let a=l/4u;var T=o;T[(a+1u)%3u]+=4*i32(l&1u);T[(a+2u)%3u]+=4*i32((l>>1u)&1u);
+  let lo=rsMean16(T,a);T[a]+=4;let mid=rsMean16(T,a);T[a]+=4;let hi=rsMean16(T,a);
+  let error=abs(mid-0.5*(lo+hi));let speed=max(abs(lo),max(abs(mid),abs(hi)));
+  return vec2f(select(3.0e38,error,error>=0.0&&error<3.0e38),select(3.0e38,speed,speed<3.0e38));
 }` : ""}
 @compute @workgroup_size(64) fn regionStill(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ${BRICK_DEEP ? "ncInit();" : ""}let g=nbGroup(wid);
-  if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_C_ALL));atomicStore(&wgWarm,0u);${BRICK_DEEP ? "atomicStore(&wgHollow,0u);atomicStore(&wgRatio,0u);atomicStore(&wgSpeed,0u);" : ""}}
+  if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_C_ALL));atomicStore(&wgWarm,0u);${BRICK_DEEP ? "atomicStore(&wgHollow,0u);atomicStore(&wgRatio,0u);atomicStore(&wgSpeed,0u);atomicStore(&wgError16,0u);atomicStore(&wgSpeed16,0u);" : ""}}
   if(workgroupUniformLoad(&wgGo)==0u){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,g);let P=nbKeyCoord(nbCRec(cs,NB_REC_KEY));${L.detail ? (() => {
     const n = 32 / (4 * L.detail.factor);
@@ -322,15 +340,23 @@ fn rsLinear(R:vec3i,a:u32)->vec2f{
   if(lane<24u&&atomicLoad(&wgHollow)==0u){
     let R=2*P+vec3i(i32((lane/3u)&1u),i32(((lane/3u)>>1u)&1u),i32((lane/3u)>>2u));
     if(rgInLattice(R)){let x=rsLinear(R,lane%3u);atomicMax(&wgRatio,bitcast<u32>(x.x));atomicMax(&wgSpeed,bitcast<u32>(x.y));}
-  }` : ""}
+  }
+  // Its twelve 16h lines (M3b's tier-invariant test), a lane a line.
+  if(lane>=32u&&lane<44u&&atomicLoad(&wgHollow)==0u){let x=rsLine16(8*P,lane-32u);atomicMax(&wgError16,bitcast<u32>(x.x));atomicMax(&wgSpeed16,bitcast<u32>(x.y));}` : ""}
   workgroupBarrier();
   if(lane==0u){
     let w=NB_D_CREC+32u*cs+NB_REC_CLASS;
     if(atomicLoad(&wgWarm)==0u){atomicOr(&dir[w],NB_CLASS_COLD);}else{atomicAnd(&dir[w],~NB_CLASS_COLD);}${BRICK_DEEP ? `
     // Deep hold: enter after ${DEEP_HOLD.dwell} heads under the threshold, stay under ${DEEP_HOLD.leave}x it, leave at once on a hood or
     // velocity failure (the dwell restarts). A DEEP page's census is skipped: its reach is this pass's (|U| dt / h).
-    let was=(atomicLoad(&dir[w])&NB_CLASS_DEEP)!=0u;let hollow=atomicLoad(&wgHollow)!=0u;
-    let ratio=bitcast<f32>(atomicLoad(&wgRatio));let d=rgAt(cs,0u)+RG_HOOD;
+    // The 16h velocity (M3b): the 4h ratio and the 16h lines' (0.1 x their speed plus the floor) both under the
+    // threshold, and the fastest face under ${DEEP_HOLD.reachCells} h a step (the old bulk tier's reach: a 16h trace then moves under
+    // half a 16h cell) as a structural test.
+    let floor16=${DEEP_HOLD.floorH}*ncH()/ncDt();
+    let ratio16=bitcast<f32>(atomicLoad(&wgError16))/(${DEEP_HOLD.relative}*bitcast<f32>(atomicLoad(&wgSpeed16))+floor16);
+    let was=(atomicLoad(&dir[w])&NB_CLASS_DEEP)!=0u;
+    let hollow=atomicLoad(&wgHollow)!=0u||!(bitcast<f32>(atomicLoad(&wgSpeed))*ncDt()<=${DEEP_HOLD.reachCells}.0*ncH());
+    let ratio=max(bitcast<f32>(atomicLoad(&wgRatio)),select(3.0e38,ratio16,ratio16>=0.0&&ratio16<3.0e38));let d=rgAt(cs,0u)+RG_HOOD;
     var dwell=(census[d]>>8u)&255u;var deep=false;
     if(hollow){dwell=0u;}
     else if(was){deep=ratio<${DEEP_HOLD.leave}.0;if(!deep){dwell=0u;}}
