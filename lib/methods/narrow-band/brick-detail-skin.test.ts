@@ -12,6 +12,7 @@
  *   uniform engine refuses it, monsoon-market-awning draws it, the teaser and the crown do not.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { sceneDocument } from "../../core/scene-definition";
 import { getSceneDefinition } from "../../core/scenes";
@@ -176,6 +177,24 @@ test("the mesh: the floor open, the side walls and lid capped, the budget's pool
   assert.equal(big.words - big.plane, small.words - small.plane);
   assert.equal(SKIN_V, 19);
   assert.equal(SKIN_TILE_VERTICES % 3, 0, "whole triangles");
+});
+
+test("the mesh at opaque solids: the parent's, the level set alone (no contact faces), so the two meshes meet", () => {
+  // The water's mesh contract (opaque solids open, contact faces w = 2 shaded as submerged receivers) has its contact
+  // faces from a source's solid contour (staticContourGeometry / solidBoundary: the uniform engine's). The brick
+  // parent's source is its presented vertexPhi alone, so its mesh wraps a pillar with the level set and its faces
+  // there are w 1, the composite verifying the contact by the opaque surface behind (verifiedWaterSolidContact): 0 of
+  // 794 124 parent vertices were w 2 on the teaser at t = 2 (2026-11-30). The skin draws in its place on the on
+  // tiles, so it must do the same: a level-set vertex (w 1), its field the parent's φ united with the particles', no
+  // solid term. A parent that gains contact faces fails here: the skin then needs the same solid input.
+  const solver = readFileSync(new URL("./brick-solver.ts", import.meta.url), "utf8");
+  const source = /this\.denseLevelSetVolumeSource = (\{[^;]*\});/.exec(solver)?.[1];
+  assert.ok(source, "the brick solver's level-set source");
+  assert.doesNotMatch(source, /staticContourGeometry|solidBoundary/, "the brick parent contours its level set alone");
+  assert.match(source, /vertexPhi: presentation\.vertexPhi, contourVertexPhi: true/, "the field the skin unites with");
+  assert.ok(code.includes("return SurfaceVertex(vec4f(SK_ORIGIN+mix(vec3f(pa),vec3f(pb),t)*SK_FH,1.0),"), "a skin vertex is a level-set vertex (w 1)");
+  assert.equal((code.match(/SurfaceVertex\(vec4f\(/g) ?? []).length, 1, "and the only kind the skin emits");
+  assert.doesNotMatch(code, /var<storage,read> (solid|staticNeed)\b/, "no solid term in the skin's field");
 });
 
 test("the mesh's winding and normals: the table's, outward, through a sheet thinner than the normals' stencil", () => {

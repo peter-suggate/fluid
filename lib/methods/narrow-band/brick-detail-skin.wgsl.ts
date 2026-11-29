@@ -32,7 +32,10 @@
  * - skMesh: a workgroup an on tile (its field staged): marching cubes of the tile's field at h / 4 (its 16³ cubes, and the cubes one
  *   past the container's capped faces that it owns), in the water's SurfaceVertex layout, into a pool the water
  *   draws in place of the parent's mesh on the on tiles (the clip by the ON plane). The mesh contract is the parent's
- *   and the detail engine's (brick-detail-surface.ts): side walls and lid capped (air past them), the floor open.
+ *   and the detail engine's (brick-detail-surface.ts): side walls and lid capped (air past them), the floor open, and
+ *   a static solid or body inside wrapped by the field alone, as the parent's level set wraps it (its source has no
+ *   solid contour, so neither mesh has contact faces, w 2: the composite verifies a contact by the opaque surface
+ *   behind a face, verifiedWaterSolidContact).
  *
  * Every store is the budget's or the parent's pools' (the trigger's mean is a C slot's tiles', tagged with the tile),
  * but the ON plane (a bit a container 4h tile, the renderer's clip). A frame with no thin tile costs skClear,
