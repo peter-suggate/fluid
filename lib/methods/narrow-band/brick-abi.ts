@@ -216,10 +216,12 @@ export type PoolName = keyof typeof POOLS;
  * the poses themselves are the rigid state buffer, bound read-only as `bodies` (BrickBodiesBinding). BODY_COUNT u32
  * (the present bodies, at most the rigid capacity), BODY_FLAGS u32 (BODY_FLAG), BODY_HORIZON f32 (the stamp horizon,
  * dt s), BODY_CELL f32 (the cell volume, m^3), BODY_GEN u32 (the roster generation: bumped when the roster or a body's
- * shape changes); 69-191 spare (P). FLAGS bit BODIES is the "bodies present" gate (BODY_COUNT > 0). */
+ * shape changes), BODY_FIXED u32 (bit i: body i is fixed scenery whose pose, velocity and shape equal the last step's,
+ * and no solid edit or restore came between, so bodyStamp may keep a NEAR_BODY brick's stamp; lane E 2026-11-29);
+ * 70-191 spare (P). FLAGS bit BODIES is the "bodies present" gate (BODY_COUNT > 0). */
 export const RING = {
   STEP: 0, DT: 1, TIME: 2, FLAGS: 3, GRAVITY: 4, H: 7,
-  VOLUME: 8, SOURCES: 16, BODY_COUNT: 64, BODY_FLAGS: 65, BODY_HORIZON: 66, BODY_CELL: 67, BODY_GEN: 68, EDITS: 192, EDIT_COUNT: 222,
+  VOLUME: 8, SOURCES: 16, BODY_COUNT: 64, BODY_FLAGS: 65, BODY_HORIZON: 66, BODY_CELL: 67, BODY_GEN: 68, BODY_FIXED: 69, EDITS: 192, EDIT_COUNT: 222,
 } as const;
 /** RING.BODY_FLAGS bits: the rigid coupling runs, a body has cuts, a body is inverted (its solid outside its shape). */
 export const BODY_FLAG = { COUPLING: 1, CUTS: 2, INVERTED: 4 } as const;

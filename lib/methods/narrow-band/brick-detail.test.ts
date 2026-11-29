@@ -284,7 +284,9 @@ test("the fine engine's bodies: the parent's, one-way, a K slot a fine brick", (
   // the water); integrate: nothing (the parent integrates); a parent with bodies but no header is explicit.
   const header = { count: 5, flags: BODY_FLAG.COUPLING | BODY_FLAG.CUTS, generation: 7 };
   const sync = (h: unknown) => BrickDetailBodies.prototype.sync.call({ parent: { bodiesHeader: h } } as unknown as BrickDetailBodies, 0);
-  assert.deepEqual(sync(header), { count: 5, flags: BODY_FLAG.CUTS, generation: 7 });
+  assert.deepEqual(sync(header), { count: 5, flags: BODY_FLAG.CUTS, generation: 7, fixed: 0 });
+  // RING.BODY_FIXED is the parent's (the fine engine's bodies are the parent's poses).
+  assert.deepEqual(sync({ ...header, fixed: 0b101 }), { count: 5, flags: BODY_FLAG.CUTS, generation: 7, fixed: 0b101 });
   assert.throws(() => sync(undefined), /no body header/);
   assert.equal(BrickDetailBodies.prototype.integrate.call({} as BrickDetailBodies), undefined);
 });

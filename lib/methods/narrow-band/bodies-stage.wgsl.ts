@@ -96,6 +96,12 @@ var<workgroup> wHead:vec4u;
       }else{
         go=(cls&(NB_CLASS_NEAR_BODY|NB_CLASS_BODY_WAS))!=0u;
         if((cls&NB_CLASS_NEAR_BODY)!=0u){mask=pbBrickCandidates(nbFOrigin(s));}
+        // The kept stamp (lane E, 2026-11-29): a brick whose K slot holds the stamp of this same mask, every body of it
+        // fixed scenery unchanged since the last step (RING.BODY_FIXED, 0 after a restore or a solid edit), holds this
+        // step's stamp already: its cut words and FLAGS bits have no other writer (solidStamp and solidRestamp leave a
+        // body brick alone, setInit runs only on a new slot, whose K slot is NONE).
+        let held=atomicLoad(&dir[r+NB_REC_CUT]);
+        if(go&&mask!=0u&&held!=NB_NONE&&(mask&~nbRing(cfg.x,NB_RING_BODY_FIXED))==0u&&bitcast<u32>(cut[NB_CUT_BMASK+held])==mask){go=false;}
       }
       var bad=mask;while(bad!=0u){let i=firstTrailingBit(bad);bad&=bad-1u;if(!pbBodyShapeSupported(i)){nbFail(NB_FAIL_UNSUPPORTED,0xb1000000u|i);}}
       if(go){let ks=nbKTake(s);if(ks!=NB_NONE){head=vec4u(1u,s,ks,mask);}}

@@ -177,7 +177,7 @@ export class BrickDetailBodies implements BrickBodiesBinding {
   sync(_step: number): BrickBodiesHeader {
     const h = this.parent.bodiesHeader;
     if (!h) throw new Error("NB-FLIP detail engine: the parent has rigid bodies but no body header (its sync has not run)");
-    return { count: h.count, flags: h.flags & ~BODY_FLAG.COUPLING, generation: h.generation };
+    return { count: h.count, flags: h.flags & ~BODY_FLAG.COUPLING, generation: h.generation, fixed: h.fixed ?? 0 };
   }
   integrate(): undefined { return undefined; }
   destroy() { this.exchange.destroy(); }

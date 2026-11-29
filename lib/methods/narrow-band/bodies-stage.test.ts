@@ -30,7 +30,7 @@ function record(s: Sphere): number[] {
   return [...s.c, SCENE_SHAPE_TABLE.sphere.code, s.r, s.r, s.r, s.r, 1, 0, 0, 0, ...s.v, 1, 0, 0, 0, 1000, 1, 1, 1, 1, 0, 0, 0, 0.05, 0.3, 0, 0, 0];
 }
 
-async function engine(device: GPUDevice, sphere: Sphere, staticMask?: BrickEngineOptions["staticMask"], count = 1) {
+async function engine(device: GPUDevice, sphere: Sphere, staticMask?: BrickEngineOptions["staticMask"], count = 1, fixed: (moved: boolean) => number = () => 0) {
   const bodies = device.createBuffer({ size: GPU_RIGID_STATE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const cuts = device.createBuffer({ size: 16 * RIGID_BODY_CUT_ATLAS_WIDTH, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const exchange = device.createBuffer({ size: GPU_RIGID_EXCHANGE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -42,7 +42,7 @@ async function engine(device: GPUDevice, sphere: Sphere, staticMask?: BrickEngin
     ...(staticMask ? { staticMask } : {}),
     bodies: {
       frame_m: [0, 0, 0], h_m: H_M, openTop: false, bodies, cuts, motors, exchange, density_kg_m3: 1000, integrate: () => undefined,
-      sync(step) { syncs.push(step); if (pose) { device.queue.writeBuffer(bodies, 0, new Float32Array(record(pose))); pose = undefined; } return { count, flags: BODY_FLAG.COUPLING, generation: 1 }; },
+      sync(step) { syncs.push(step); const moved = pose !== undefined; if (pose) { device.queue.writeBuffer(bodies, 0, new Float32Array(record(pose))); pose = undefined; } return { count, flags: BODY_FLAG.COUPLING, generation: 1, fixed: fixed(moved) }; },
     },
   };
   const e = await BrickEngine.create(device, o);
@@ -158,6 +158,45 @@ test("bodies stage (GPU): a moving sphere's W is its velocity, and the bricks it
     assert.deepEqual(near, [...after].filter(k => s.bricks.has(k)).sort((x, y) => x - y));
     t.diagnostic(`moving: ${full} full faces at W0 = 0.6; ${left.length} bricks left, LIVE_K ${s.header[H.LIVE_K]}, syncs ${run.syncs.slice(0, 6).join(",")}`);
     run.destroy();
+  });
+});
+
+test("bodies stage (GPU): a fixed body's kept stamp is word for word the stamp bodyStamp writes afresh", GPU, async t => {
+  // RING.BODY_FIXED (lane E): bodyStamp keeps a NEAR_BODY brick's K slot when every body of its mask is fixed and its
+  // BMASK is the mask. Two engines on the same sphere, one told the body is fixed whenever its pose did not change
+  // (the host's contract), one never: their cut words and stamp FLAGS agree bitwise at rest, after a move, and after
+  // the steps that follow it.
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  await withUniformDevice("bodies stage", async device => {
+    const a: Sphere = { c: [0.4, 0.3, 0.47], r: 0.1, v: [0, 0, 0] }, b: Sphere = { c: [0.4 + 5 * H_M, 0.3, 0.47], r: 0.1, v: [0, 0, 0] };
+    const kept = await engine(device, a, undefined, 1, moved => moved ? 0 : 1), fresh = await engine(device, a);
+    const STAMP = FLAG.OPEN | FLAG.STATIC_SHUT | FLAG.INSIDE;
+    const words = async (run: Awaited<ReturnType<typeof engine>>) => {
+      const s = await snapshot(run.e), L = run.e.layout, cut = await run.e.read("cut"), phi = await run.e.read("phi"), out = new Map<number, number[]>();
+      for (const [key, slot] of s.bricks) {
+        if ((s.dir[L.dir.frec + 32 * slot + REC.CLASS]! & F_CLASS.NEAR_BODY) === 0) continue;
+        const k = s.dir[L.dir.frec + 32 * slot + REC.CUT]!, w: number[] = [cut[L.cutBmask + k]!];
+        for (const ch of ["FRAC", "AP0", "AP1", "AP2", "W0", "W1", "W2"]) for (let l = 0; l < BRICK_CELLS; l++) w.push(cut[L.base("cut", "K", ch) + BRICK_STRIDE * k + l]!);
+        for (let l = 0; l < BRICK_CELLS; l++) w.push(phi[L.base("phi", "F", "FLAGS") + BRICK_STRIDE * slot + l]! & STAMP);
+        out.set(key, w);
+      }
+      return out;
+    };
+    const same = async (when: string) => {
+      await kept.e.assertHealthy(); await fresh.e.assertHealthy();
+      const x = await words(kept), y = await words(fresh);
+      assert.deepEqual([...x.keys()].sort((p, q) => p - q), [...y.keys()].sort((p, q) => p - q), `${when}: the NEAR_BODY bricks`);
+      for (const [key, w] of x) assert.deepEqual(w, y.get(key), `${when}: brick ${key}'s stamp`);
+      return x.size;
+    };
+    kept.e.advance(3); fresh.e.advance(3);
+    const n = await same("at rest");
+    kept.move(b); fresh.move(b); kept.e.advance(1); fresh.e.advance(1);
+    await same("the move's step");
+    kept.e.advance(2); fresh.e.advance(2);
+    await same("two steps after");
+    t.diagnostic(`kept stamp: ${n} NEAR_BODY bricks agree bitwise`);
+    kept.destroy(); fresh.destroy();
   });
 });
 

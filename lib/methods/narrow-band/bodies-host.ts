@@ -96,6 +96,8 @@ export class BrickRigidBodies implements BrickBodiesBinding {
   private cutsKey = "";
   private shapeKey = "";
   private generation = 0;
+  /** Each body's fixed key at the last sync (undefined: not fixed scenery), for RING.BODY_FIXED. */
+  private fixedKeys: (string | undefined)[] = [];
   private header: BrickBodiesHeader = { count: 0, flags: 0, generation: 0 };
 
   private constructor(private readonly device: GPUDevice, private readonly scene: SceneDescription, private readonly options: BrickRigidBodiesOptions) {
@@ -149,12 +151,25 @@ export class BrickRigidBodies implements BrickBodiesBinding {
     this.syncCuts(active.map(b => b.description));
     this.system.syncBodies(active);
     const shapeKey = JSON.stringify(active.map(b => [b.description.id, b.description.shape, b.description.dimensions_m, b.description.fluidBoundary ?? "", b.description.cuts ?? []]));
-    if (shapeKey !== this.shapeKey) { this.shapeKey = shapeKey; this.generation = (this.generation + 1) >>> 0; }
+    const shapeChanged = shapeKey !== this.shapeKey;
+    if (shapeChanged) { this.shapeKey = shapeKey; this.generation = (this.generation + 1) >>> 0; }
+    // RING.BODY_FIXED: a static body that nothing moves (no kinematic plugin, prescribed motion, pose track, hinge or
+    // launcher) whose pose and velocities equal the last sync's, under the same roster and shapes. Its stamp of a brick
+    // is then the last step's, word for word (bodyStamp keeps it).
+    const keys = active.map(b => {
+      const d = b.description;
+      if (d.motion !== "static" || d.kinematic || d.prescribedMotion || d.poseTrack || d.springHingeZ || d.launcher || d.motorAttachment || b.held) return undefined;
+      return JSON.stringify([d.id, b.position_m, b.orientation, b.linearVelocity_m_s, b.angularVelocity_rad_s]);
+    });
+    let fixed = 0;
+    if (!shapeChanged) keys.forEach((k, i) => { if (k !== undefined && k === this.fixedKeys[i]) fixed |= 1 << i; });
+    this.fixedKeys = keys;
+    fixed >>>= 0;
     let flags = this.coupling && active.length > 0 ? BODY_FLAG.COUPLING : 0;
     if (active.some(b => (b.description.cuts?.length ?? 0) > 0)) flags |= BODY_FLAG.CUTS;
     if (active.some(b => b.description.fluidBoundary === "interior")) flags |= BODY_FLAG.INVERTED;
-    if (this.header.count !== active.length || this.header.flags !== flags || this.header.generation !== this.generation)
-      this.header = { count: active.length, flags, generation: this.generation };
+    if (this.header.count !== active.length || this.header.flags !== flags || this.header.generation !== this.generation || (this.header.fixed ?? 0) !== fixed)
+      this.header = { count: active.length, flags, generation: this.generation, fixed };
     return this.header;
   }
 

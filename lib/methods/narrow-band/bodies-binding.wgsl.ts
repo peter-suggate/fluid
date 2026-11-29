@@ -57,7 +57,11 @@ fn pbBrickMarkTile(o:vec3i,t:u32)->bool{
 
 
 /** The ring's body header for one step (A3): RING.BODY_COUNT, BODY_FLAGS (BODY_FLAG bits) and BODY_GEN. */
-export interface BrickBodiesHeader { readonly count: number; readonly flags: number; readonly generation: number }
+export interface BrickBodiesHeader {
+  readonly count: number; readonly flags: number; readonly generation: number;
+  /** RING.BODY_FIXED: bit i, body i is fixed scenery unchanged since the last sync (0 or absent: none). */
+  readonly fixed?: number;
+}
 
 /** The scene's rigid bodies as the brick engine binds them (A3, A4): the rigid state buffer and the cut atlas (the
  * rigid system's own buffers: the engine binds them, never allocates, saves or destroys them), the frame, and the

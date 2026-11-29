@@ -367,6 +367,8 @@ export class BrickEngine {
   editsCompiled = true;
   editsError?: string;
   private held?: { lo: Vec3; hi: Vec3 };
+  /** The next step's RING.BODY_FIXED is 0 (lane E): set at creation, by a restore and by a solid edit. */
+  private bodyStampFresh = true;
   /** The static tiles (brick-static-tiles.ts) the layout binds, kept for a live edit's recompute. */
   private staticTiles?: BrickStaticTiles;
   private destroyed = false;
@@ -652,6 +654,7 @@ export class BrickEngine {
    */
   restampStatics(words: Uint32Array, ranges: readonly { readonly firstWord: number; readonly wordCount: number }[], lo: Vec3, hi: Vec3, boundary?: Uint32Array<ArrayBuffer>) {
     const restamp = this.restamp, solid = this.buffers.get("solid"), edit = this.buffers.get("solidEdit");
+    this.bodyStampFresh = true;
     if (!restamp || !solid || !edit) throw new Error("Brick engine: no static mask to edit (built without static voxels)");
     if (this.failure) throw new Error(this.failure);
     if (this.editsError) throw new Error(`Brick engine: ${this.editsError}`);
@@ -876,7 +879,10 @@ export class BrickEngine {
       if ((b.flags & ~(BODY_FLAG.COUPLING | BODY_FLAG.CUTS | BODY_FLAG.INVERTED)) !== 0) throw new Error(`Brick engine: unknown body flags ${b.flags}`);
       if (b.count > 0) u[RING.FLAGS] |= RING_FLAG.BODIES;
       u[RING.BODY_COUNT] = b.count; u[RING.BODY_FLAGS] = b.flags; f[RING.BODY_HORIZON] = o.dt_s; f[RING.BODY_CELL] = o.h_m ** 3; u[RING.BODY_GEN] = b.generation >>> 0;
+      // BODY_FIXED, none on the first step after a restore or a solid edit (a kept stamp is then not this state's).
+      u[RING.BODY_FIXED] = this.bodyStampFresh ? 0 : (b.fixed ?? 0) >>> 0;
     }
+    this.bodyStampFresh = false;
     // F's source words (brick-source.ts): this step's drop, its added cells, and the drop boxes the head claims.
     const sources = this.ringSources();
     if (sources) brickSourceRing(sources, this.time, u, f);
@@ -1033,6 +1039,7 @@ export class BrickEngine {
    * another layout fails explicitly (a missing, extra or resized buffer). */
   async restore(state: BrickEngineState) {
     await this.fence();
+    this.bodyStampFresh = true;
     if (state.buffers.size !== this.buffers.size) throw new Error(`Brick engine: restore has ${state.buffers.size} buffers, the engine ${this.buffers.size}`);
     for (const [name, b] of this.buffers) {
       const words = state.buffers.get(name);
