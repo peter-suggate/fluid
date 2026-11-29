@@ -64,6 +64,7 @@ import { BEACH_SCENE_ID, createBeachScene, beachCamera } from "./beach-scene";
 import { createUniformTroughScene, UNIFORM_TROUGH_CAMERA } from "./uniform-trough-scenes";
 import { createReservoirSeepScene, RESERVOIR_SEEP_CAMERA, RESERVOIR_SEEP_ID } from "./reservoir-seep-scene";
 import { BULK_REST_TANK_CAMERA, BULK_REST_TANK_ID, createBulkRestTankScene } from "./bulk-rest-tank-scene";
+import { DEEP_LAKE_CATALOG_SIZES, createDeepLakeScene, deepLakeCamera, deepLakeId } from "./deep-lake-scene";
 import { withHeroLayout } from "./voxel-scenery/hero-layout";
 import { terrainHeightAt, type TerrainDescription, type TerrainGrid } from "./terrain";
 import type { EnvironmentId } from "./environments";
@@ -1634,6 +1635,15 @@ export const SCENE_CATALOG: readonly SceneDefinition[] = Object.freeze([
     methodProfile: { methodId: "uniform-narrow-band-flip", quality: "balanced",
       overrides: { volumeControlSeconds: 0 } },
   }),
+  ...DEEP_LAKE_CATALOG_SIZES.map(size => defineScene({
+    id: deepLakeId(size),
+    name: `Deep lake · ${size}x`,
+    blurb: `A ${(Math.sqrt(size) * 12.8).toFixed(1)} m square lake 9.2 m deep at 5 cm with a gentle swell and one falling ball of water: the scaling benchmark, the same lake at ${size}x the 1x plan area.`,
+    audience: "study", shelf: "Tanks", environment: "stage",
+    build: () => createDeepLakeScene(size),
+    camera: deepLakeCamera(size),
+    methodProfile: { methodId: "uniform-narrow-band-flip", quality: "balanced", overrides: { volumeControlSeconds: 0 } },
+  })),
   ...([false, true] as const).map(wet => defineScene({
     id: wet ? "interactive-pool" : "interactive-playground",
     name: wet ? "Interactive pool" : "Interactive playground",
