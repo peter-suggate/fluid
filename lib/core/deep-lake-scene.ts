@@ -7,9 +7,9 @@ import { LATTICE_PAGE_CELLS } from "./scene-lattice-dimensions";
 export const DEEP_LAKE_SIZES = [1, 4, 16] as const;
 export type DeepLakeSize = typeof DEEP_LAKE_SIZES[number];
 /** The sizes in the catalog. The 16x lake (1024 x 256 x 1024 cells) runs (its pressure top has nine levels,
- * pressure-mgpcg.ts mgTop; 600 steps without a FAIL latch, lane L2 2026-11-29) but its pools are 12.7 GB, nearly all
- * the tiered boot's transient surface band (69829 F at the boot, at most 167 after step 1). It stays a probe size
- * (createDeepLakeScene(16)) until the boot claims less. */
+ * pressure-mgpcg.ts mgTop; 600 steps without a FAIL latch, lane L2 2026-11-29), and since the boot claims h only
+ * where the 4h surface misfits (bootTieredSet) its buffers are about 5 GB (12.7 GB with the whole band). It stays a probe
+ * size (createDeepLakeScene(16)): its CPU setup takes minutes, too long for the catalog's setup tests. */
 export const DEEP_LAKE_CATALOG_SIZES = [1, 4] as const;
 export const deepLakeId = (size: DeepLakeSize) => `deep-lake-${size}x`;
 export const DEEP_LAKE_CELL_M = 0.05;
@@ -26,15 +26,16 @@ export const DEEP_LAKE_SWELL_WAVELENGTH_M = 4 * LATTICE_PAGE_CELLS * DEEP_LAKE_C
 export const DEEP_LAKE_DROP_RADIUS_M = 0.3;
 export const DEEP_LAKE_DROP_HEIGHT_M = 0.6;
 
-/** Brick engine pools from the measured 20 s peaks (2026-11-29, lane L). f is the tiered boot's candidate list (its
- * surface band's F bricks plus its page-only keys: 4627 + 485 at 1x, 17785 + 1765 at 4x), which every later step stays
- * far under (at most 190 F after step 1: the drop's splash; none after step 150); c is 1.25x the peak (611, 2207: the
- * boot's, the run's is flat); particles 1.5x the peak (13136, 13313: the splash). The 16x probe's f is its boot list
- * (69829 + 6725) and its c 1.25x four times the 4x peak, unmeasured (it stops at step 2, DEEP_LAKE_CATALOG_SIZES). */
+/** Brick engine pools from the measured 20 s peaks (2026-11-29, lanes L and L2). f is the tiered boot's candidate list,
+ * rounded up to 64: its F bricks (the surface band where the 4h surface misfits the initial φ, bootTieredSet's shape
+ * test, and its ring) plus its page-only keys, 2563 + 518 at 1x, 5049 + 2030 at 4x, 10021 + 8030 at 16x (the whole
+ * band's were 4627 + 485, 17785 + 1765, 69829 + 6725). Every later step stays far under it (at most 190 F after step
+ * 1: the drop's splash; none after step 150). c is 1.25x the peak (611, 2207, 8375: the boot's, the run's is flat);
+ * particles 1.5x the peak (13136, 13313: the splash; 16x 13276, under the 4x's 19970). */
 export const DEEP_LAKE_POOLS: Record<DeepLakeSize, { f: number; c: number; b: number; k: number; particles: number }> = {
-  1: { f: 5120, c: 764, b: 16, k: 64, particles: 19_704 },
-  4: { f: 19_584, c: 2759, b: 16, k: 64, particles: 19_970 },
-  16: { f: 76_560, c: 11_040, b: 16, k: 64, particles: 19_970 },
+  1: { f: 3136, c: 764, b: 16, k: 64, particles: 19_704 },
+  4: { f: 7104, c: 2759, b: 16, k: 64, particles: 19_970 },
+  16: { f: 18_112, c: 10_469, b: 16, k: 64, particles: 19_970 },
 };
 
 export function deepLakeCamera(size: DeepLakeSize): Partial<CameraState> {

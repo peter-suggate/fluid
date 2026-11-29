@@ -72,7 +72,7 @@ test("brick initial: the dam keeps its closed form; a table of its own values bo
   const all = bootBricks({ ...o, liquid: closed.liquid }), table = tableOf(o.lattice, closed.liquid, all);
   assert.deepEqual(bootBricks({ ...o, liquid: [], initial: table }), all);
   // The tiered boot (bootTieredSet): the same bricks and page-only candidates from either form.
-  assert.deepEqual(bootTieredSet({ ...o, liquid: [], initial: table }), { bricks: closed.bricks, pages: closed.pages });
+  assert.deepEqual(bootTieredSet({ ...o, liquid: [], initial: table }), { bricks: closed.bricks, pages: closed.pages, whole: closed.whole });
 });
 
 /** The closed form's own vertex φ (bootPhiAt) as a table over the boot bricks' pages, grown by one page. */
@@ -295,4 +295,26 @@ test("brick initial: on a padded lattice the closed form is the container's box,
     const padded = brickInitialLiquid(scene, { ...o, lattice, box }), own = brickInitialLiquid(scene, { ...o, lattice: box });
     assert.deepEqual(padded.liquid, own.liquid, `${id}: the container's box`);
   }
+});
+
+test("brick initial: the tiered boot claims h only where the 4h surface misfits, every band brick with solids", () => {
+  // A still slab over a 128-cell floor, its surface mid-brick, and a ball above it: the slab's 4h surface is exact,
+  // so its band is claimed only at the walls (a wet wall crossing) and their two-brick ring, and around the ball.
+  const lattice: Vec3 = [128, 128, 128], base = { lattice, h_m: 0.05, dt_s: 1 / 60, gravity_mps2: [0, -9.80665, 0] as Vec3 };
+  const slab = { ...base, liquid: [{ lo: [0, 0, 0] as Vec3, hi: [128, 44, 128] as Vec3 }] };
+  const t = bootTieredSet(slab), key = (k: number) => [k & 1023, (k >>> 10) & 1023, (k >>> 20) & 1023];
+  assert.ok(t.bricks.length < t.whole.length, `fewer F bricks (${t.bricks.length}) than the whole band (${t.whole.length})`);
+  assert.ok(t.bricks.every(k => t.whole.includes(k)), "the claimed bricks are band bricks");
+  // Bricks 1 .. 15 an axis hold no wall cell; within two of a wall brick (0 or 16, the floor's 0: the box's φ is
+  // within the band of its floor) is a source, and the reach set adds its own two-brick ring: 5 .. 11 across and
+  // 3 up is free.
+  const free = t.whole.filter(k => key(k).every((v, a) => a === 1 ? v >= 3 : v >= 5 && v <= 11));
+  assert.ok(free.length > 0 && free.every(k => !t.bricks.includes(k)), `the slab's interior band (${free.length}) is not claimed`);
+  assert.ok(t.whole.filter(k => key(k).some((v, a) => a !== 1 && (v <= 2 || v >= 14))).every(k => t.bricks.includes(k)), "every band brick within two of a side wall's brick is claimed");
+  // A solid (a voxel at the build, a body, the ground, a boundary) keeps the whole band; a deferred mask does not.
+  for (const statics of [{ staticMask: {}, staticsDeferred: false }, { bodies: {} }, { terrain: {} }, { boundary: {} }]) assert.deepEqual(bootTieredSet({ ...slab, ...statics }).bricks, t.whole);
+  assert.deepEqual(bootTieredSet({ ...slab, staticMask: {}, staticsDeferred: true }).bricks, t.bricks);
+  // A thin sheet's 4h plane holds it exactly; the thickness test claims it anyway.
+  const sheet = bootTieredSet({ ...base, liquid: [{ lo: [0, 0, 0] as Vec3, hi: [128, 2, 128] as Vec3 }] });
+  assert.deepEqual(sheet.bricks, sheet.whole, "a 2 h sheet keeps its band");
 });

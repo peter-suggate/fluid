@@ -152,17 +152,8 @@ export function brickSceneSetup(scene: SceneDescription, values: Readonly<Record
   // description is the old engine's own t = 0 φ as a page table.
   const n = lattice, g = f.gravity_m_s2, farPhi = open?.farPhi ?? Math.max(...old), band = f.brickTiers?.particleBandDepth ?? 3;
   const L: Vec3 = [n[0]!, n[1]!, n[2]!], B: Vec3 | undefined = container ? [container[0]!, container[1]!, container[2]!] : undefined, inBox = B ? { box: B } : {};
-  const start = brickInitialLiquid(scene, { lattice: L, ...inBox, farPhi, h_m: hs[0]!, dt_s: dt!, gravity_mps2: [g.x, g.y, g.z] });
   const origin_m: Vec3 = [-0.5 * c.width_m, 0, -0.5 * c.depth_m];
   const sources = brickSources(scene, { lattice: L, ...inBox, h_m: hs[0]!, origin_m, dt_s: dt! });
-  // Pools: the scene's authored brickPools, else the sizing rule (brickPoolRule) from the boot. Either way they are fixed:
-  // an overrun latches FAIL.POOL / PARTICLES and is never grown.
-  const extent = brickSourcesExtent(brickInitialExtent({ lattice: L, ...inBox, farPhi, liquid: start.liquid, initial: start.initial }), sources, B ?? L);
-  // The boot's candidates (its F bricks and page-only keys) fill an f-long list (BrickEngine.create).
-  const p = f.brickPools ?? brickPoolRule(L, extent, Math.max(start.bricks.length + start.pages.length, extent.resident), bootParticleCount({ lattice: L, ...inBox, farPhi, liquid: start.liquid, initial: start.initial }, start.bricks, band) + brickDropParticles(sources, band));
-  // The body stages take a K slot a body brick (A5). A scene with bodies authors brickPools.k from its NEAR_BODY peak;
-  // one that does not yet may cut every F brick (k = f), so it runs (2026-11-18: every scene on the brick engine).
-  const bodyK = (scene.rigidBodies?.length ?? 0) > 0 && !(p.k > 0) ? p.f : 0;
   // The mask: the old engine's own voxel image (solidWorldForFluidLattice), on every scene, so a first voxel stroke is a
   // live edit like any other. Empty at the build, the engine defers its static stages to that first edit
   // (BrickEngineOptions.staticsDeferred): the scene runs the plain schedule until then.
@@ -172,6 +163,18 @@ export function brickSceneSetup(scene: SceneDescription, values: Readonly<Record
   if (terrain && (terrain.columns[0] !== walls[0] || terrain.columns[1] !== walls[2])) return { gaps: [...gaps, `the terrain's ${terrain.columns.join("x")} columns are not the container's ${walls[0]}x${walls[2]}`] };
   // The procedural boundary (brick-boundary.wgsl.ts): the old engine's image, solid at the build (never deferred).
   const boundary = brickBoundaryImage(scene);
+  // The boot's set reads the solids' presence (bootTieredSet's shape test), as the engine's own does.
+  const start = brickInitialLiquid(scene, { lattice: L, ...inBox, farPhi, h_m: hs[0]!, dt_s: dt!, gravity_mps2: [g.x, g.y, g.z], staticMask, staticsDeferred: staticMask.empty && !terrain && !boundary, terrain, boundary, bodies: (scene.rigidBodies?.length ?? 0) > 0 ? true : undefined });
+  // Pools: the scene's authored brickPools, else the sizing rule (brickPoolRule) from the boot. Either way they are fixed:
+  // an overrun latches FAIL.POOL / PARTICLES and is never grown.
+  const extent = brickSourcesExtent(brickInitialExtent({ lattice: L, ...inBox, farPhi, liquid: start.liquid, initial: start.initial }), sources, B ?? L);
+  // The boot's candidates (its F bricks and page-only keys) fill an f-long list (BrickEngine.create). The rule reads the
+  // band's bricks before the boot's shape test (start.whole, bootFitBricks), so a rule-sized pool keeps the band's
+  // headroom; the pages the shape test frees add page-only keys (a few: cm12-figure-1's 32 become 56).
+  const p = f.brickPools ?? brickPoolRule(L, extent, Math.max(start.whole.length + start.pages.length, extent.resident), bootParticleCount({ lattice: L, ...inBox, farPhi, liquid: start.liquid, initial: start.initial }, start.whole, band) + brickDropParticles(sources, band));
+  // The body stages take a K slot a body brick (A5). A scene with bodies authors brickPools.k from its NEAR_BODY peak;
+  // one that does not yet may cut every F brick (k = f), so it runs (2026-11-18: every scene on the brick engine).
+  const bodyK = (scene.rigidBodies?.length ?? 0) > 0 && !(p.k > 0) ? p.f : 0;
   // K: the bricks the voxels, the ground and the boundary cut now (each may be resident and stamped) and BRICK_STATIC_EDIT_K for live
   // edits, at most one a F slot; an authored k above it stands (lane P's body peaks).
   const k = Math.max(p.k, bodyK, Math.min(p.f, brickStaticCutBricks(staticMask, terrain || boundary ? { ...(terrain ? { terrain } : {}), ...(boundary ? { boundary } : {}), box: box ?? L } : undefined) + BRICK_STATIC_EDIT_K));

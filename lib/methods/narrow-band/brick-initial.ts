@@ -21,7 +21,7 @@ import { solidVoxelEditsForScene } from "../../core/scene-lattice";
 import { sceneHasTerrain } from "../../core/terrain";
 import { proceduralSolidField } from "../../core/procedural-solid";
 import { phiFar } from "./brick-abi";
-import { type BrickEngineOptions, type BrickInitialPhi, type BrickLiquidBox, type Vec3, bootPhiAt, bootTieredSet, initialPhiPages } from "./brick-engine";
+import { type BootStatics, type BrickEngineOptions, type BrickInitialPhi, type BrickLiquidBox, type Vec3, bootPhiAt, bootTieredSet, initialPhiPages } from "./brick-engine";
 
 /** Whether the scene's t = 0 liquid is the closed form: a plain dam-break box or tank-fill slab (fillFraction > 0),
  * nothing else, and no closed cell (voxels, terrain, a procedural solid) to bury a vertex. */
@@ -105,6 +105,8 @@ export interface BrickInitialLiquid {
   readonly bricks: readonly number[];
   /** The tiered boot's page-only candidates (bootTieredSet: the deep liquid's pages and the corner pages). */
   readonly pages: readonly number[];
+  /** The band's every source (bootTieredSet's `whole`: the bricks before its shape test), the pool rule's boot. */
+  readonly whole: readonly number[];
 }
 
 /** The scene's initial liquid for the engine, and the boot's bricks and pages. */
@@ -114,7 +116,7 @@ function containerCells(scene: SceneDescription, box: Vec3): Vec3 {
   return scene.container.top === "open" ? [box[0], sceneLatticeDimensions(scene, Number.MAX_SAFE_INTEGER)[1], box[2]] : box;
 }
 
-export function brickInitialLiquid(scene: SceneDescription, o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "h_m" | "dt_s" | "gravity_mps2">): BrickInitialLiquid {
+export function brickInitialLiquid(scene: SceneDescription, o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "h_m" | "dt_s" | "gravity_mps2"> & BootStatics): BrickInitialLiquid {
   const box = o.box ?? o.lattice;
   const form = closedFormLiquid(scene) ? { liquid: [closedFormBox(scene, containerCells(scene, box))] } : { liquid: [], initial: brickInitialPhi(scene, o.lattice, o.h_m, o.farPhi, box) };
   return { ...form, ...bootTieredSet({ ...o, ...form }) };

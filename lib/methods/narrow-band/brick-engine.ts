@@ -265,16 +265,82 @@ export function bootBricks(o: Pick<BrickEngineOptions, "lattice" | "box" | "farP
  *   liquid, in C from t = 0: bootPhi writes the same analytic φ to C, at rest or the initial velocity), then the
  *   corner pages of all of them (bootCornerPages). So the boot's C pages are the all-h boot's, and only its F differs.
  */
-export function bootTieredSet(o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "liquid" | "initial" | "dt_s" | "h_m" | "gravity_mps2" | "sources">): { bricks: number[]; pages: number[] } {
+export function bootTieredSet(o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "liquid" | "initial" | "dt_s" | "h_m" | "gravity_mps2" | "sources"> & BootStatics): { bricks: number[]; pages: number[]; whole: number[] } {
   const { candidates, all, near } = bootLiquidBoxes(o, BRICK_BOOT_BAND);
   const reach = (boxes: typeof all) => new Set(reachSet(o.lattice, candidates.values(), b => boxes.get(brickKey(b[0], b[1], b[2])), () => 0, () => false, o.dt_s, o.h_m, o.gravity_mps2));
-  const full = reach(all), band = reach(near);
-  addFirstDrop(o, full); addFirstDrop(o, band);
+  // The band's sources where the 4h surface does not hold the shape (bootFitBricks); the whole band's size for the pool rule.
+  const fit = bootFitBricks(o, near), claimed = new Map([...near].map(([k, b]) => [k, fit.has(k) ? undefined : b]));
+  const full = reach(all), band = reach(claimed), whole = reach(near);
+  addFirstDrop(o, full); addFirstDrop(o, band); addFirstDrop(o, whole);
   const bricks = [...band].sort((a, b) => a - b);
   const pageOf = (k: number) => brickKey(...([k & 1023, (k >>> 10) & 1023, (k >>> 20) & 1023].map(v => v >> 2) as [number, number, number]));
   const held = new Set(bricks.map(pageOf)), own = [...new Set([...full].map(pageOf))];
   const deep = own.filter(p => !held.has(p)).map(p => (brickKey(4 * (p & 1023), 4 * ((p >>> 10) & 1023), 4 * ((p >>> 20) & 1023)) | KEY_PAGE) >>> 0);
-  return { bricks, pages: [...deep, ...bootCornerPages(o.lattice, [...full])].sort((a, b) => a - b) };
+  return { bricks, pages: [...deep, ...bootCornerPages(o.lattice, [...full])].sort((a, b) => a - b), whole: [...whole].sort((a, b) => a - b) };
+}
+
+/**
+ * The tiered boot's shape test, in cells (lane L2, 2026-11-29). A band brick is not a source of the boot's F when the
+ * C level set's 4h vertices hold its surface to within BRICK_BOOT_FIT of the exact initial φ (a fifth of the census's
+ * shape tolerance, CENSUS_POLICY.tolerance 0.5 h) at every h cell the surface crosses, and the liquid there is thick
+ * (the census's thin test): the first census would retire its h (the deep lake's swell is 0.005 h off at 4h). A brick
+ * within two bricks (the h ring) of a misfitting one or of one at the box's walls (a wet wall crossing keeps its tile
+ * h), or in a scene with solids (whose contact the census reads from the stamp, not from φ: a voxel at the build,
+ * BrickEngineOptions.staticsDeferred false, the ground, a boundary or a body), keeps its band.
+ */
+export const BRICK_BOOT_FIT = 0.1;
+/** The solids a boot's shape test reads the presence of (BrickEngineOptions' own; a scene's setup passes its own). */
+export interface BootStatics { readonly staticMask?: unknown; readonly staticsDeferred?: boolean; readonly terrain?: unknown; readonly boundary?: unknown; readonly bodies?: unknown }
+function bootFitBricks(o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "liquid" | "initial"> & BootStatics, near: ReadonlyMap<number, { lo: Vec3; hi: Vec3 } | undefined>): Set<number> {
+  const fit = new Set<number>();
+  if (o.terrain || o.boundary || o.bodies || (o.staticMask && o.staticsDeferred !== true)) return fit;
+  const at = bootPhiAt(o), wall = o.box ?? o.lattice, phi = new Float64Array(729), coarse = new Float64Array(27);
+  const keyOf = (k: number): Vec3 => [k & 1023, (k >>> 10) & 1023, (k >>> 20) & 1023];
+  const misfit = new Set<number>();
+  for (const [k, b] of near) {
+    if (!b) continue;
+    const B = keyOf(k), o8 = B.map(v => 8 * v);
+    if (o8.some((v, a) => v === 0 || v + 8 >= wall[a]!)) { misfit.add(k); continue; }
+    for (let z = 0; z <= 8; z++) for (let y = 0; y <= 8; y++) for (let x = 0; x <= 8; x++) phi[x + 9 * (y + 9 * z)] = at([o8[0]! + x, o8[1]! + y, o8[2]! + z]);
+    for (let z = 0; z < 3; z++) for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) coarse[x + 3 * (y + 3 * z)] = phi[4 * x + 9 * (4 * y + 9 * 4 * z)]!;
+    // The 4h trilinear φ at h vertex (x, y, z) of the brick.
+    const tri = (x: number, y: number, z: number) => {
+      const i = Math.min(x >> 2, 1), j = Math.min(y >> 2, 1), l = Math.min(z >> 2, 1), fx = (x - 4 * i) / 4, fy = (y - 4 * j) / 4, fz = (z - 4 * l) / 4;
+      let v = 0;
+      for (let c = 0; c < 8; c++) {
+        const dx = c & 1, dy = (c >> 1) & 1, dz = c >> 2;
+        v += (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz) * coarse[i + dx + 3 * (j + dy + 3 * (l + dz))]!;
+      }
+      return v;
+    };
+    let bad = false;
+    for (let z = 0; z < 8 && !bad; z++) for (let y = 0; y < 8 && !bad; y++) for (let x = 0; x < 8 && !bad; x++) {
+      let lo = Infinity, hi = -Infinity, tlo = Infinity, thi = -Infinity, err = 0;
+      for (let c = 0; c < 8; c++) {
+        const X = x + (c & 1), Y = y + ((c >> 1) & 1), Z = z + (c >> 2), f = phi[X + 9 * (Y + 9 * Z)]!, t = tri(X, Y, Z);
+        lo = Math.min(lo, f); hi = Math.max(hi, f); tlo = Math.min(tlo, t); thi = Math.max(thi, t); err = Math.max(err, Math.abs(f - t));
+      }
+      if (!((lo < 0 && hi >= 0) || (tlo < 0 && thi >= 0))) continue;
+      if (err > BRICK_BOOT_FIT) { bad = true; continue; }
+      // Thick (the census's thin criterion, CENSUS_POLICY.thin 4 h): 4 cells in along the normal the liquid is still
+      // a cell deep (a sheet under about 5 h is not, a 4h plane through it notwithstanding).
+      const v: Vec3 = [o8[0]! + x, o8[1]! + y, o8[2]! + z], g = [0, 1, 2].map(a => at(v.map((c, b) => c + (a === b ? 1 : 0)) as unknown as Vec3) - at(v.map((c, b) => c - (a === b ? 1 : 0)) as unknown as Vec3));
+      const len = Math.hypot(g[0]!, g[1]!, g[2]!);
+      if (!(len > 0) || at(v.map((c, a) => Math.round(c - 4 * g[a]! / len)) as unknown as Vec3) > -1) bad = true;
+    }
+    if (bad) misfit.add(k);
+  }
+  for (const [k, b] of near) {
+    if (!b || misfit.has(k)) continue;
+    const B = keyOf(k);
+    let held = false;
+    for (let dz = -2; dz <= 2 && !held; dz++) for (let dy = -2; dy <= 2 && !held; dy++) for (let dx = -2; dx <= 2 && !held; dx++) {
+      const q = [B[0] + dx, B[1] + dy, B[2] + dz];
+      if (q.every(v => v >= 0) && misfit.has(brickKey(q[0]!, q[1]!, q[2]!))) held = true;
+    }
+    if (!held) fit.add(k);
+  }
+  return fit;
 }
 
 /**
