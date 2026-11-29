@@ -352,7 +352,8 @@ export function velocityKernels(L: BrickLayout, F: FluidLayout, physics: Velocit
   // uAdvect's and uTransfer's list (C_LS). Inviscid, tensionless and without a detail child only: the 16h trace
   // carries neither term, nor the detail shell's relaxation; elsewhere a DEEP page keeps the 4h velocity (C_ACT).
   const deep16 = deepVelocity16(F.tiered, physics, L.detail !== undefined);
-  const pageList = deep16 ? "C_LS" : "C_ACT";
+  // Calm columns (lane H): C_VEL, C_LS's pages and C_HF's, where the layout has them.
+  const pageList = deep16 ? (L.calm ? "C_VEL" : "C_LS") : "C_ACT";
   const physicsWGSL = `const V_VISCOUS:bool=${viscous};const V_MU:f32=${f32Bits(physics.viscosity_Pa_s)};const V_RHO:f32=${f32Bits(physics.density_kg_m3)};const V_CONTROL:f32=${f32Bits(control)};const V_TENSION:bool=${sigma > 0};const V_STATICS:bool=${physics.statics === true};const V_SIGMA:f32=${f32Bits(sigma)};`;
   const base = [FG_SLOT_WGSL, FG_FCELL_WGSL, FG_PHI_WGSL, FG_VEL_WGSL, V_WGSL, physicsWGSL].join("\n");
   // The window alone (uCache's F bricks, uExtend): a lookup outside it latches WINDOW (info: the kernel's tag, + 1 for
@@ -1147,9 +1148,10 @@ var<workgroup> wSubLiquid:array<u32,128>;
 var<workgroup> sCount:u32;
 @compute @workgroup_size(128) fn uExt4Seed(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
  let g=nbGroup(wid);
- if(lid==0u){sCount=4u*nbListCount(NB_LIST_C_LS);}
+ // Calm columns (brick-calm.wgsl.ts): C_VEL's pages, C_LS's and C_HF's (an HF page's surface is η's φ; C_VEL4_G1).
+ if(lid==0u){sCount=4u*nbListCount(NB_LIST_${L.calm ? "C_VEL" : "C_LS"});}
  if(g>=workgroupUniformLoad(&sCount)){return;}
- let slot=nbListSlot(NB_LIST_C_LS,g/4u);let P=nbCOrigin(slot)>>vec3u(2u);
+ let slot=nbListSlot(NB_LIST_${L.calm ? "C_VEL" : "C_LS"},g/4u);let P=nbCOrigin(slot)>>vec3u(2u);
  {
   let j=lid+128u*(g%4u);let T=P+vec3i(i32(j&7u),i32((j>>3u)&7u),i32(j>>6u));
   for(var a=0u;a<3u;a++){

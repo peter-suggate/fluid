@@ -139,6 +139,11 @@ export const F_CLASS = {
    * (the BULK16 velocity test), for DEEP_DWELL heads to enter, at twice the threshold to stay. Its velocity stays live
    * (C_ACT); its level set and its seeds' sweep hold (off C_LS), and the census and the certificate keep its words. */
   DEEP: 1 << 12,
+  /** Calm column (lane H, H2; brick-calm.wgsl.ts; a C record, only on a layout with `calm`): the page is one of a calm
+   * column's slab pages. The column's surface is a heightfield η (the base page's calm record) over the 4h faces in the
+   * page's own C storage: no level set, census, certificate or extension. It is on C_ACT and C_HF, never on C_LS or
+   * C_DEEP; the census and the certificate hold its words (NB_CLASS_HOLD), and regionStill never makes it DEEP. */
+  HF: 1 << 13,
   /** P (A2): NEAR_BODY last step, kept one step so the clean-up pass clears the body's cut. */
   BODY_WAS: 1 << 24,
   ENTERING: 1 << 30, LEAVING: 2 ** 31,
@@ -175,12 +180,17 @@ export const LIST = {
   /** The 16h velocity pages (lane L5, M3b): the DEEP pages of C_ACT. Their 4h faces are the prolongation of 16h face
    * means advected at 16h (velocity-kernels.wgsl.ts uDeep16 and uDeep16Kick); uAdvect and uTransfer run C_LS. */
   C_DEEP: 20,
+  /** The calm-column pages (lane H, H2): the HF pages of C_ACT. Capacity 0 on a layout without `calm`. */
+  C_HF: 21,
+  /** The pages of the 4h velocity (lane H): C_LS's and C_HF's (C_ACT less C_DEEP), the pages-first list of uAdvect,
+   * uTransfer and uExt4Seed where the 16h velocity takes the DEEP pages. Capacity 0 on a layout without `calm`. */
+  C_VEL: 22,
 } as const;
 export const LIST_SLOTS = 32;
 export type ListName = keyof typeof LIST;
-const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k >= 18 && k <= 20 ? "C" : "F";
-/** The last list index with entries (C_DEEP); list slots above it have capacity 0. */
-const LAST_LIST = 20;
+const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k >= 18 && k <= 22 ? "C" : "F";
+/** The last list index with entries (C_HF); list slots above it have capacity 0, and C_HF too without `calm`. */
+const LAST_LIST = 22;
 
 /** Indirect arguments: 12 words a list (G1, G8, G64, X8: eight workgroups an entry), then FC_* at 384 (F_ALL's bricks, then
  * C_ALL's pages), FA_* at 400 (F_ACT's bricks, then C_ALL's pages) and FCA_* at 412 (F_ALL's bricks, then C_ACT's
@@ -188,11 +198,11 @@ const LAST_LIST = 20;
  * workgroups), C_ACT4_G1 at 424 (C_ACT's pages four times: uExt4Seed, a page over four workgroups) and C_ALL2_G1
  * at 427 (C_ALL's pages twice: pressureRowsC, a page over two) and C_ACT2_G1 at 430 (C_ACT's pages twice: lcAdvect,
  * a page over two workgroups of four z planes), C_LS2_G1 at 433 and C_LS4_G1 at 436 (C_LS's pages twice and four times:
- * lcAdvect and uExt4Seed on the level-set pages) and FCL2_G1 at 439 (C_LS's pages twice, then F_ALL's bricks, at least
+ * lcAdvect and uExt4Seed on the level-set pages), C_VEL4_G1 at 442 (C_VEL's pages four times: uExt4Seed on a calm layout) and FCL2_G1 at 439 (C_LS's pages twice, then F_ALL's bricks, at least
  * one workgroup: uAdvect's and uTransfer's pages less the 16h velocity's). Lanes: P from 512, F from 2048. */
-export const ARGS = { PER_LIST: 12, G1: 0, G8: 3, G64: 6, X8: 9, FC_G1: 384, FC_G8: 387, FC_G64: 390, XFER_G1: 396, FA_G1: 400, FA_G8: 403, FA_G64: 406, FCA_G1: 412, FCA_G8: 415, FCA_G64: 418, FCA2_G1: 421, C_ACT4_G1: 424, C_ALL2_G1: 427, C_ACT2_G1: 430, C_LS2_G1: 433, C_LS4_G1: 436, FCL2_G1: 439, LANE_P: 512, LANE_F: 2048, WORDS: 4096 } as const;
+export const ARGS = { PER_LIST: 12, G1: 0, G8: 3, G64: 6, X8: 9, FC_G1: 384, FC_G8: 387, FC_G64: 390, XFER_G1: 396, FA_G1: 400, FA_G8: 403, FA_G64: 406, FCA_G1: 412, FCA_G8: 415, FCA_G64: 418, FCA2_G1: 421, C_ACT4_G1: 424, C_ALL2_G1: 427, C_ACT2_G1: 430, C_LS2_G1: 433, C_LS4_G1: 436, FCL2_G1: 439, C_VEL4_G1: 442, LANE_P: 512, LANE_F: 2048, WORDS: 4096 } as const;
 /** The end of the list arguments a stage may dispatch from, below the lanes' regions (the last triple's last word + 1). */
-export const ARGS_LIST_END = ARGS.FCL2_G1 + 3;
+export const ARGS_LIST_END = ARGS.C_VEL4_G1 + 3;
 
 /**
  * The active class (brick-abi.md §5.5), a word an F slot (set region ACT):
@@ -279,7 +289,13 @@ export interface BrickLayoutOptions extends BrickCapacities {
   /** A detail engine's coupling to its parent (brick-detail.wgsl.ts): the relaxation shell's hooks and the parent's
    * nodes in `src`. Absent: no hook (the text unchanged). */
   readonly detail?: BrickDetailLayout;
+  /** Calm columns (lane H; brick-calm.wgsl.ts): the set's calm records (CALM_WORDS a C slot), C_HF's capacity and the
+   * HF branch of setLists. Absent: none of them (the text unchanged but for the ABI's constants). */
+  readonly calm?: boolean;
 }
+
+/** Words a C slot of the calm records (brick-calm.wgsl.ts CALM). */
+export const CALM_WORDS = 136;
 
 const align64 = (n: number) => Math.ceil(n / 64) * 64;
 const pow2AtLeast = (n: number) => { let p = 1; while (p < n) p *= 2; return p; };
@@ -332,6 +348,8 @@ export class BrickLayout {
   readonly openTop: boolean;
   /** BrickLayoutOptions.detail. */
   readonly detail?: BrickDetailLayout;
+  /** BrickLayoutOptions.calm. */
+  readonly calm: boolean;
   /** BrickLayoutOptions.openSides. */
   readonly openSides: boolean;
   readonly window: readonly [number, number, number];
@@ -368,6 +386,8 @@ export class BrickLayout {
     /** lcRetire's listed vertices (levelset-coarse.wgsl.ts lcRetireLong): 512 words a C slot, an entry a C vertex
      * (C slot << 10 | vertex << 1 | coarse), lcRetire's appends in any order. */
     readonly lcLong: number;
+    /** The calm records (brick-calm.wgsl.ts CALM): CALM_WORDS a C slot, on a layout with `calm` (else none). */
+    readonly calm: number;
     readonly words: number;
   };
   /** dir buffer regions (words). */
@@ -394,6 +414,7 @@ export class BrickLayout {
     this.openTop = options.openTop === true;
     if (options.detail) this.detail = options.detail;
     this.openSides = options.openSides === true;
+    this.calm = options.calm === true;
     if (this.openSides && this.box.some((n, a) => a !== 1 && n !== this.lattice[a])) throw new Error(`Brick engine: an open world's box ${this.box.join("x")} holds the lattice's sides ${this.lattice.join("x")}`);
     if (this.openTop && this.box[1] !== this.lattice[1]) throw new Error(`Brick engine: an open top's box ${this.box.join("x")} holds the lattice's height ${this.lattice[1]}`);
     if (this.box.some((n, a) => !Number.isInteger(n) || n < 1 || n > this.lattice[a]!)) throw new Error(`Brick engine: box ${this.box.join("x")} is not inside the lattice ${this.lattice.join("x")}`);
@@ -413,7 +434,7 @@ export class BrickLayout {
     const want = take(CMASK_WORDS * c), tileOcc = take(f), trig = take(f), tlist = take(2 * t);
     const listCap: number[] = [], lists: number[] = [];
     for (let j = 0; j < LIST_SLOTS; j++) {
-      const kind = listKind(j), n = j > LAST_LIST ? 0 : kind === "F" ? f : kind === "C" ? c : b;
+      const kind = listKind(j), n = j > LAST_LIST || ((j === LIST.C_HF || j === LIST.C_VEL) && !this.calm) ? 0 : kind === "F" ? f : kind === "C" ? c : b;
       listCap.push(n); lists.push(take(Math.max(n, 1)));
     }
     const airGate = take(CMASK_WORDS * c);
@@ -422,7 +443,8 @@ export class BrickLayout {
     const candMask = take(CAND_MASK_WORDS * c);
     const act = take(f);
     const lcLong = take(512 * c);
-    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, words: at };
+    const calm = take(this.calm ? CALM_WORDS * c : 0);
+    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, calm, words: at };
     const pageWords = this.window[0] * this.window[1] * this.window[2];
     let d = 0;
     const dtake = (n: number) => { const o = d; d += align64(n); return o; };
@@ -530,6 +552,8 @@ export function brickAbiWGSL(layout: BrickLayout, options: BrickAbiWGSLOptions =
   for (const [name, v] of Object.entries(FAIL)) c(`NB_FAIL_${name}`, v);
   for (const [name, v] of Object.entries(STATE)) c(`NB_STATE_${name}`, v);
   for (const [name, v] of Object.entries(F_CLASS)) c(`NB_CLASS_${name}`, v);
+  // The held pages' class (the census keeps their words): DEEP, and on a calm layout HF (brick-calm.wgsl.ts).
+  c("NB_CLASS_HOLD", F_CLASS.DEEP | (L.calm ? F_CLASS.HF : 0));
   c("NB_CLASS_K_HOLD", K_HOLD); c("NB_CUT_BMASK", L.cutBmask);
   for (const [name, v] of Object.entries(REC)) c(`NB_REC_${name}`, v);
   for (const [name, v] of Object.entries(FLAG)) c(`NB_FLAG_${name}`, v);
@@ -546,6 +570,7 @@ export function brickAbiWGSL(layout: BrickLayout, options: BrickAbiWGSLOptions =
   c("NB_S_REACH0", s.reach0); c("NB_S_REACH1", s.reach1); c("NB_S_REACH_STEP", s.reachStep); c("NB_S_WALL_TILE", s.wallTile);
   c("NB_S_PSUPPORT", s.psupport); c("NB_S_CAND_MASK", s.candMask); c("NB_CAND_MASK_WORDS", CAND_MASK_WORDS); c("NB_PSUPPORT_WORDS", PSUPPORT_WORDS); c("NB_KEY_CLAIMED", KEY_CLAIMED);
   c("NB_S_LC_LONG", s.lcLong); c("NB_LC_LONG_CAP", 512 * L.cap.c);
+  if (L.calm) { c("NB_S_CALM", s.calm); c("NB_CALM_WORDS", CALM_WORDS); }
   c("NB_S_ACT", s.act); for (const [name, v] of Object.entries(ACT)) c(`NB_ACT_${name}`, v); c("NB_ACT_DILATION", ACT_DILATION);
   lines.push(`const NB_S_LIST=array<u32,${LIST_SLOTS}>(${s.lists.map(u).join(",")});`);
   lines.push(`const NB_S_LIST_CAP=array<u32,${LIST_SLOTS}>(${s.listCap.map(u).join(",")});`);

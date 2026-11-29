@@ -28,6 +28,7 @@
  * Banks: a step of parity y moves bank y into bank y ^ 1 (part 1); part 2 reads bank y ^ 1. The boot seeds into
  * bank 1 and its rebin (cfg.z = 1) files bank 1 into bank 0, the bank step 0 (parity 0) moves.
  */
+import { brickCalmKernels } from "./brick-calm.wgsl";
 import { ARGS, LIST } from "./brick-abi";
 import type { BrickDispatch, BrickKernel, BrickPlacement } from "./brick-kernel";
 import type { BrickStages, BrickStagesFactory } from "./brick-stages";
@@ -76,7 +77,11 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context =>
   const records: BrickDispatch = { indirect: P_ARGS_RECORDS };
   const at = (kernel: BrickKernel, dispatch: BrickDispatch, z = 0, w = 0): BrickPlacement => ({ kernel, dispatch, z, w });
   const args = (z: number, w: number) => at(p.pArgs, { direct: [1, 1, 1] }, z, w);
-  const ext4 = tiered ? [at(v.uExt4Seed, { indirect: ARGS.C_LS4_G1 }), at(v.uExt4, pagesAct)] : [];
+  // Calm columns (lane H; brick-calm.wgsl.ts): the slabs' η and their φ from it, after the C level set's advection; the
+  // extension's seeds on C_HF's pages too.
+  const hf = L.calm ? brickCalmKernels(L) : undefined, pagesHF = list(LIST.C_HF, "G1");
+  const calm = hf ? [at(hf.hfEta, pagesHF), at(hf.hfPhi, pagesHF)] : [];
+  const ext4 = tiered ? [at(v.uExt4Seed, { indirect: L.calm ? ARGS.C_VEL4_G1 : ARGS.C_LS4_G1 }), at(v.uExt4, pagesAct)] : [];
   // Tiered, the samplers' caches of this step's opening state (after the head's transfer, before pMove; at the kick,
   // after the extension, before the seeding).
   const cache = v.uCache ? [at(v.uCache, all), ...(v.uCache4 ? [at(v.uCache4, pages)] : [])] : [];
@@ -104,14 +109,15 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context =>
   const move = runs([[T.moveCaches, [...cache]],
     [T.move, [at(p.pLiquid, all), ...(tiered ? [at(p.pSeed, all, 1, 2)] : []), args(0, 0), at(p.pSeparate, records), at(p.pMove, records), ...(p.pSolid ? [at(p.pSolid, records)] : [])]]]);
   const levelSet = runs([
-    [T.levelAdvect, [at(v.vGauge, both), at(l.lInit, all), at(l.lAdvect, allX8), ...(l.phiSolid ? [at(l.phiSolid, allX8)] : []), ...coarse("lcAdvect")]],
+    [T.levelAdvect, [at(v.vGauge, both), at(l.lInit, all), at(l.lAdvect, allX8), ...(l.phiSolid ? [at(l.phiSolid, allX8)] : []), ...coarse("lcAdvect"), ...calm]],
     [T.levelUnion, [at(l.lSplat, all), at(l.lUnion, all), ...coarse("lcCouple"), ...resolve]],
     [T.levelAnalysis, [...analysis, ...retire]],
     [T.levelPublish, [at(l.lPublish, all), ...coarse("lcPublish"), ...resolve, at(p.pSeed, all), ...(l.lWall ? [at(l.lWall, all)] : [])]],
   ]);
   // The 16h velocity (lane L5, M3b; velocity-kernels.wgsl.ts deepVelocity16): the DEEP pages of C_ACT (C_DEEP) advect
   // at 16h (uDeep16, beside uAdvect: both read US and write UP) and take their forces after uTransfer (uDeep16Kick, which
-  // reads the page above's resolved UP); uAdvect and uTransfer run C_LS's pages (FCL2_G1). Else C_ACT's (FCA2_G1).
+  // reads the page above's resolved UP); uAdvect and uTransfer run C_LS's pages (FCL2_G1; C_VEL's on a calm layout: C_LS's and
+  // C_HF's). Else C_ACT's (FCA2_G1).
   const velocityPages: BrickDispatch = tiered ? { indirect: v.deep16 ? ARGS.FCL2_G1 : ARGS.FCA2_G1 } : all, pagesDeep = list(LIST.C_DEEP, "G1");
   const velocity = runs([[T.velocityAdvect, [at(v.uAdvect, velocityPages), ...(v.uDeep16 ? [at(v.uDeep16, pagesDeep)] : [])]], [T.velocityDeposit, [at(v.pDeposit, all)]],
     [T.velocityViscous, v.viscous ? [at(v.uViscous, bothAct)] : []], [T.velocityTransfer, [at(v.uTransfer, velocityPages), ...(v.uDeep16Kick ? [at(v.uDeep16Kick, pagesDeep)] : [])]]]);

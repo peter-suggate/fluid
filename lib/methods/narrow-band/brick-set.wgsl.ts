@@ -538,7 +538,11 @@ fn bootAt(v:vec3i,nBoxes:u32)->f32{
         let deep=(cls&NB_CLASS_DEEP)!=0u&&children==0u;
         atomicStore(&dir[r+NB_REC_CLASS],(cls&~(NB_CLASS_ENTERING|NB_CLASS_STILL|NB_CLASS_HELD|NB_CLASS_DEEP))|select(0u,NB_CLASS_STILL,still)|select(0u,NB_CLASS_HELD,held)|select(0u,NB_CLASS_DEEP,deep));
         nbAppend(NB_LIST_C_ALL,i);
-        if(!still){nbAppend(NB_LIST_C_ACT,i);if(!deep){nbAppend(NB_LIST_C_LS,i);}else{nbAppend(NB_LIST_C_DEEP,i);}}
+        ${L.calm ? `// Calm columns (lane H, H2): an HF page is on C_ACT and C_HF, never C_LS or C_DEEP (its velocity is the slab's).
+        // An HF page holding an F child fails explicitly (the certificate promotes a column before one is claimed).
+        let hf=(cls&NB_CLASS_HF)!=0u;
+        if(hf&&children!=0u){nbFail(NB_FAIL_UNSUPPORTED,0x48460003u);}
+        if(!still){nbAppend(NB_LIST_C_ACT,i);if(hf){nbAppend(NB_LIST_C_HF,i);nbAppend(NB_LIST_C_VEL,i);}else if(!deep){nbAppend(NB_LIST_C_LS,i);nbAppend(NB_LIST_C_VEL,i);}else{nbAppend(NB_LIST_C_DEEP,i);}}` : `if(!still){nbAppend(NB_LIST_C_ACT,i);if(!deep){nbAppend(NB_LIST_C_LS,i);}else{nbAppend(NB_LIST_C_DEEP,i);}}`}
         if(children!=0u){nbAppend(NB_LIST_C_SEAM,i);}
         if(atomicLoad(&dir[r+NB_REC_C_LIQUID_TILES])!=0u){nbAppend(NB_LIST_C_LIQ,i);}
       }
@@ -558,7 +562,7 @@ fn count(k:u32)->u32{
 }
 fn triple(at:u32,n:u32){fold(at+NB_ARGS_G1,n);fold(at+NB_ARGS_G8,(n+7u)/8u);fold(at+NB_ARGS_G64,(n+63u)/64u);fold(at+NB_ARGS_X8,8u*n);}
 @compute @workgroup_size(64) fn setArgs(@builtin(local_invocation_index) lid:u32){
-  if(lid<=NB_LIST_C_DEEP){triple(NB_ARGS_PER_LIST*lid,count(lid));}
+  if(lid<=${L.calm ? "NB_LIST_C_VEL" : "NB_LIST_C_DEEP"}){triple(NB_ARGS_PER_LIST*lid,count(lid));}
   if(lid==NB_LIST_C_ACT+2u){let nA=count(NB_LIST_F_ACT)+count(NB_LIST_C_ALL);fold(NB_ARGS_FA_G1,nA);fold(NB_ARGS_FA_G8,(nA+7u)/8u);fold(NB_ARGS_FA_G64,(nA+63u)/64u);}
   // FCA: at least one workgroup, uAdvect's group 0 sets the volume control's rate (every page still, no F brick).
   if(lid==NB_LIST_C_ACT+3u){let nA=count(NB_LIST_F_ALL)+count(NB_LIST_C_ACT);fold(NB_ARGS_FCA_G1,max(nA,1u));fold(NB_ARGS_FCA_G8,(nA+7u)/8u);fold(NB_ARGS_FCA_G64,(nA+63u)/64u);
@@ -566,7 +570,7 @@ fn triple(at:u32,n:u32){fold(at+NB_ARGS_G1,n);fold(at+NB_ARGS_G8,(n+7u)/8u);fold
     fold(NB_ARGS_C_ACT4_G1,4u*count(NB_LIST_C_ACT));fold(NB_ARGS_C_ALL2_G1,2u*count(NB_LIST_C_ALL));
     fold(NB_ARGS_C_ACT2_G1,2u*count(NB_LIST_C_ACT));
     fold(NB_ARGS_C_LS2_G1,2u*count(NB_LIST_C_LS));fold(NB_ARGS_C_LS4_G1,4u*count(NB_LIST_C_LS));
-    fold(NB_ARGS_FCL2_G1,max(count(NB_LIST_F_ALL)+2u*count(NB_LIST_C_LS),1u));}
+    fold(NB_ARGS_FCL2_G1,max(count(NB_LIST_F_ALL)+2u*count(${L.calm ? "NB_LIST_C_VEL" : "NB_LIST_C_LS"}),1u));${L.calm ? "\n    fold(NB_ARGS_C_VEL4_G1,4u*count(NB_LIST_C_VEL));" : ""}}
   if(lid==NB_LIST_C_ACT+1u){
     let nF=count(NB_LIST_F_ALL);let nC=count(NB_LIST_C_ALL);
     fold(NB_ARGS_FC_G1,nF+nC);fold(NB_ARGS_FC_G8,(nF+nC+7u)/8u);fold(NB_ARGS_FC_G64,(nF+nC+63u)/64u);

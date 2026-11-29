@@ -361,7 +361,9 @@ fn rsLine16(o:vec3i,l:u32)->vec2f{
     if(hollow){dwell=0u;}
     else if(was){deep=ratio<${DEEP_HOLD.leave}.0;if(!deep){dwell=0u;}}
     else{dwell=select(0u,min(dwell+1u,255u),ratio<1.0);deep=dwell>=${DEEP_HOLD.dwell}u;}
-    census[d]=(census[d]&~0xff00u)|(dwell<<8u);
+    ${L.calm ? `// Calm columns: an HF page is the slab's, never DEEP.
+    if((atomicLoad(&dir[w])&NB_CLASS_HF)!=0u){deep=false;dwell=0u;}
+    ` : ""}census[d]=(census[d]&~0xff00u)|(dwell<<8u);
     if(deep){atomicOr(&dir[w],NB_CLASS_DEEP);atomicMax(&nbSet[NB_H_CENSUS_REACH],bitcast<u32>(bitcast<f32>(atomicLoad(&wgSpeed))*ncDt()/ncH()));}
     else if(was){atomicAnd(&dir[w],~NB_CLASS_DEEP);}` : ""}
   }
@@ -422,7 +424,9 @@ var<workgroup> wgGo:u32;
   }
   let cs=nbListSlot(NB_LIST_C_ALL,e);${BRICK_DEEP ? `
   // Deep hold: a DEEP page's certificate words stand (as a held page's).
-  if((nbCRec(cs,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){return;}` : ""}
+  if((nbCRec(cs,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){return;}` : ""}${L.calm ? `
+  // Calm columns: an HF page's certificate words stand (its surface is the slab's η; brick-calm.wgsl.ts).
+  if((nbCRec(cs,NB_REC_CLASS)&NB_CLASS_HF)!=0u){return;}` : ""}
   let i=rgTile(r,lane);let t=xTileOf(cs,i);
   if(!nbTileInLattice(t)||nbTileH(cs,i)){return;}
   // Still-tank A: a tile reads its faces and corners from the tiles t + {0,1}^3. Where every page of them is held
@@ -541,7 +545,9 @@ fn ceMean(T:vec3i)->vec3f{
     for(var k=0u;k<8u&&held;k++){let lo=(4*R-vec3i(3))>>vec3u(3u);let hi=(4*R+vec3i(7))>>vec3u(3u);
       held=rhPageHeld(select(lo,hi,vec3<bool>((k&1u)!=0u,(k&2u)!=0u,(k&4u)!=0u)));}${BRICK_DEEP ? `
     // Deep hold: a DEEP page's region words stand too.
-    if(cfg.w!=1u&&(nbCRec(cs,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){held=true;}` : ""}
+    if(cfg.w!=1u&&(nbCRec(cs,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){held=true;}` : ""}${L.calm ? `
+    // Calm columns: an HF page's region words stand too.
+    if(cfg.w!=1u&&(nbCRec(cs,NB_REC_CLASS)&NB_CLASS_HF)!=0u){held=true;}` : ""}
     wgGo=select(1u,2u,held);
   }
   if(workgroupUniformLoad(&wgGo)==2u){if(lane==0u){rgDeep(cs,r,false);}return;}
