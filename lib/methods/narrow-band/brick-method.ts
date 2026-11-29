@@ -15,6 +15,7 @@
  *   (brick-fluid-stages.ts, brick-pressure-solver.ts). The bring-up CG never
  *   registers.
  */
+import { brickSkinSpec } from "./brick-detail-skin";
 import { brickDetailSpecs } from "./brick-detail";
 import type { SceneDescription } from "../../core/model";
 import type { GPUQuality } from "../../core/gpu-quality";
@@ -79,5 +80,6 @@ export async function createBrickSolver(device: GPUDevice, scene: SceneDescripti
   const probe = solver(new BrickLayout({ lattice: setup.lattice, farPhi: setup.farPhi, ...setup.capacities }));
   if (probe.bringUp) throw new Error("NB-FLIP brick engine: the registered pressure solver is the bring-up CG, which no scene may run (coordinator ruling, 2026-11-15)");
   const detail = brickDetailSpecs(scene, setup, values);
-  return BrickNBFlipSolver.create(device, { setup, stages, solver, values, quality, farPhi_m: fluidLatticeFarPhi(scene), ...(test.censusHold ? { censusHold: test.censusHold } : {}), rigid: scene, ...(detail.length ? { detail } : {}) });
+  const skin = brickSkinSpec(scene, (setup.presentCells ?? setup.lattice) as unknown as [number, number, number], setup.origin_m, fluidLatticeFarPhi(scene));
+  return BrickNBFlipSolver.create(device, { setup, stages, solver, values, quality, farPhi_m: fluidLatticeFarPhi(scene), ...(test.censusHold ? { censusHold: test.censusHold } : {}), rigid: scene, ...(detail.length ? { detail } : {}), ...(skin ? { skin } : {}) });
 }

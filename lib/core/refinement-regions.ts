@@ -72,8 +72,9 @@ export function sceneDetailRegions(scene: SceneDescription): readonly FluidRefin
 
 /** Why a method other than the brick engine cannot run this scene's detail regions (undefined: it has none). */
 export function detailRegionRefusal(scene: SceneDescription, method: string): string | undefined {
-  const authored = sceneDetailRegions(scene).length, automatic = scene.fluid?.automaticDetail !== undefined;
-  if (authored === 0 && !automatic) return undefined;
+  const authored = sceneDetailRegions(scene).length, automatic = scene.fluid?.automaticDetail !== undefined, skin = scene.fluid?.particleSkin !== undefined;
+  if (authored === 0 && !automatic && !skin) return undefined;
+  if (authored === 0 && !automatic) return `${method} cannot draw the particle skin; only the brick NB-FLIP engine draws it`;
   return `${method} cannot run sub-cell detail regions (${authored ? `${authored} authored` : "automatic detail"}); only the brick NB-FLIP engine nests detail engines`;
 }
 

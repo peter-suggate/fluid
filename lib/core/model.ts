@@ -460,6 +460,12 @@ export interface SceneDescription {
      * at most `budget` tiles (default 128) plus the authored detail regions'. Absent: none.
      */
     automaticDetail?: { factor: 2 | 4; budget?: number };
+    /**
+     * Brick engine: the particle skin (brick-detail-skin.ts). Where the level set draws nothing for liquid the
+     * particles hold (a stream or sheet thinner than a cell), the surface is drawn from the particles at h / 4, on at
+     * most `budget` 4h tiles (default 128). Presentation only: the simulation is the parent's. Absent: none.
+     */
+    particleSkin?: { budget?: number };
     /** Sparse CM12: time-keyed region edits on the running simulation, without reseeding. */
     refinementKeyframes?: { time_s: number; regions: FluidRefinementRegion[] }[];
   };
@@ -1020,6 +1026,9 @@ export function validateScene(scene: SceneDescription): string[] {
   const automaticDetail = scene.fluid?.automaticDetail;
   if (automaticDetail !== undefined && automaticDetail.factor !== 2 && automaticDetail.factor !== 4) errors.push("Automatic detail factor must be 2 or 4");
   if (automaticDetail?.budget !== undefined && !(Number.isInteger(automaticDetail.budget) && automaticDetail.budget >= 1 && automaticDetail.budget <= 65536)) errors.push("Automatic detail budget must be a whole number of tiles from 1 to 65536");
+  const particleSkin = scene.fluid?.particleSkin;
+  if (particleSkin?.budget !== undefined && !(Number.isInteger(particleSkin.budget) && particleSkin.budget >= 1 && particleSkin.budget <= 65536)) errors.push("Particle skin budget must be a whole number of tiles from 1 to 65536");
+  if (particleSkin !== undefined && automaticDetail !== undefined) errors.push("A scene draws either the particle skin or automatic detail, not both");
   if (!Array.isArray(scene.solidVoxels)) errors.push("Solid voxels must be an array");
   else for (const [index, patch] of scene.solidVoxels.entries()) {
       const before = errors.length;

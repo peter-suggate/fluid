@@ -135,6 +135,10 @@ export function awning() {
   }));
   // The rain wets every brick of the canopy; the sizing rule's film estimate is too small for it (peak F 3400).
   s.fluid.brickPools = { f: 7000, c: 252, b: 16, k: 0, particles: 3_100_000 };
+  // The weir streams thin under a cell within 0.3 m of their notches: the level set loses them, the particles carry
+  // them. The particle skin draws them (brick-detail-skin.ts); with the bowls' spill and the canopy's rain splashes it
+  // holds 140–165 tiles (2026-11-29).
+  s.fluid.particleSkin = { budget: 256 };
   const timber = wood([0.24, 0.095, 0.042]);
   for (const x of [-1.58, 1.58]) {
     for (const z of [-1.6, 1.4])

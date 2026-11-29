@@ -1,0 +1,380 @@
+/**
+ * The particle skin (brick-detail-skin.ts): the parent's thin liquid drawn from its own particles at h / 4, on the
+ * 4h tiles where its level set draws nothing for liquid the particles hold, with no fine simulation. Presentation
+ * side: five dispatches after the parent's presentation copy (its vertexPhi, the field the parent's mesh contours),
+ * one pass, on the parent's layout.
+ *
+ * - skClear: last frame's on tiles off (its keys' bits), the counters reset, this frame's parent step taken (the set's
+ *   STEP word: the steps the parent completed).
+ * - skThin: a workgroup a parent F brick. The thin trigger (brick-detail-alloc.wgsl.ts's, on the drawn φ): over the
+ *   h cells that hold records, the particles' volume (n / 8 cells, eight records a cell) less the drawn level set's
+ *   (clamp(1/2 − φ̄, 0, 1), φ̄ the cell's eight presented vertices' mean in h), counted where it is
+ *   DETAIL_THIN_SHARE of the particles' or more; its mean over τ = DETAIL_HEAT_TAU (an exponential average, the
+ *   steps a tile is not listed count 0); a tile whose mean is DETAIL_THIN_MIN cells or more (a tile on last frame:
+ *   down to 2^(−DETAIL_HOLD_BINS / 4) of it) is thin. Its positive part this frame (cells whose records exceed
+ *   their fill), where it is DETAIL_THIN_SHARE of the particles' too, is kept beside the mean, for its neighbours'
+ *   claim (a resolved surface's noise, a few per cent of its records, claims nothing). A resolved surface sums to its sampling noise and
+ *   is never thin; a stream or sheet thinner than a cell is (its vertices straddle it, all air or nearly).
+ * - skMark: a thread a thin tile: it and its neighbours (26) that hold undrawn liquid this frame on, so the skin
+ *   carries a thin feature into the tiles where it meets the parent's drawn surface (a stream's notch and landing).
+ *   At most the budget's tiles (past it: counted, left off, so the parent's mesh draws them).
+ * - skField: a workgroup an on tile. The tile's φ at h / 4 on its vertices and a vertex apron (−1 .. 4·4 + 1): the
+ *   Zhu–Bridson surface of the undrawn particles (records outside the drawn liquid, φ > 0 at the record) within
+ *   SKIN_RADIUS h, φ = |x − x̄| − r (x̄ the kernel-weighted mean of their positions, k(s) = (1 − s²)³, r a record's
+ *   sphere of its volume h³ / 8), united with the parent's drawn φ (trilinear on its presented vertices):
+ *   min(φ_zb, φ_parent). Where no particle is undrawn it is the parent's φ alone, so a resolved surface keeps its
+ *   shape; on an h edge the parent's φ is linear, as its mesh takes it, so the two meshes meet at a face's crossings.
+ *   The tile's particles are gathered once (the apron's cells' runs, SKIN_LIST of them; past it counted, dropped;
+ *   a cell whose eight presented vertices are all liquid reads none), filed by cell, so a vertex sums only the
+ *   cells within SKIN_RADIUS of it; the parent's vertices under the tile are staged once.
+ * - skMesh: a workgroup an on tile (its field staged): marching cubes of the tile's field at h / 4 (its 16³ cubes, and the cubes one
+ *   past the container's capped faces that it owns), in the water's SurfaceVertex layout, into a pool the water
+ *   draws in place of the parent's mesh on the on tiles (the clip by the ON plane). The mesh contract is the parent's
+ *   and the detail engine's (brick-detail-surface.ts): side walls and lid capped (air past them), the floor open.
+ *
+ * Every store is the budget's or the parent's pools' (the trigger's mean is a C slot's tiles', tagged with the tile),
+ * but the ON plane (a bit a container 4h tile, the renderer's clip). A frame with no thin tile costs skClear,
+ * skThin (∝ the parent's F bricks) and three early-exit dispatches: 0.09 ms on the teaser (2026-11-29, M1 Max GPU
+ * timestamps). The awning (its three weir streams, the bowls' spill and the canopy's rain splashes, 140–165 on
+ * tiles): 1.4–1.5 ms, skField 0.87 ms of it.
+ */
+import { BrickLayout, brickAbiWGSL, foldArgs, resolveBox } from "./brick-abi";
+import { NBF_PARTICLE_STRUCT_APIC, NBF_PARTICLE_STRUCT_FLIP } from "./particles-formulas.wgsl";
+import { marchingCubesLookupWGSL } from "../../core/marching-cubes-lookup.wgsl";
+import { DETAIL_HEAT_TAU, DETAIL_HOLD_BINS, DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
+
+/** Fine vertices a parent cell an axis: the skin is drawn at h / 4. */
+export const SKIN_FACTOR = 4;
+/** The Zhu–Bridson kernel's radius (h). 2026-11-29 go/no-go on monsoon-market-awning (fluid-scratch/lod/skin-proto.mts):
+ * at 1 h the weir streams drew as columns of lumps; at 2 h smooth, and the skin's volume past the parent's 87–97 % of
+ * the undrawn records' (130 of 134 h³ at t = 5, 86 of 99 at t = 1.17). */
+export const SKIN_RADIUS = 2;
+/** A record's sphere (h): its volume h³ / 8 (eight records a cell). */
+export const SKIN_RECORD_RADIUS = Math.cbrt(3 / (4 * Math.PI) / DETAIL_THIN_RECORDS);
+/** The cells past a tile whose records reach its vertices (the apron's vertices sit h / 4 past the tile). */
+export const SKIN_APRON = Math.ceil(SKIN_RADIUS + 1 / SKIN_FACTOR);
+/** Vertices a tile's field an axis: the tile's 4·4 + 1 and one apron vertex a side (the normals' differences). */
+export const SKIN_V = 4 * SKIN_FACTOR + 3;
+/** The undrawn records a tile gathers (workgroup memory; the awning's most was 185, 2026-11-29). */
+export const SKIN_LIST = 1024;
+/** The skin's default budget (on tiles). */
+export const SKIN_DEFAULT_BUDGET = 128;
+/** The state words: counters, then the frame's step and the last frame's. */
+export const SKIN_ST = { ACTIVE: 0, THIN: 1, OVER: 2, STEP: 3, PREV_STEP: 4, LIST_OVER: 5, MISMATCH: 6 } as const;
+/** Words a tile's trigger record: its mean (f32), the step it was taken, its tag (tile + 1), its positive undrawn
+ * volume this step (f32), and the step it was last on. */
+export const SKIN_TILE_WORDS = 5;
+const ST_WORDS = 16, FIXED = 256;
+
+export interface BrickSkinLayout {
+  /** The presented cells (the container's; the parent's vertexPhi is these + 1 an axis). */
+  readonly cells: readonly [number, number, number];
+  /** On tiles at most. */
+  readonly budget: number;
+}
+
+export const skinTiles = (s: Pick<BrickSkinLayout, "cells">) => s.cells.map(n => Math.ceil(n / 4)) as unknown as [number, number, number];
+
+/** The skin's state buffer (u32 words): its counters, the on keys, the thin keys, the ON plane, the trigger's records. */
+export function brickSkinWords(L: Pick<BrickLayout, "cap">, s: BrickSkinLayout) {
+  const t = skinTiles(s), plane = Math.ceil(t[0] * t[1] * t[2] / 32);
+  const st = 0, keys = ST_WORDS, thin = keys + s.budget, on = thin + s.budget, store = on + plane;
+  return { st, keys, thin, on, plane, store, words: store + 512 * L.cap.c * SKIN_TILE_WORDS };
+}
+
+export interface BrickSkinOptions {
+  readonly dt_s: number;
+  readonly h_m: number;
+  /** The parent's particle runs (fluid-grid.wgsl.ts fluidLayout's fcell.RUN). */
+  readonly runAt: number;
+  /** The lattice's corner in world metres (the presented vertex 0). */
+  readonly origin_m: readonly [number, number, number];
+  /** The presentation's far value (m), past the presented cells. */
+  readonly far_m: number;
+}
+
+/** The skin's WGSL on the parent's layout: skClear, skThin, skMark, skField, skMesh. */
+export function brickSkinWGSL(L: BrickLayout, s: BrickSkinLayout, o: BrickSkinOptions): string {
+  const w = brickSkinWords(L, s), t = skinTiles(s), A = SKIN_APRON, G = 4 + 2 * A, F = SKIN_FACTOR, V = SKIN_V, ST = SKIN_ST;
+  const iv = (v: readonly number[]) => `vec3i(${v.join(",")})`;
+  // A face is capped (air past it) where it is closed and not the floor (brick-detail-surface.ts's rule).
+  const closed = (a: number, side: number) => !(a === 1 && side === 0);
+  const b3 = (side: number) => `vec3<bool>(${[0, 1, 2].map(a => closed(a, side)).join(",")})`;
+  return resolveBox(L, /* wgsl */`
+${brickAbiWGSL(L, { set: { name: "nbSet", atomic: false }, dir: { name: "dir", atomic: false } })}
+${L.apic ? NBF_PARTICLE_STRUCT_APIC : NBF_PARTICLE_STRUCT_FLIP}
+struct SurfaceVertex { position:vec4f, normal:vec4f }
+${marchingCubesLookupWGSL}
+@group(0) @binding(0) var<storage,read> nbSet:array<u32>;
+@group(0) @binding(1) var<storage,read> dir:array<u32>;
+@group(0) @binding(2) var<storage,read> fcell:array<u32>;
+@group(0) @binding(3) var<storage,read> parts:array<Particle>;
+@group(0) @binding(4) var vphi:texture_3d<f32>;
+@group(0) @binding(5) var<storage,read_write> sk:array<atomic<u32>>;
+@group(0) @binding(6) var<storage,read_write> field:array<f32>;
+@group(0) @binding(7) var<storage,read_write> args:array<atomic<u32>,8>;
+@group(0) @binding(8) var<storage,read_write> vertices:array<SurfaceVertex>;
+override capacity:u32=3u;
+const SK_CELLS:vec3i=${iv(s.cells)};const SK_TILES:vec3i=${iv(t)};const SK_B:u32=${s.budget}u;
+const SK_KEYS:u32=${w.keys}u;const SK_THIN:u32=${w.thin}u;const SK_ON:u32=${w.on}u;const SK_STORE:u32=${w.store}u;const SK_TW:u32=${SKIN_TILE_WORDS}u;
+const SK_HM:f32=${o.h_m};const SK_DT:f32=${o.dt_s};const SK_TAU:f32=${DETAIL_HEAT_TAU};const SK_TMIN:f32=${DETAIL_THIN_MIN.toFixed(4)};
+const SK_SHARE:f32=${DETAIL_THIN_SHARE};const SK_REC:f32=${DETAIL_THIN_RECORDS}.0;const SK_FIX:f32=${FIXED}.0;const SK_HOLD:f32=${Math.pow(2, -DETAIL_HOLD_BINS / 4).toFixed(6)};
+const SK_RUN:u32=${o.runAt}u;const SK_R:f32=${SKIN_RADIUS.toFixed(4)};const SK_RP:f32=${SKIN_RECORD_RADIUS.toFixed(6)};
+const SK_LIST:u32=${SKIN_LIST}u;const SK_G:i32=${G};const SK_A:i32=${A};const SK_V:i32=${V};const SK_F:i32=${F};
+const SK_FC:vec3i=${F}*SK_CELLS;const SK_FH:f32=${o.h_m / F};const SK_ORIGIN:vec3f=vec3f(${o.origin_m.join(",")});const SK_FAR:f32=${o.far_m};
+const SK_CLOSED_LO:vec3<bool>=${b3(0)};const SK_CLOSED_HI:vec3<bool>=${b3(1)};
+fn skSt(k:u32)->u32{return atomicLoad(&sk[k]);}
+fn skTileIn(T:vec3i)->bool{return all(T>=vec3i(0))&&all(T<SK_TILES);}
+fn skIdx(T:vec3i)->u32{return u32(T.x+SK_TILES.x*(T.y+SK_TILES.y*T.z));}
+fn skTile(i:u32)->vec3i{let n=vec3u(SK_TILES);return vec3i(i32(i%n.x),i32((i/n.x)%n.y),i32(i/(n.x*n.y)));}
+fn skOn(i:u32)->bool{return ((skSt(SK_ON+(i>>5u))>>(i&31u))&1u)!=0u;}
+// The trigger record of tile T (its C slot's tiles; NB_NONE off the parent's pages).
+fn skRecord(T:vec3i)->u32{
+  let p=T>>vec3u(3u);let cs=nbCSlotOfPage(p);
+  if(cs==NB_NONE||nbCRec(cs,NB_REC_KEY)!=nbKey(p)){return NB_NONE;}
+  let q=vec3u(T&vec3i(7));return SK_STORE+SK_TW*(512u*cs+(q.x|(q.y<<3u)|(q.z<<6u)));
+}
+// The parent's drawn φ (h) at presented vertex v.
+fn skVertexPhi(v:vec3i)->f32{return textureLoad(vphi,clamp(v,vec3i(0),SK_CELLS),0).x/SK_HM;}
+// The F slot of brick b that holds it (the directory's window is toroidal: the slot's key decides), or NB_NONE.
+fn skFSlot(b:vec3i)->u32{
+  if(any(b<vec3i(0))||any(8*b>=NB_LATTICE)){return NB_NONE;}
+  let s=nbFSlotOfBrick(b);if(s==NB_NONE||nbFRec(s,NB_REC_KEY)!=nbKey(b)){return NB_NONE;}return s;
+}
+// Cell l of F slot s's run in the bank the last rebin filed, held to the slot's bin (fgRun's rule).
+fn skRun(s:u32,l:u32)->vec2u{
+  let count=nbSet[NB_S_BIN_COUNT+s];if(count==0u){return vec2u(0u);}
+  let bs=min(nbSet[NB_S_BIN_START+s],NB_PCAP);let be=bs+min(count,NB_PCAP-bs);
+  let start=clamp(fcell[SK_RUN+512u*s+l],bs,be);var end=be;if(l<511u){end=clamp(fcell[SK_RUN+512u*s+l+1u],bs,be);}
+  return vec2u(start,max(start,end));
+}
+
+@compute @workgroup_size(256) fn skClear(@builtin(local_invocation_index) lane:u32){
+  let n=min(skSt(${ST.ACTIVE}u),SK_B);
+  for(var j=lane;j<n;j+=256u){let i=skSt(SK_KEYS+j);atomicAnd(&sk[SK_ON+(i>>5u)],~(1u<<(i&31u)));}
+  storageBarrier();workgroupBarrier();
+  if(lane==0u){
+    atomicStore(&sk[${ST.PREV_STEP}u],skSt(${ST.STEP}u));atomicStore(&sk[${ST.STEP}u],nbSet[NB_H_STEP]);
+    for(var k=0u;k<3u;k++){atomicStore(&sk[k],0u);}
+    atomicStore(&sk[${ST.LIST_OVER}u],0u);atomicStore(&sk[${ST.MISMATCH}u],0u);
+  }
+}
+
+var<workgroup> wgGo:u32;
+var<workgroup> wgU:array<atomic<i32>,8>;
+var<workgroup> wgP:array<atomic<i32>,8>;
+var<workgroup> wgR:array<atomic<u32>,8>;
+@compute @workgroup_size(64) fn skThin(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
+  let g=nbGroup(wid);
+  if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_F_ALL));}
+  if(lane<8u){atomicStore(&wgU[lane],0);atomicStore(&wgP[lane],0);atomicStore(&wgR[lane],0u);}
+  if(workgroupUniformLoad(&wgGo)==0u){return;}
+  let s=nbListSlot(NB_LIST_F_ALL,g);let o=nbFOrigin(s);
+  for(var j=0u;j<8u;j++){
+    let l=lane+64u*j;let c=o+vec3i(i32(l&7u),i32((l>>3u)&7u),i32(l>>6u));
+    if(any(c>=SK_CELLS)){continue;}
+    let r=skRun(s,l);if(r.y<=r.x){continue;}
+    var mean=0.0;for(var k=0u;k<8u;k++){mean+=skVertexPhi(c+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
+    let d=f32(r.y-r.x)/SK_REC-clamp(0.5-0.125*mean,0.0,1.0);
+    let t=(l&7u)/4u+2u*(((l>>3u)&7u)/4u)+4u*((l>>6u)/4u);
+    atomicAdd(&wgR[t],r.y-r.x);atomicAdd(&wgU[t],i32(round(SK_FIX*d)));
+    if(d>0.0){atomicAdd(&wgP[t],i32(round(SK_FIX*d)));}
+  }
+  workgroupBarrier();
+  if(lane>=8u){return;}
+  let T=(o>>vec3u(2u))+vec3i(i32(lane&1u),i32((lane>>1u)&1u),i32(lane>>2u));
+  if(!skTileIn(T)){return;}
+  let i=skIdx(T);let step=skSt(${ST.STEP}u);let prev=skSt(${ST.PREV_STEP}u);
+  let u=f32(atomicLoad(&wgU[lane]))/SK_FIX;let pos=f32(atomicLoad(&wgP[lane]))/SK_FIX;
+  var mean=select(0.0,u,u>=SK_SHARE*f32(atomicLoad(&wgR[lane]))/SK_REC)*(1.0-exp(-SK_DT/SK_TAU));
+  var was=false;
+  let at=skRecord(T);
+  if(at!=NB_NONE){
+    if(atomicLoad(&sk[at+2u])==i+1u){
+      let last=atomicLoad(&sk[at+1u]);
+      if(last!=step){mean+=bitcast<f32>(atomicLoad(&sk[at]))*exp(-f32(step-last)*SK_DT/SK_TAU);}else{mean=bitcast<f32>(atomicLoad(&sk[at]));}
+      was=atomicLoad(&sk[at+4u])==prev;
+    }else{atomicStore(&sk[at+4u],0xffffffffu);}
+    atomicStore(&sk[at],bitcast<u32>(mean));atomicStore(&sk[at+1u],step);atomicStore(&sk[at+2u],i+1u);atomicStore(&sk[at+3u],bitcast<u32>(select(0.0,pos,pos>=SK_SHARE*f32(atomicLoad(&wgR[lane]))/SK_REC)));
+  }
+  // Hysteresis: a tile on last frame stays thin down to 2^(−DETAIL_HOLD_BINS/4) of the least mean.
+  if(!(mean>0.0&&mean>=SK_TMIN*select(1.0,SK_HOLD,was))){return;}
+  let k=atomicAdd(&sk[${ST.THIN}u],1u);if(k<SK_B){atomicStore(&sk[SK_THIN+k],i);}
+}
+
+fn skActivate(Q:vec3i){
+  let i=skIdx(Q);let bit=1u<<(i&31u);
+  let old=atomicOr(&sk[SK_ON+(i>>5u)],bit);if((old&bit)!=0u){return;}
+  let n=atomicAdd(&sk[${ST.ACTIVE}u],1u);
+  if(n>=SK_B){atomicAnd(&sk[SK_ON+(i>>5u)],~bit);atomicAdd(&sk[${ST.OVER}u],1u);return;}
+  atomicStore(&sk[SK_KEYS+n],i);
+  let at=skRecord(Q);if(at!=NB_NONE&&atomicLoad(&sk[at+2u])==i+1u){atomicStore(&sk[at+4u],skSt(${ST.STEP}u));}
+}
+@compute @workgroup_size(64) fn skMark(@builtin(global_invocation_id) gid:vec3u){
+  let j=gid.x;if(j>=min(skSt(${ST.THIN}u),SK_B)){return;}
+  let T=skTile(skSt(SK_THIN+j));let step=skSt(${ST.STEP}u);
+  for(var k=0;k<27;k++){
+    let Q=T+vec3i(k%3-1,(k/3)%3-1,k/9-1);if(!skTileIn(Q)){continue;}
+    if(k!=13){
+      // A neighbour holds undrawn liquid this step: its records past their fill.
+      let at=skRecord(Q);
+      if(at==NB_NONE||atomicLoad(&sk[at+2u])!=skIdx(Q)+1u||atomicLoad(&sk[at+1u])!=step||bitcast<f32>(atomicLoad(&sk[at+3u]))<=0.0){continue;}
+    }
+    skActivate(Q);
+  }
+}
+
+var<workgroup> wgTile:u32;
+var<workgroup> wgN:atomic<u32>;
+var<workgroup> wgCell:array<atomic<u32>,1024>;
+var<workgroup> wgSum:array<u32,256>;
+var<workgroup> wgRaw:array<vec2u,${SKIN_LIST}>;
+var<workgroup> wgPos:array<vec2u,${SKIN_LIST}>;
+var<workgroup> wgPhi:array<f32,343>;
+// A record at q (the apron's frame, cells [0, SK_G)) of apron cell k: 16 bits a coordinate, the cell beside z.
+fn skPack(q:vec3f,k:u32)->vec2u{let u=vec3u(round(clamp(q/f32(SK_G),vec3f(0.0),vec3f(1.0))*65535.0));return vec2u(u.x|(u.y<<16u),u.z|(k<<16u));}
+fn skUnpack(r:vec2u)->vec3f{return vec3f(unpack2x16unorm(r.x),f32(r.y&0xffffu)/65535.0)*f32(SK_G);}
+@compute @workgroup_size(256) fn skField(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
+  let j=wid.x;
+  if(lane==0u){wgTile=select(0u,skSt(SK_KEYS+j)+1u,j<min(skSt(${ST.ACTIVE}u),SK_B));atomicStore(&wgN,0u);}
+  for(var k=lane;k<1024u;k+=256u){atomicStore(&wgCell[k],0u);}
+  let t=workgroupUniformLoad(&wgTile);if(t==0u){return;}
+  let T=skTile(t-1u);let lo=4*T-vec3i(SK_A);let bank=nbSet[NB_H_STEP]&1u;
+  // The apron's undrawn records (outside the drawn liquid where they stand), counted by cell.
+  for(var k=lane;k<u32(SK_G*SK_G*SK_G);k+=256u){
+    let c=lo+vec3i(i32(k)%SK_G,(i32(k)/SK_G)%SK_G,i32(k)/(SK_G*SK_G));
+    if(any(c<vec3i(0))||any(c>=SK_CELLS)){continue;}
+    let s=skFSlot(c>>vec3u(3u));if(s==NB_NONE){continue;}
+    let r=skRun(s,nbLocal(c));if(r.y<=r.x){continue;}
+    var cv:array<f32,8>;var top=-1e30;
+    for(var e=0u;e<8u;e++){cv[e]=skVertexPhi(c+vec3i(i32(e&1u),i32((e>>1u)&1u),i32(e>>2u)));top=max(top,cv[e]);}
+    if(top<=0.0){continue;}
+    for(var q=r.x;q<r.y;q++){
+      let p=parts[bank*NB_PCAP+q];if(!(p.position.w>0.0)){continue;}
+      let x=p.position.xyz;
+      if(any(vec3i(floor(x))!=c)){atomicAdd(&sk[${ST.MISMATCH}u],1u);continue;}
+      let f=x-vec3f(c);
+      let phi=mix(mix(mix(cv[0],cv[1],f.x),mix(cv[2],cv[3],f.x),f.y),mix(mix(cv[4],cv[5],f.x),mix(cv[6],cv[7],f.x),f.y),f.z);
+      if(phi<=0.0){continue;}
+      let n=atomicAdd(&wgN,1u);
+      if(n<SK_LIST){wgRaw[n]=skPack(x-vec3f(lo),k);atomicAdd(&wgCell[k],1u);}else{atomicAdd(&sk[${ST.LIST_OVER}u],1u);}
+    }
+  }
+  workgroupBarrier();
+  // The cells' starts (an exclusive scan, four cells a lane), then each record filed at its cell's (by cell, x fastest).
+  var c4:array<u32,4>;var own=0u;
+  for(var e=0u;e<4u;e++){c4[e]=atomicLoad(&wgCell[4u*lane+e]);own+=c4[e];}
+  wgSum[lane]=own;workgroupBarrier();
+  for(var d=1u;d<256u;d*=2u){let v=select(0u,wgSum[max(lane,d)-d],lane>=d);workgroupBarrier();wgSum[lane]+=v;workgroupBarrier();}
+  var run=wgSum[lane]-own;
+  for(var e=0u;e<4u;e++){atomicStore(&wgCell[4u*lane+e],run);run+=c4[e];}
+  workgroupBarrier();
+  let n=min(atomicLoad(&wgN),SK_LIST);
+  for(var i=lane;i<n;i+=256u){let r=wgRaw[i];wgPos[atomicAdd(&wgCell[r.y>>16u],1u)]=r;}
+  // The parent's presented vertices under the tile's (4T − 1 .. 4T + 5, 7³).
+  for(var k=lane;k<343u;k+=256u){wgPhi[k]=skVertexPhi(4*T-vec3i(1)+vec3i(i32(k%7u),i32((k/7u)%7u),i32(k/49u)));}
+  workgroupBarrier();
+  // The cells' ends, read plainly (wgRaw is free).
+  for(var k=lane;k<1024u;k+=256u){wgRaw[k].x=atomicLoad(&wgCell[k]);}
+  workgroupBarrier();
+  // Now wgRaw[k].x is the end of cell k's records and the start of cell k + 1's. A vertex sums the cells within SK_R
+  // of it, a row (x) at a time: a row's cells are one span.
+  let base=u32(SK_V*SK_V*SK_V)*j;
+  for(var v=lane;v<u32(SK_V*SK_V*SK_V);v+=256u){
+    let m=vec3i(i32(v)%SK_V,(i32(v)/SK_V)%SK_V,i32(v)/(SK_V*SK_V))-vec3i(1);
+    let q=f32(SK_A)+vec3f(m)/f32(SK_F);
+    let cl=max(vec3i(floor(q-SK_R)),vec3i(0));let ch=min(vec3i(floor(q+SK_R)),vec3i(SK_G-1));
+    var W=0.0;var acc=vec3f(0.0);
+    for(var cz=cl.z;cz<=ch.z;cz++){for(var cy=cl.y;cy<=ch.y;cy++){
+      let row=u32(SK_G*(cy+SK_G*cz));let k0=row+u32(cl.x);
+      let first=select(0u,wgRaw[max(k0,1u)-1u].x,k0>0u);let last=wgRaw[row+u32(ch.x)].x;
+      for(var i=first;i<last;i++){
+        let y=skUnpack(wgPos[i]);let d=y-q;let s2=dot(d,d)/(SK_R*SK_R);
+        if(s2<1.0){let a=1.0-s2;let wv=a*a*a;W+=wv;acc+=wv*y;}
+      }
+    }}
+    // The parent's φ, trilinear on the staged vertices (q − SK_A + 1 is the vertex's position in them).
+    let pv=q-f32(SK_A)+1.0;let pb=vec3i(floor(pv));let pf=pv-vec3f(pb);var phi=0.0;
+    for(var e=0u;e<8u;e++){
+      let o3=vec3u(e&1u,(e>>1u)&1u,e>>2u);let c=vec3u(pb)+o3;
+      phi+=select(1.0-pf.x,pf.x,o3.x==1u)*select(1.0-pf.y,pf.y,o3.y==1u)*select(1.0-pf.z,pf.z,o3.z==1u)*wgPhi[c.x+7u*(c.y+7u*c.z)];
+    }
+    if(W>0.0){phi=min(phi,length(q-acc/W)-SK_RP);}
+    field[base+v]=phi;
+  }
+}
+
+var<workgroup> wgCount:atomic<u32>;
+var<workgroup> wgBase:u32;
+var<workgroup> wgF:array<f32,${V ** 3}>;
+// Fine vertex v (global, h / 4) of the tile (its field staged in wgF): its field, air past a capped face.
+fn skFine(j:u32,T:vec3i,v:vec3i)->f32{
+  if(any((v<vec3i(0))&SK_CLOSED_LO)||any((v>SK_FC)&SK_CLOSED_HI)){return SK_FAR/SK_HM;}
+  let m=clamp(v-16*T+vec3i(1),vec3i(0),vec3i(SK_V-1));
+  return wgF[u32(m.x+SK_V*(m.y+SK_V*m.z))];
+}
+fn skGrad(j:u32,T:vec3i,v:vec3i)->vec3f{
+  return vec3f(skFine(j,T,v+vec3i(1,0,0))-skFine(j,T,v-vec3i(1,0,0)),skFine(j,T,v+vec3i(0,1,0))-skFine(j,T,v-vec3i(0,1,0)),skFine(j,T,v+vec3i(0,0,1))-skFine(j,T,v-vec3i(0,0,1)));
+}
+const SK_CORNER=array<vec3i,8>(vec3i(0,0,0),vec3i(1,0,0),vec3i(1,1,0),vec3i(0,1,0),vec3i(0,0,1),vec3i(1,0,1),vec3i(1,1,1),vec3i(0,1,1));
+// Cube c (global) is the tile's: inside the fine cells, or one past them on a capped face, and its clamped cell's tile is T.
+fn skCube(T:vec3i,c:vec3i)->bool{
+  let lo=select(vec3i(0),vec3i(-1),SK_CLOSED_LO);let hi=SK_FC+select(vec3i(0),vec3i(1),SK_CLOSED_HI);
+  if(!(all(c>=lo)&&all(c<hi))){return false;}
+  return all(min(clamp(c,vec3i(0),SK_FC-vec3i(1))>>vec3u(4u),SK_TILES-vec3i(1))==T);
+}
+fn skCase(j:u32,T:vec3i,c:vec3i,value:ptr<function,array<f32,8>>)->u32{
+  for(var k=0u;k<8u;k++){(*value)[k]=0.5-f32(SK_F)*skFine(j,T,c+SK_CORNER[k]);}
+  return mcCase(value);
+}
+fn skVertex(j:u32,T:vec3i,c:vec3i,edge:u32,value:ptr<function,array<f32,8>>)->SurfaceVertex{
+  let a=MC_EDGE_A[edge];let b=MC_EDGE_B[edge];let pa=c+SK_CORNER[a];let pb=c+SK_CORNER[b];
+  let fa=(*value)[a]-0.5;let fb=(*value)[b]-0.5;
+  let t=clamp(fa/select(fa-fb,1e-12,abs(fa-fb)<1e-12),0.0,1.0);
+  var nn=mix(skGrad(j,T,pa),skGrad(j,T,pb),t);
+  if(dot(nn,nn)<1e-20){nn=vec3f(0.0,1.0,0.0);}
+  return SurfaceVertex(vec4f(SK_ORIGIN+mix(vec3f(pa),vec3f(pb),t)*SK_FH,1.0),vec4f(normalize(nn),0.0));
+}
+@compute @workgroup_size(256) fn skMesh(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
+  let j=wid.x;
+  if(lane==0u){wgTile=select(0u,skSt(SK_KEYS+j)+1u,j<min(skSt(${ST.ACTIVE}u),SK_B));atomicStore(&wgCount,0u);}
+  let t=workgroupUniformLoad(&wgTile);if(t==0u){return;}
+  let T=skTile(t-1u);let o=16*T-vec3i(1);
+  for(var v=lane;v<u32(SK_V*SK_V*SK_V);v+=256u){wgF[v]=field[u32(SK_V*SK_V*SK_V)*j+v];}
+  workgroupBarrier();
+  // The tile's cubes and the capped layer past it: 18³ candidates, the tile's own by skCube.
+  var count=0u;var cases:array<u32,23>;
+  for(var k=lane;k<5832u;k+=256u){
+    var cubeCase=0u;
+    let c=o+vec3i(i32(k%18u),i32((k/18u)%18u),i32(k/324u));
+    if(skCube(T,c)){var value:array<f32,8>;cubeCase=skCase(j,T,c,&value);count+=mcIndexCount(cubeCase);}
+    cases[k/256u]=cubeCase;
+  }
+  let offset=atomicAdd(&wgCount,count);
+  workgroupBarrier();
+  if(lane==0u){
+    let total=atomicLoad(&wgCount);var b=0xffffffffu;
+    if(total>0u){let r=atomicAdd(&args[4],total);if(r+total<=capacity){b=r;atomicAdd(&args[0],total);}else{atomicOr(&args[5],1u);}}
+    wgBase=b;
+  }
+  let b=workgroupUniformLoad(&wgBase);if(b==0xffffffffu){return;}
+  var at=b+offset;
+  for(var k=lane;k<5832u;k+=256u){
+    if(mcIndexCount(cases[k/256u])==0u){continue;}
+    let c=o+vec3i(i32(k%18u),i32((k/18u)%18u),i32(k/324u));
+    var value:array<f32,8>;let cubeCase=skCase(j,T,c,&value);let nt=mcIndexCount(cubeCase);
+    for(var q=0u;q<nt;q+=3u){
+      let va=skVertex(j,T,c,mcEdge(cubeCase,q),&value);let vb=skVertex(j,T,c,mcEdge(cubeCase,q+1u),&value);let vc=skVertex(j,T,c,mcEdge(cubeCase,q+2u),&value);
+      let geometric=cross(vb.position.xyz-va.position.xyz,vc.position.xyz-va.position.xyz);
+      vertices[at]=va;
+      if(dot(geometric,va.normal.xyz+vb.normal.xyz+vc.normal.xyz)>=0.0){vertices[at+1u]=vb;vertices[at+2u]=vc;}else{vertices[at+1u]=vc;vertices[at+2u]=vb;}
+      at+=3u;
+    }
+  }
+}`);
+}
+
+/** The skin's dispatches, in order. */
+export function brickSkinDispatches(L: Pick<BrickLayout, "cap">, s: BrickSkinLayout): [string, [number, number, number]][] {
+  return [["skClear", [1, 1, 1]], ["skThin", foldArgs(Math.max(1, L.cap.f))], ["skMark", [Math.ceil(s.budget / 64), 1, 1]], ["skField", [s.budget, 1, 1]], ["skMesh", [s.budget, 1, 1]]];
+}

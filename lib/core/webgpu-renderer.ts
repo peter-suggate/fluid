@@ -570,7 +570,8 @@ export function gpuSceneSeedKey(scene: SceneDescription, methodId?: string): str
 function detailEngineKey(scene: SceneDescription): string {
   const regions = sceneDetailRegions(scene).map((r) => `${r.minimumCellSize_cells}:${r.min_m.x},${r.min_m.y},${r.min_m.z}>${r.max_m.x},${r.max_m.y},${r.max_m.z}`).sort();
   const automatic = scene.fluid.automaticDetail;
-  return `${automatic?.factor ?? 0}:${automatic?.budget ?? ""}|${regions.join("|")}`;
+  const skin = scene.fluid.particleSkin;
+  return `${automatic?.factor ?? 0}:${automatic?.budget ?? ""}|${skin ? `skin:${skin.budget ?? ""}` : ""}|${regions.join("|")}`;
 }
 
 /**

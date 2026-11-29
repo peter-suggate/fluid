@@ -41,8 +41,9 @@ import { SimulationFailureError, type SimulationFailure } from "../../core/simul
 import { BrickEngine } from "./brick-engine";
 import type { BrickCensusHold } from "./brick-census.wgsl";
 import { BrickPresentation } from "./brick-present";
-import type { BrickDetailSurface } from "./brick-detail-surface";
 import { BrickDetail, type BrickDetailSpec } from "./brick-detail";
+import { BrickDetailSkin, type BrickSkinSpec } from "./brick-detail-skin";
+import type { GPUDetailSurface } from "../../core/method-contract";
 import type { BrickSceneSetup } from "./brick-scene";
 import type { PressureSolverFactory } from "./brick-pressure-slot";
 import type { BrickStagesFactory } from "./brick-stages";
@@ -75,6 +76,8 @@ export interface BrickSolverOptions {
   readonly rigid?: SceneDescription;
   /** The scene's detail engines (brick-detail.ts brickDetailSpecs): each steps after the parent, driven by it. */
   readonly detail?: readonly BrickDetailSpec[];
+  /** The scene's particle skin (brick-detail-skin.ts brickSkinSpec): drawn after each presentation copy. */
+  readonly skin?: BrickSkinSpec;
 }
 
 /** Whether `scene` differs from `running` in its solid voxels alone (each other field the same object, or the same
@@ -131,7 +134,9 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
   readonly details: readonly BrickDetail[];
   readonly fluidDomain: GPUSolverInstance["fluidDomain"];
   readonly denseLevelSetVolumeSource: DenseLevelSetVolumeConsumerSource;
-  readonly detailSurfaces: readonly BrickDetailSurface[];
+  readonly detailSurfaces: readonly GPUDetailSurface[];
+  /** The particle skin (brick-detail-skin.ts), when the scene asks for it. */
+  readonly skin?: BrickDetailSkin;
   private presentEnabled: boolean;
   /** Presentation copies submitted, and the last copy's GPU completion time (ms, wall), apart from the steps. */
   presentations = 0;
@@ -151,8 +156,10 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
   private traceSampleId = 0;
   private destroyed = false;
 
-  private constructor(private readonly options: BrickSolverOptions, engine: BrickEngine, presentation: BrickPresentation, rigid: BrickRigidBodies | undefined, details: readonly BrickDetail[]) {
-    this.brickEngine = engine; this.brickPresentation = presentation; this.presentEnabled = options.present ?? true; this.details = details; this.detailSurfaces = details.map(d => d.surface);
+  private constructor(private readonly options: BrickSolverOptions, engine: BrickEngine, presentation: BrickPresentation, rigid: BrickRigidBodies | undefined, details: readonly BrickDetail[], skin?: BrickDetailSkin) {
+    this.brickEngine = engine; this.brickPresentation = presentation; this.presentEnabled = options.present ?? true; this.details = details;
+    this.detailSurfaces = [...details.map(d => d.surface), ...(skin ? [skin] : [])];
+    if (skin) this.skin = skin;
     if (rigid) this.rigidBodies = rigid;
     if (options.rigid) this.scene = options.rigid;
     if (options.setup.boundary) this.boundary = options.setup.boundary;
@@ -205,11 +212,14 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     });
     const presentation = await BrickPresentation.create(engine, options.farPhi_m, options.setup.presentCells);
     const details: BrickDetail[] = [];
-    try { for (const spec of options.detail ?? []) details.push(await BrickDetail.create(device, engine, spec, { solver: options.solver, values: options.values })); }
-    catch (error) { details.forEach(d => d.destroy()); presentation.destroy(); engine.destroy(); rigid?.destroy(); throw error; }
+    let skin: BrickDetailSkin | undefined;
+    try {
+      for (const spec of options.detail ?? []) details.push(await BrickDetail.create(device, engine, spec, { solver: options.solver, values: options.values }));
+      if (options.skin) skin = await BrickDetailSkin.create(device, engine, presentation, options.skin);
+    } catch (error) { details.forEach(d => d.destroy()); presentation.destroy(); engine.destroy(); rigid?.destroy(); throw error; }
     // The stage timing's closing marker, compiled before any sampled step asks for it (markersReady).
     await GPUStageTimestampRecorder.prepare(device);
-    const solver = new BrickNBFlipSolver(options, engine, presentation, rigid, details);
+    const solver = new BrickNBFlipSolver(options, engine, presentation, rigid, details, skin);
     solver.present();
     return solver;
   }
@@ -267,6 +277,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     const d = this.brickEngine.device, enc = d.createCommandEncoder({ label: "nb-brick.present" });
     this.brickPresentation.encode(enc);
     for (const d of this.details) d.present(enc);
+    this.skin?.encode(enc);
     const t0 = performance.now();
     d.queue.submit([enc.finish()]);
     this.presentations++;
@@ -495,5 +506,5 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
   pickRigidBody(origin: RigidBodyState["position_m"], direction: RigidBodyState["position_m"]): Promise<GPURigidBodyPick | undefined> { return this.rigidBodies ? this.rigidBodies.system.pick(origin, direction) : Promise.resolve(undefined); }
   readRigidBodyPoses(): Promise<GPURigidBodyPose[] | undefined> { return this.rigidBodies ? this.rigidBodies.readPoses() : Promise.resolve(undefined); }
 
-  destroy() { this.destroyed = true; this.details.forEach(d => d.destroy()); this.brickPresentation.destroy(); this.brickEngine.destroy(); this.rigidBodies?.destroy(); this.particleFrame.destroy(); }
+  destroy() { this.destroyed = true; this.details.forEach(d => d.destroy()); this.skin?.destroy(); this.brickPresentation.destroy(); this.brickEngine.destroy(); this.rigidBodies?.destroy(); this.particleFrame.destroy(); }
 }
