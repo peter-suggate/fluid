@@ -10,7 +10,21 @@
  *   with a decay: H = max(raw, H_last e^(−Δt / τ)). A splash's crown, a sheet stretching and breaking, a jet's neck
  *   are where the surface deforms fastest; a still pool, a falling blob, a uniform flow have none. A tile with
  *   H ≥ DETAIL_HEAT_MIN is a candidate, counted in a log histogram (four bins an octave), a tile on last step
- *   DETAIL_HOLD_BINS bins up (hysteresis: the mask turns over only for markedly hotter tiles);
+ *   DETAIL_HOLD_BINS bins up (hysteresis: the mask turns over only for markedly hotter tiles). And the thin trigger:
+ *   liquid the parent holds as particles but its level set does not hold, the tile's undrawn volume: over its h cells
+ *   that hold records, the particles' volume (n / 8 cells, eight records a cell, NBF_PARTICLE_SETTINGS) less the level
+ *   set's (clamp(1/2 − φ̄, 0, 1), φ̄ the cell's eight vertices' mean in h: a plane's exact volume fraction), so a
+ *   surface the level set resolves sums to its sampling noise and a stream or sheet thinner than a cell (whose
+ *   vertices straddle it, all air or nearly) to its volume, counted where it is DETAIL_THIN_SHARE of the particles' or
+ *   more (a resolved surface's noise is a few per cent of its band's; a stream a cell across misses most of its
+ *   liquid). Its mean over the heat's time scale (an exponential average, τ DETAIL_HEAT_TAU), not its held peak: the
+ *   fine engine starts a tile from the parent's state (DETAIL_FRESH) and is worth its cost only where the liquid it
+ *   draws stays (a weir's stream, a jet, a film), not on a drop that crosses a tile in a few steps (rain). A tile
+ *   whose mean is DETAIL_THIN_MIN cells or more is a thin candidate, binned above every heat bin (four bins an octave
+ *   of its mean): a
+ *   liquid feature the parent loses outright is worth more than a surface it draws coarsely. A candidate's 3³ claim
+ *   chains a thin feature's tiles into one connected mask that reaches the parent's wet tiles at its ends (a stream's
+ *   notch and its landing), where the relaxation shell hands the fine engine the parent's liquid;
  * - dtlThreshold: the histogram's cut, the hottest bins whose candidates' tiles fit the budget, and the quota of the
  *   first bin that does not fit whole (its incumbents first, then its first newcomers to come, so the budget fills): a candidate claims its 3³
  *   tiles (so the hot tile is core and the relaxation shell lies about it), κ tiles a candidate, κ the last steps'
@@ -35,14 +49,30 @@ export const DETAIL_SURFACE = 1.5;
 export const DETAIL_HEAT_MIN = 0.05;
 /** The heat's memory (s): a tile stays hot this long after its deformation stops (e-folding). */
 export const DETAIL_HEAT_TAU = 0.25;
-/** The histogram's bins (four an octave above DETAIL_HEAT_MIN). */
+/** The heat histogram's bins (four an octave above DETAIL_HEAT_MIN). */
 export const DETAIL_BINS = 64;
+/** The least undrawn volume (h cells: the particles' less the level set's, over a tile's cells with records) that
+ * makes a tile thin: a cell's liquid. */
+export const DETAIL_THIN_MIN = 1;
+/** The least share of a tile's particle volume undrawn that makes it thin (monsoon-market-awning, 2026-11-29: its
+ * weir streams' tiles 0.3-1, the pond's and the bowls' resolved surfaces under 0.1 with 0.8-2.3 cells undrawn). */
+export const DETAIL_THIN_SHARE = 0.25;
+/** Records a cell of liquid (NBF_PARTICLE_SETTINGS.surfaceSamples). */
+export const DETAIL_THIN_RECORDS = 8;
+/** The undrawn volume's fixed point (a workgroup's i32 sums): 1/256 cell. */
+const THIN_FIXED = 256;
+/** The thin trigger's bins, above the heat's (four an octave above DETAIL_THIN_MIN). */
+export const DETAIL_THIN_BINS = 32;
+/** Every bin: the heat's, then the thin trigger's. */
+export const DETAIL_ALL_BINS = DETAIL_BINS + DETAIL_THIN_BINS;
+/** A heat record's words (a C slot's tile): the heat, its step, the tile + 1, the thin trigger's mean undrawn volume. */
+export const DETAIL_HEAT_WORDS = 4;
 
 /** The allocator state's words (its own buffer). */
 export function brickDetailAllocWords(d: BrickDetailLayout, parent: Pick<BrickLayout, "cap">, forced: number) {
   const cand = 8 * parent.cap.f, hash = brickDetailHash(d);
-  const st = 0, hist = 16, histHeld = hist + DETAIL_BINS, candT = histHeld + DETAIL_BINS, candB = candT + cand, phash = candB + cand, pkeys = phash + 2 * hash;
-  const psince = pkeys + d.budget, since = psince + d.budget, heat = since + d.budget, forcedAt = heat + 3 * 512 * parent.cap.c;
+  const st = 0, hist = 16, histHeld = hist + DETAIL_ALL_BINS, candT = histHeld + DETAIL_ALL_BINS, candB = candT + cand, phash = candB + cand, pkeys = phash + 2 * hash;
+  const psince = pkeys + d.budget, since = psince + d.budget, heat = since + d.budget, forcedAt = heat + DETAIL_HEAT_WORDS * 512 * parent.cap.c;
   return { st, hist, histHeld, candT, candB, cand, phash, pkeys, psince, since, heat, forced: forcedAt, words: forcedAt + Math.max(1, forced) };
 }
 /** The state words (ST). */
@@ -55,9 +85,12 @@ export interface BrickDetailAllocOptions {
   readonly h_m: number;
   /** The authored tiles (always on). */
   readonly forced: number;
+  /** The parent's particle runs (fluid-grid.wgsl.ts fluidLayout's fcell.RUN): a cell's records, the thin trigger's. */
+  readonly runAt: number;
 }
 
-/** The allocator's WGSL on the parent's layout: entry points dtlClear, dtlHeat, dtlThreshold, dtlMark, dtlRing, dtlNodes. */
+/** The allocator's WGSL on the parent's layout: entry points dtlClear, dtlHeat, dtlThreshold, dtlMark, dtlRing, dtlNodes.
+ * Binds the parent's set, dir, φ, faces, pressure and fcell (its particle runs), and the fine engine's src and dir. */
 export function brickDetailAllocWGSL(parent: BrickLayout, d: BrickDetailLayout, o: BrickDetailAllocOptions): string {
   const s = brickDetailSrc(d), a = brickDetailAllocWords(d, parent, o.forced), H = brickDetailHash(d), M = DETAIL_META, ST = DETAIL_ST;
   const block3 = DETAIL_BLOCK ** 3;
@@ -71,12 +104,15 @@ ${brickAbiWGSL(parent, { set: { name: "nbSet", atomic: false }, dir: { name: "di
 @group(0) @binding(5) var<storage,read_write> fdir:array<atomic<u32>>;
 @group(0) @binding(6) var<storage,read_write> al:array<atomic<u32>>;
 @group(0) @binding(7) var<storage,read> pres:array<f32>;
+@group(0) @binding(8) var<storage,read> fcell:array<u32>;
 ${brickOwnerWGSL({ phi: "phi", vel: "vel", box: boxWGSL(parent) })}
 ${DETAIL_HASH_WGSL(H)}
 const DT_TILES:vec3i=vec3i(${d.tiles.join(",")});const DT_B:u32=${d.budget}u;const DT_S:u32=${d.slots}u;const DT_H:u32=${H}u;
 const DT_HEAT_B:f32=${Math.max(1, d.budget - o.forced)}.0;const DT_NF:u32=${o.forced}u;const DT_CAND:u32=${a.cand}u;
 const DT_PLANE:u32=${brickDetailPlaneWords(d)}u;const DT_R:f32=${d.factor}.0;
 const DT_DT:f32=${o.dt_s};const DT_HM:f32=${o.h_m};const DT_TAU:f32=${DETAIL_HEAT_TAU};const DT_HMIN:f32=${DETAIL_HEAT_MIN};const DT_SURF:f32=${DETAIL_SURFACE};
+const DT_NBINS:u32=${DETAIL_ALL_BINS}u;const DT_HBINS:u32=${DETAIL_BINS}u;const DT_TBINS:u32=${DETAIL_THIN_BINS}u;const DT_TMIN:f32=${DETAIL_THIN_MIN.toFixed(4)};const DT_RUN:u32=${o.runAt}u;const DT_HW:u32=${DETAIL_HEAT_WORDS}u;
+const DT_TREC:f32=${DETAIL_THIN_RECORDS}.0;const DT_TFIX:f32=${THIN_FIXED}.0;const DT_TSHARE:f32=${DETAIL_THIN_SHARE};
 const S_META:u32=${s.meta}u;const S_MAP:u32=${s.map}u;const S_KEYS:u32=${s.keys}u;const S_FRESH:u32=${s.fresh}u;const S_GONE:u32=${s.gone}u;const S_NODES:u32=${s.nodes}u;const S_PX:u32=${s.px}u;
 const A_ST:u32=${a.st}u;const A_HIST:u32=${a.hist}u;const A_HISTH:u32=${a.histHeld}u;const A_CT:u32=${a.candT}u;const A_CB:u32=${a.candB}u;const A_PHASH:u32=${a.phash}u;
 const A_PKEYS:u32=${a.pkeys}u;const A_PSINCE:u32=${a.psince}u;const A_SINCE:u32=${a.since}u;const A_HEAT:u32=${a.heat}u;const A_FORCED:u32=${a.forced}u;
@@ -129,7 +165,7 @@ fn dtPrevSlot(i:u32)->u32{
     atomicStore(&al[A_PHASH+2u*j],atomicLoad(&src[S_MAP+2u*j]));atomicStore(&al[A_PHASH+2u*j+1u],atomicLoad(&src[S_MAP+2u*j+1u]));
     atomicStore(&src[S_MAP+2u*j],0u);
   }
-  if(j<${64}u){atomicStore(&al[A_HIST+j],0u);atomicStore(&al[A_HISTH+j],0u);}
+  if(j<DT_NBINS){atomicStore(&al[A_HIST+j],0u);atomicStore(&al[A_HISTH+j],0u);}
   if(j==0u){
     for(var k=0u;k<8u;k++){atomicStore(&src[S_META+k],0u);}
     atomicStore(&al[A_ST+${ST.CAND}u],0u);atomicStore(&al[A_ST+${ST.SELECTED}u],0u);atomicStore(&al[A_ST+${ST.TAKEN}u],0u);atomicStore(&al[A_ST+${ST.TAKEN_NEW}u],0u);atomicAdd(&al[A_ST+${ST.STEP}u],1u);
@@ -140,15 +176,29 @@ var<workgroup> wgGo:u32;
 var<workgroup> wgMax:array<atomic<u32>,8>;
 var<workgroup> wgN:atomic<u32>;
 var<workgroup> wgCells:array<u32,512>;
+var<workgroup> wgThin:array<atomic<i32>,8>;
+var<workgroup> wgRec:array<atomic<u32>,8>;
 // The face and the vertex φ (h) by their owners (brick-owner.wgsl.ts): an F brick's storage holds them only where an
 // h tile owns them; a tiered parent's 4h tiles inside an F brick leave it stale, and read raw it was a falling drop's
 // heat.
 fn dtFace(c:vec3i,a:u32)->f32{return nbFaceU(c,a);}
 fn dtPhi(c:vec3i)->f32{return nbVertexPhi(c);}
+// The thin trigger's cell l of F slot s: its records (its run in the bank the last rebin filed, held to the slot's bin
+// as fgRun holds it) into the tile's count, and their volume less the level set's into its undrawn volume (h cells,
+// 1/DT_TFIX fixed point). Nothing with no record.
+fn dtUndrawn(s:u32,l:u32,c:vec3i,t:u32){
+  let count=nbSet[NB_S_BIN_COUNT+s];if(count==0u){return;}
+  let bs=min(nbSet[NB_S_BIN_START+s],NB_PCAP);let be=bs+min(count,NB_PCAP-bs);
+  let start=clamp(fcell[DT_RUN+512u*s+l],bs,be);var end=be;if(l<511u){end=clamp(fcell[DT_RUN+512u*s+l+1u],bs,be);}
+  if(end<=start){return;}
+  var mean=0.0;for(var k=0u;k<8u;k++){mean+=dtPhi(c+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
+  atomicAdd(&wgRec[t],end-start);
+  atomicAdd(&wgThin[t],i32(round(DT_TFIX*(f32(end-start)/DT_TREC-clamp(0.5-0.125*mean,0.0,1.0)))));
+}
 @compute @workgroup_size(64) fn dtlHeat(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   let g=nbGroup(wid);
   if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_F_ALL));}
-  if(lane<8u){atomicStore(&wgMax[lane],0u);}
+  if(lane<8u){atomicStore(&wgMax[lane],0u);atomicStore(&wgThin[lane],0);atomicStore(&wgRec[lane],0u);}
   if(workgroupUniformLoad(&wgGo)==0u){return;}
   let s=nbListSlot(NB_LIST_F_ALL,g);let o=nbFOrigin(s);
   // The surface cells first, listed, then the lanes share them: a surface lies on few of a brick's cells, scattered
@@ -157,6 +207,7 @@ fn dtPhi(c:vec3i)->f32{return nbVertexPhi(c);}
   for(var j=0u;j<8u;j++){
     let l=lane+64u*j;let c=o+vec3i(i32(l&7u),i32((l>>3u)&7u),i32(l>>6u));
     if(!nbInWallBox(c)||!nbCellOwnerH(c)){continue;}
+    dtUndrawn(s,l,c,(l&7u)/4u+2u*(((l>>3u)&7u)/4u)+4u*((l>>6u)/4u));
     let p=dtPhi(c);
     if(p>=0.0||p<=-DT_SURF){continue;}
     wgCells[atomicAdd(&wgN,1u)]=l;
@@ -182,20 +233,25 @@ fn dtPhi(c:vec3i)->f32{return nbVertexPhi(c);}
   let T=(o>>vec3u(2u))+vec3i(i32(lane&1u),i32((lane>>1u)&1u),i32(lane>>2u));
   if(!dtIn(T)){return;}
   let raw=bitcast<f32>(atomicLoad(&wgMax[lane]));let i=dtIdx(T);let step=dtSt(${ST.STEP}u);
-  var heat=raw;
+  // The undrawn volume, counted only past its share of the particles' (else 0: a resolved surface's noise), into
+  // its exponential mean (a step's weight 1 - e^(-dt/τ); the steps a tile is not listed count 0).
+  let undrawn=f32(atomicLoad(&wgThin[lane]))/DT_TFIX;
+  var heat=raw;var thin=select(0.0,undrawn,undrawn>=DT_TSHARE*f32(atomicLoad(&wgRec[lane]))/DT_TREC)*(1.0-exp(-DT_DT/DT_TAU));
   let cs=nbCSlotOfPage(T>>vec3u(3u));
   if(cs!=NB_NONE){
-    let at=A_HEAT+3u*(512u*cs+nbTileIndex(T));
+    let at=A_HEAT+DT_HW*(512u*cs+nbTileIndex(T));
     if(atomicLoad(&al[at+2u])==i+1u){
-      let last=bitcast<f32>(atomicLoad(&al[at]));let age=f32(step-atomicLoad(&al[at+1u]));
-      heat=max(heat,last*exp(-age*DT_DT/DT_TAU));
+      let decay=exp(-f32(step-atomicLoad(&al[at+1u]))*DT_DT/DT_TAU);
+      heat=max(heat,bitcast<f32>(atomicLoad(&al[at]))*decay);thin+=bitcast<f32>(atomicLoad(&al[at+3u]))*decay;
     }
-    atomicStore(&al[at],bitcast<u32>(heat));atomicStore(&al[at+1u],step);atomicStore(&al[at+2u],i+1u);
+    atomicStore(&al[at],bitcast<u32>(heat));atomicStore(&al[at+1u],step);atomicStore(&al[at+2u],i+1u);atomicStore(&al[at+3u],bitcast<u32>(thin));
   }
-  if(heat<DT_HMIN){return;}
+  let isThin=thin>=DT_TMIN;
+  if(!isThin&&heat<DT_HMIN){return;}
   // Hysteresis: a tile on last step holds its place against a newcomer up to DETAIL_HOLD_BINS hotter.
   let held=select(0u,${DETAIL_HOLD_BINS}u,dtPrevSlot(i)<dtSt(${ST.PREV_ACTIVE}u));
-  let bin=min(u32(4.0*log2(heat/DT_HMIN))+held,${63}u);
+  var bin=min(u32(4.0*log2(heat/DT_HMIN))+held,DT_HBINS-1u);
+  if(isThin){bin=DT_HBINS+min(u32(4.0*log2(thin/DT_TMIN))+held,DT_TBINS-1u);}
   let k=atomicAdd(&al[A_ST+${ST.CAND}u],1u);
   if(k<DT_CAND){atomicStore(&al[A_CT+k],i);atomicStore(&al[A_CB+k],bin);atomicAdd(&al[A_HIST+bin],1u);if(held!=0u){atomicAdd(&al[A_HISTH+bin],1u);}}
 }
@@ -208,14 +264,14 @@ fn dtPhi(c:vec3i)->f32{return nbVertexPhi(c);}
   if(ps>0u){kappa=clamp(0.5*kappa+0.5*f32(max(pa,DT_NF)-DT_NF)/f32(ps),1.0,27.0);}
   atomicStore(&al[A_ST+${ST.KAPPA}u],bitcast<u32>(kappa));
   // The bins that fit whole, hottest first; the first that does not takes its quota of seeds (dtlMark, first come).
-  var cut=${64}u;var sum=0.0;var quota=0u;
-  for(var b=${63}i;b>=0;b--){
+  var cut=DT_NBINS;var sum=0.0;var quota=0u;
+  for(var b=i32(DT_NBINS)-1;b>=0;b--){
     let n=f32(atomicLoad(&al[A_HIST+u32(b)]));
     if(kappa*(sum+n)>DT_HEAT_B){quota=u32(max(DT_HEAT_B/kappa-sum,0.0));break;}
     sum+=n;cut=u32(b);
   }
   // The partial bin's quota goes to its incumbents (on last step) first, so the mask holds still at the budget.
-  var held=0u;if(cut>0u&&cut<=${63}u){held=min(quota,atomicLoad(&al[A_HISTH+cut-1u]));}
+  var held=0u;if(cut>0u&&cut<DT_NBINS){held=min(quota,atomicLoad(&al[A_HISTH+cut-1u]));}
   atomicStore(&al[A_ST+${ST.THRESHOLD}u],cut);atomicStore(&al[A_ST+${ST.QUOTA}u],held);atomicStore(&al[A_ST+${ST.QUOTA_NEW}u],quota-held);
   atomicStore(&src[S_META+${M.THRESHOLD}u],cut);atomicStore(&src[S_META+${M.HOT}u],dtSt(${ST.CAND}u));
 }

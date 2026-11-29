@@ -13,6 +13,11 @@
  *   residency, set and region-heat kernels, the source), and a detail layout routes the box tests through the mask;
  * - the allocator's dispatches cover the candidates and the forced tiles, the budget's slots, and its heat store is
  *   the parent's pools';
+ * - the thin trigger: a tile's undrawn volume (its particles' less its level set's, cell by cell over the parent's
+ *   cell runs) past its share of the particles', its mean over the heat's time scale, binned above every heat bin;
+ *   a weir's stream a cell across is thin, a resolved surface and a lone drop's pass are not;
+ * - the fine engine's bodies: the parent's, one-way (no coupling), a K slot a fine brick; monsoon-market-awning's
+ *   bowls and canopy are no gap, and its detail authored;
  * - the fine surface caps the side walls and the lid, leaves the floor open, and its pool is the budget's;
  * - the scene document: automatic detail and its budget validate, a detail region survives the editor's round trip,
  *   a detail change re-seeds the solve, and the uniform engine refuses detail.
@@ -31,17 +36,18 @@ import { refinementRegionFromRecord, refinementRegionRecord, studioRegionSpaceFo
 import { sceneEditRequiresReset } from "../../core/webgpu-renderer";
 import { brickSceneSetup } from "./brick-scene";
 import { BRICK_STATIC_EDIT_K, brickStaticCutBricks } from "./brick-static.wgsl";
-import { brickDetailPools, brickDetailSpecs, DETAIL_RING } from "./brick-detail";
+import { BrickDetailBodies, brickDetailPools, brickDetailSpecs, DETAIL_RING } from "./brick-detail";
 import { brickDetailPlan, DETAIL_DEFAULT_BUDGET } from "./brick-detail-regions";
 import { brickDetailSceneGaps, brickDetailSubScene } from "./brick-detail-scene";
 import { brickDetailHash, brickDetailPlaneWords, brickDetailSrc, brickDetailWGSL, DETAIL_HASH_WGSL, type BrickDetailLayout } from "./brick-detail.wgsl";
-import { brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords } from "./brick-detail-alloc.wgsl";
+import { brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords, DETAIL_ALL_BINS, DETAIL_BINS, DETAIL_HEAT_WORDS, DETAIL_THIN_BINS, DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
+import { fluidLayout } from "./fluid-grid.wgsl";
 import { brickDetailSurfaceCapacity, brickDetailSurfaceWGSL } from "./brick-detail-surface";
 import { BRICK_SOURCE_WGSL, brickSourceWGSL } from "./brick-source.wgsl";
 import { brickResidencyKernels } from "./brick-residency.wgsl";
 import { brickSetKernels } from "./brick-set.wgsl";
 import { brickRegionHeatKernels } from "./brick-region-heat.wgsl";
-import { BrickLayout, FLAG_DTL_OUT, resolveBox } from "./brick-abi";
+import { BODY_FLAG, BrickLayout, FLAG_DTL_OUT, resolveBox } from "./brick-abi";
 import type { Vec3 } from "./brick-engine";
 import "../index";
 
@@ -206,14 +212,70 @@ test("the allocator: its dispatches cover the candidates, the forced tiles and t
   assert.ok(64 * g.dtlClear![0] >= Math.max(brickDetailHash(d), d.budget), "the map and the last actives");
   assert.deepEqual(g.dtlThreshold, [1, 1, 1]);
   assert.equal(w.forced + 6, w.words, "the forced list last");
-  assert.equal(w.heat + 3 * 512 * 100, w.forced, "the heat: three words a tile of the parent's C pool");
+  assert.equal(w.heat + DETAIL_HEAT_WORDS * 512 * 100, w.forced, "the heat: four words a tile of the parent's C pool (heat, step, tile, thin)");
   // dtlHeat lists a brick's surface cells, then its lanes share them (the gradient's 15 reads): no lane walks its own
   // eight cells' gradients in place (0.28 -> 0.16 ms a step on cm12-figure-6's parent, 2026-11-23).
   const L = new BrickLayout({ lattice: [64, 64, 64], box: [64, 64, 64], f: 512, c: 8, b: 16, k: 0, particles: 1024 });
-  const code = brickDetailAllocWGSL(L, { factor: 2, tiles: [8, 8, 8], budget: 64, slots: 192 }, { dt_s: 1 / 60, h_m: 0.01, forced: 0 });
+  const code = brickDetailAllocWGSL(L, { factor: 2, tiles: [8, 8, 8], budget: 64, slots: 192 }, { dt_s: 1 / 60, h_m: 0.01, forced: 0, runAt: fluidLayout(L).fcell.RUN });
   const heat = code.slice(code.indexOf("fn dtlHeat("));
   assert.ok(heat.includes("wgCells[atomicAdd(&wgN,1u)]=l;") && heat.includes("for(var k=lane;k<n;k+=64u)"), "the surface cells listed, then shared");
   assert.ok(heat.indexOf("wgCells[atomicAdd") < heat.indexOf("dtFace("), "no face read before the list");
+});
+
+// The thin trigger's per-tile terms, as dtUndrawn and dtlHeat's tail compute them: a cell with n records adds
+// n / DETAIL_THIN_RECORDS less the level set's fill of it (1/2 - its 8 vertices' mean φ, clamped to [0, 1]); the tile
+// counts where that is DETAIL_THIN_SHARE of its particles' volume or more, into an exponential mean (τ the heat's).
+function undrawn(cells: { n: number; phi: number }[]) {
+  let u = 0, rec = 0;
+  for (const c of cells) { rec += c.n; u += c.n / DETAIL_THIN_RECORDS - Math.min(1, Math.max(0, 0.5 - c.phi)); }
+  return u >= DETAIL_THIN_SHARE * rec / DETAIL_THIN_RECORDS ? u : 0;
+}
+function thinMean(per: number[], dt = 1 / 60, tau = 0.25) { let m = 0, peak = 0; for (const u of per) { m = m * Math.exp(-dt / tau) + u * (1 - Math.exp(-dt / tau)); peak = Math.max(peak, m); } return { m, peak }; }
+
+test("the thin trigger: a stream a cell across is thin, a resolved surface and a passing drop are not", () => {
+  const L = new BrickLayout({ lattice: [64, 64, 64], box: [64, 64, 64], f: 512, c: 8, b: 16, k: 0, particles: 1024 });
+  const runAt = fluidLayout(L).fcell.RUN;
+  const code = brickDetailAllocWGSL(L, { factor: 4, tiles: [16, 16, 16], budget: 64, slots: 192 }, { dt_s: 1 / 60, h_m: 0.01, forced: 0, runAt });
+  assert.match(code, /@binding\(8\) var<storage,read> fcell:array<u32>;/, "the parent's cell runs");
+  assert.ok(code.includes(`const DT_RUN:u32=${runAt}u;`));
+  assert.ok(code.includes("f32(end-start)/DT_TREC-clamp(0.5-0.125*mean,0.0,1.0)"), "records less the level set's fill");
+  assert.ok(code.includes("undrawn>=DT_TSHARE*f32(atomicLoad(&wgRec[lane]))/DT_TREC"), "past its share of the particles'");
+  assert.ok(code.includes("thin+=bitcast<f32>(atomicLoad(&al[at+3u]))*decay"), "a mean, not a held peak");
+  assert.ok(code.includes("bin=DT_HBINS+min("), "binned above every heat bin");
+  assert.ok(code.includes(`const DT_NBINS:u32=${DETAIL_ALL_BINS}u;`) && DETAIL_ALL_BINS === DETAIL_BINS + DETAIL_THIN_BINS);
+  const d: BrickDetailLayout = { factor: 4, tiles: [16, 16, 16], budget: 64, slots: 192 }, w = brickDetailAllocWords(d, L, 0);
+  assert.equal(w.histHeld - w.hist, DETAIL_ALL_BINS, "one histogram over both");
+  // A weir's stream: a column of cells a third full (3 records of 8), the level set's vertices air (+0.5 h out): its
+  // tile's 4 x 4 cells of it miss all their liquid. The pond's surface: 64 cells half full straddling φ = 0, records
+  // 4-5 (the band's sampling noise): under its share. A drop crossing a tile in 2 steps then gone: its mean never
+  // DETAIL_THIN_MIN, where the stream's, steady, passes in a quarter second.
+  const stream = Array.from({ length: 16 }, () => ({ n: 3, phi: 0.5 }));
+  const surface = Array.from({ length: 64 }, (_, k) => ({ n: 4 + (k & 1), phi: 0 }));
+  assert.ok(undrawn(stream) >= DETAIL_THIN_MIN && undrawn(surface) === 0);
+  assert.ok(thinMean(Array(15).fill(undrawn(stream))).m >= DETAIL_THIN_MIN, "a steady stream is thin in a quarter second");
+  const drop = undrawn(Array.from({ length: 8 }, () => ({ n: 8, phi: 0.3 })));
+  assert.ok(drop >= DETAIL_THIN_MIN, "a drop is undrawn while it passes");
+  assert.ok(thinMean([drop, drop, ...Array(12).fill(0)]).peak < DETAIL_THIN_MIN, "but is gone before its mean is thin");
+});
+
+test("the fine engine's bodies: the parent's, one-way, a K slot a fine brick", () => {
+  const awning = sceneDocument(getSceneDefinition("monsoon-market-awning"));
+  assert.ok((awning.rigidBodies?.length ?? 0) > 0, "the bowls and the canopy");
+  assert.deepEqual(awning.fluid.automaticDetail, { factor: 4, budget: 256 }, "the weirs' streams authored h/4");
+  assert.deepEqual(brickDetailSceneGaps(awning), [], "bodies are no gap");
+  assert.equal(brickDetailSubScene(awning, 4).rigidBodies?.length, 0, "the fine scene holds none of its own: the parent integrates them");
+  const [spec] = specs(awning);
+  assert.ok(spec && spec.bodies, "the spec binds the parent's");
+  assert.equal(spec!.setup.capacities.k, spec!.setup.capacities.f, "a K slot a fine brick");
+  const [plain] = specs(crown({ automaticDetail: { factor: 2 } }));
+  assert.ok(plain && !plain.bodies);
+  // sync: the parent's header, coupling cleared (the fine engine's bodies are moving solids; the parent alone feels
+  // the water); integrate: nothing (the parent integrates); a parent with bodies but no header is explicit.
+  const header = { count: 5, flags: BODY_FLAG.COUPLING | BODY_FLAG.CUTS, generation: 7 };
+  const sync = (h: unknown) => BrickDetailBodies.prototype.sync.call({ parent: { bodiesHeader: h } } as unknown as BrickDetailBodies, 0);
+  assert.deepEqual(sync(header), { count: 5, flags: BODY_FLAG.CUTS, generation: 7 });
+  assert.throws(() => sync(undefined), /no body header/);
+  assert.equal(BrickDetailBodies.prototype.integrate.call({} as BrickDetailBodies), undefined);
 });
 
 test("the fine surface: the floor open, the side walls and lid capped, the budget's pool", () => {

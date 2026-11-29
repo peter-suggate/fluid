@@ -14,6 +14,10 @@
  * relaxes toward the parent's state at the step's end (t + dt) on its way from t: the shell is a boundary condition
  * taken at the new time, as an inflow's prescribed velocity is. One way: the parent runs as if the detail engine were
  * not there, and the renderer draws the fine surface on the on tiles in place of the parent's.
+ *
+ * The parent's rigid bodies are the fine engine's solids, one way (BrickDetailBodies): the parent integrates them and
+ * the fine engine stamps them where they stand after the parent's step (the rigid state buffer itself, world metres,
+ * so the fine lattice's own frame and h place them), its coupling off, so no fine pressure reaches a body.
  */
 import type { SceneDescription } from "../../core/model";
 import { fluidLatticeFarPhi } from "../../core/initial-liquid-lattice";
@@ -31,6 +35,10 @@ import { fluidStages } from "./brick-fluid-stages";
 import { brickStaticCutBricks } from "./brick-static.wgsl";
 import { solidWorldForFluidLattice } from "../../core/solid-world";
 import { brickSceneSetup, type BrickSceneSetup } from "./brick-scene";
+import { fluidLayout } from "./fluid-grid.wgsl";
+import { BODY_FLAG } from "./brick-abi";
+import type { BrickBodiesBinding, BrickBodiesHeader } from "./bodies-binding.wgsl";
+import { GPU_RIGID_EXCHANGE_BYTES } from "../../core/webgpu-eulerian";
 
 export interface BrickDetailSpec {
   readonly plan: DetailPlan;
@@ -40,6 +48,8 @@ export interface BrickDetailSpec {
   /** The container's low corner in the parent's world (m): both lattices' origin. */
   readonly low_m: readonly [number, number, number];
   readonly farPhi_m: number;
+  /** The parent's rigid bodies are the fine engine's solids (BrickDetailBodies). */
+  readonly bodies: boolean;
 }
 
 /** The ring's slots a budget: an active tile's inactive neighbours, a sheet's two sides and its rim. */
@@ -76,8 +86,12 @@ export function brickDetailSpecs(scene: SceneDescription, _setup: BrickSceneSetu
   const sub: SceneDescription = { ...base, fluid: { ...base.fluid, brickPools: brickDetailPools(layout, 0) } };
   const fine = brickSceneSetup(sub, values);
   if (!fine.setup || fine.gaps.length) throw new Error(`NB-FLIP detail engine: ${fine.gaps.join("; ")}`);
-  const setup: BrickSceneSetup = { ...fine.setup, capacities: brickDetailPools(layout, fine.setup.capacities.k) };
-  return [{ plan, setup, layout, low_m: brickDetailFrame(scene).low_m, farPhi_m: fluidLatticeFarPhi(sub) }];
+  // The parent's bodies are the fine engine's solids (BrickDetailBodies): a K slot a body brick, as the parent's rule
+  // gives a scene with bodies and no authored K (brickSceneSetup's bodyK), so the budget's F.
+  const bodies = (scene.rigidBodies?.length ?? 0) > 0;
+  const pools = brickDetailPools(layout, fine.setup.capacities.k);
+  const setup: BrickSceneSetup = { ...fine.setup, capacities: bodies ? { ...pools, k: pools.f } : pools };
+  return [{ plan, setup, layout, low_m: brickDetailFrame(scene).low_m, farPhi_m: fluidLatticeFarPhi(sub), bodies }];
 }
 
 /** The allocator: the mask, the slots and the parent's nodes, a pass after every parent step. */
@@ -86,7 +100,7 @@ export class BrickDetailAlloc {
   private constructor(private readonly device: GPUDevice, private readonly parent: BrickEngine, private readonly pipelines: readonly [GPUComputePipeline, [number, number, number]][], private readonly bindLayout: GPUBindGroupLayout, readonly state: GPUBuffer, private readonly forced: Uint32Array, private readonly forcedAt: number) {}
 
   static async create(device: GPUDevice, parent: BrickEngine, spec: Pick<BrickDetailSpec, "plan" | "layout">): Promise<BrickDetailAlloc> {
-    const forced = spec.plan.forced, o = { dt_s: parent.options.dt_s, h_m: parent.options.h_m, forced: forced.length };
+    const forced = spec.plan.forced, o = { dt_s: parent.options.dt_s, h_m: parent.options.h_m, forced: forced.length, runAt: fluidLayout(parent.layout).fcell.RUN };
     const code = brickDetailAllocWGSL(parent.layout, spec.layout, o), label = "nb-brick.detailAlloc";
     const module = device.createShaderModule({ label, code });
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === "error");
@@ -95,7 +109,7 @@ export class BrickDetailAlloc {
     const layout = device.createBindGroupLayout({ label, entries: [
       ...[0, 1, 2, 3].map(binding => ({ binding, visibility: C, buffer: { type: "read-only-storage" as const } })),
       ...[4, 5, 6].map(binding => ({ binding, visibility: C, buffer: { type: "storage" as const } })),
-      { binding: 7, visibility: C, buffer: { type: "read-only-storage" as const } }] });
+      ...[7, 8].map(binding => ({ binding, visibility: C, buffer: { type: "read-only-storage" as const } }))] });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const dispatches = brickDetailAllocDispatches(parent.layout, spec.layout, forced.length);
     const pipelines = await Promise.all(Object.entries(dispatches).map(async ([entryPoint, groups]) =>
@@ -112,7 +126,7 @@ export class BrickDetailAlloc {
       { binding: 0, resource: { buffer: p.buffer("set") } }, { binding: 1, resource: { buffer: p.buffer("dir") } },
       { binding: 2, resource: { buffer: p.buffer("phi") } }, { binding: 3, resource: { buffer: p.buffer("vel") } },
       { binding: 4, resource: { buffer: src } }, { binding: 5, resource: { buffer: dir } }, { binding: 6, resource: { buffer: this.state } },
-      { binding: 7, resource: { buffer: p.buffer("pres") } }] });
+      { binding: 7, resource: { buffer: p.buffer("pres") } }, { binding: 8, resource: { buffer: p.buffer("fcell") } }] });
     this.device.queue.writeBuffer(this.state, 4 * DETAIL_ST.DTL, new Uint32Array([fine.dir.dtl]));
     if (this.forced.length) this.device.queue.writeBuffer(this.state, 4 * this.forcedAt, new Uint32Array(this.forced));
   }
@@ -142,14 +156,44 @@ export interface BrickDetailBuild {
   readonly values: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * The parent's rigid bodies as the fine engine's solids, one way: the parent's rigid state, cut atlas and motor
+ * records (the rigid system's buffers, bound read-only), placed by the fine lattice's own frame and h; the header the
+ * parent's sync wrote for its step (the fine step follows it on the queue, after the parent's integrator, so the
+ * stamp reads the poses at the step's end, as the shell reads the parent's state), with the coupling off: no couple,
+ * no body rows in the fine pressure solve, no integrator. Its exchange is its own (never written with the coupling
+ * off; the parent's is never bound).
+ */
+export class BrickDetailBodies implements BrickBodiesBinding {
+  readonly exchange: GPUBuffer;
+  constructor(device: GPUDevice, private readonly parent: BrickEngine, private readonly source: BrickBodiesBinding, readonly frame_m: readonly [number, number, number], readonly h_m: number) {
+    this.exchange = device.createBuffer({ label: "nb-brick.detail rigid exchange (unused)", size: GPU_RIGID_EXCHANGE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  }
+  get openTop() { return this.source.openTop; }
+  get density_kg_m3() { return this.source.density_kg_m3; }
+  get bodies() { return this.source.bodies; }
+  get cuts() { return this.source.cuts; }
+  get motors() { return this.source.motors; }
+  sync(_step: number): BrickBodiesHeader {
+    const h = this.parent.bodiesHeader;
+    if (!h) throw new Error("NB-FLIP detail engine: the parent has rigid bodies but no body header (its sync has not run)");
+    return { count: h.count, flags: h.flags & ~BODY_FLAG.COUPLING, generation: h.generation };
+  }
+  integrate(): undefined { return undefined; }
+  destroy() { this.exchange.destroy(); }
+}
+
 /** The detail engine: the fine brick engine, its allocator on the parent, and its presentation. */
 export class BrickDetail {
-  private constructor(readonly spec: BrickDetailSpec, readonly engine: BrickEngine, readonly alloc: BrickDetailAlloc, readonly presentation: BrickPresentation, readonly surface: BrickDetailSurface) {}
+  private constructor(readonly spec: BrickDetailSpec, readonly engine: BrickEngine, readonly alloc: BrickDetailAlloc, readonly presentation: BrickPresentation, readonly surface: BrickDetailSurface, private readonly bodies?: BrickDetailBodies) {}
 
   static async create(device: GPUDevice, parent: BrickEngine, spec: BrickDetailSpec, build: BrickDetailBuild): Promise<BrickDetail> {
     const s = spec.setup;
     if (Math.abs(s.dt_s - parent.options.dt_s) > 1e-12) throw new Error(`NB-FLIP detail engine: its step ${s.dt_s} s is not the parent's ${parent.options.dt_s} s`);
     const alloc = await BrickDetailAlloc.create(device, parent, spec);
+    const source = parent.options.bodies;
+    if (spec.bodies !== (source !== undefined)) throw new Error(`NB-FLIP detail engine: the scene ${spec.bodies ? "has" : "has no"} rigid bodies but the parent ${source ? "binds" : "binds none"}`);
+    const bodies = source ? new BrickDetailBodies(device, parent, source, s.origin_m, s.h_m) : undefined;
     const engine = await BrickEngine.create(device, {
       lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), ...(s.openSides ? { openSides: true } : {}),
       farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2, capacities: s.capacities, liquid: s.liquid, initial: s.initial, initialVelocity: s.initialVelocity,
@@ -158,6 +202,7 @@ export class BrickDetail {
       fluid: { density_kg_m3: s.density_kg_m3, viscosity_Pa_s: s.viscosity_Pa_s, surfaceTension_N_m: s.surfaceTension_N_m },
       particles: { bandDepth: s.particleBandDepth },
       ...(s.staticMask ? { staticMask: s.staticMask } : {}), ...(s.staticsDeferred ? { staticsDeferred: true } : {}),
+      ...(bodies ? { bodies } : {}),
       detail: spec.layout,
       primeDetail: (buffer, layout) => { alloc.bind(buffer("src"), buffer("dir"), layout); alloc.submit(); },
     });
@@ -167,7 +212,7 @@ export class BrickDetail {
       cells, bricks: s.lattice.map(n => n >> 3) as unknown as [number, number, number], h_m: s.h_m, origin_m: spec.low_m, far_m: spec.farPhi_m,
       mask: { tiles: d.tiles, unit: 4 * d.factor, word: engine.layout.dir.dtl, budget: d.budget },
     }, engine.buffer("dir"));
-    return new BrickDetail(spec, engine, alloc, presentation, surface);
+    return new BrickDetail(spec, engine, alloc, presentation, surface, bodies);
   }
 
   /** The step after the parent's: the mask and the parent's new state, then the fine step (one queue, in order). */
@@ -198,5 +243,5 @@ export class BrickDetail {
   /** The presentation's copy, then its mesh. */
   present(encoder: GPUCommandEncoder) { this.presentation.encode(encoder); this.surface.encode(encoder); }
 
-  destroy() { this.surface.destroy(); this.presentation.destroy(); this.engine.destroy(); this.alloc.destroy(); }
+  destroy() { this.surface.destroy(); this.presentation.destroy(); this.engine.destroy(); this.alloc.destroy(); this.bodies?.destroy(); }
 }

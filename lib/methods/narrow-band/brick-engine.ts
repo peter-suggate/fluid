@@ -346,6 +346,8 @@ export class BrickEngine {
   private readonly external = new Map<string, GPUBuffer>();
   /** The ring's body header of the step being written (A3), from BrickBodiesBinding.sync. */
   private bodyHeader?: BrickBodiesHeader;
+  /** The body header of the last step submitted (a detail engine's bodies follow it, brick-detail.ts). */
+  get bodiesHeader(): BrickBodiesHeader | undefined { return this.bodyHeader; }
   private readonly cfgs = new Map<string, GPUBuffer>();
   private readonly recorded: { part1: Recorded[]; part2: Recorded[] }[] = [];
   private readonly receipts: { buffer: GPUBuffer; busy: boolean }[] = [];

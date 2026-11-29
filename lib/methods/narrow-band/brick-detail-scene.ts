@@ -9,7 +9,9 @@
  * - the solid voxels are the parent's authored edits, scaled by the factor, a kind that carries cells resampled
  *   (SolidPatchKind.resized). They are the same document patches, so a live voxel edit reaches both engines through
  *   the same SolidWorld fold;
- * - sources, drops, bodies, regions and the parent's authored pools are the parent's alone.
+ * - sources, drops, regions and the parent's authored pools are the parent's alone;
+ * - the rigid bodies are the parent's (it integrates them): the fine scene has none of its own, and the fine engine
+ *   binds the parent's rigid state as solids (brick-detail.ts BrickDetailBodies).
  * Anything the fine engine cannot carry is a gap, explicit (brickDetailSceneGaps).
  */
 import type { SceneDescription } from "../../core/model";
@@ -25,7 +27,6 @@ export function brickDetailSceneGaps(scene: SceneDescription): string[] {
   if (scene.container.walls === "none") gaps.push(`${where}: an open world`);
   if (scene.terrain) gaps.push(`${where}: a terrain`);
   if (scene.solidBoundary && scene.solidBoundary.collision !== "voxels") gaps.push(`${where}: a procedural boundary`);
-  if ((scene.rigidBodies?.length ?? 0) > 0) gaps.push(`${where}: rigid bodies`);
   return gaps;
 }
 
