@@ -101,6 +101,9 @@ export interface BrickEngineOptions {
   /** The static voxel mask (brick-static.wgsl.ts brickStaticMask: its words and walls), bound as `solid` and stamped
    * by solidStamp (M3). Absent: the box rule alone, no binding, no stamp. */
   readonly staticMask?: BrickStaticMaskBinding;
+  /** The tiered boot's set, when the caller has it (BrickSceneSetup.bootBricks and bootPages, brickInitialLiquid): it
+   * is bootTieredSet of these options, which takes minutes on a vast lake, so the engine does not compute it again. */
+  readonly bootSet?: { readonly bricks: readonly number[]; readonly pages: readonly number[] };
   /** With staticMask: no cell is solid at the build, so the boot and every step run the plain schedule (the dam's
    * stages, operator and pressure: no static stage, no K slot work), and the statics schedule is compiled beside it and
    * taken at the first restampStatics (a first voxel stroke is a live edit like any other, never a rebuild). */
@@ -620,7 +623,7 @@ export class BrickEngine {
     const stages = stagesFor(mask !== undefined && !deferred);
     validateBrickStages(stages);
     // The boot's candidates (an f-long list): tiered, bootTieredSet's bricks and page-only keys; all-h, bootBricks.
-    const boot = stages.tiered === true ? bootTieredSet(options) : { bricks: bootBricks(options), pages: [] };
+    const boot = stages.tiered === true ? options.bootSet ?? bootTieredSet(options) : { bricks: bootBricks(options), pages: [] };
     const initial = boot.bricks;
     if (initial.length > layout.cap.f) throw new Error(`Brick engine: the initial liquid needs ${initial.length} F bricks, over scene.fluid.brickPools.f = ${layout.cap.f}`);
     if (initial.length + boot.pages.length > layout.cap.f) throw new Error(`Brick engine: the boot's ${initial.length} bricks and ${boot.pages.length} page-only candidates overrun its candidate list (scene.fluid.brickPools.f = ${layout.cap.f})`);

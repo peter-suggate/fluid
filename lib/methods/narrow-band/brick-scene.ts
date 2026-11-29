@@ -24,10 +24,10 @@ import { brickRigidBodyGaps } from "./bodies-host";
 import type { BrickInitialPhi, BrickLiquidBox, Vec3 } from "./brick-engine";
 import { BRICK_STATIC_EDIT_K, brickStaticCutBricks, brickStaticMask } from "./brick-static.wgsl";
 import type { SolidOccupancyMask } from "../../core/solid-occupancy-mask";
-import { bootParticleCount, brickInitialLiquid, brickInitialVelocity } from "./brick-initial";
+import { bootParticleCount, brickInitialForm, brickInitialVelocity } from "./brick-initial";
 import { brickBoxBricks, brickSources, type BrickDrop, type BrickSources } from "./brick-source";
 import { integratedInflowVolume } from "../../core/inflow-boundary";
-import { BRICK_BOOT_BAND, bootPhiAt, type BrickEngineOptions } from "./brick-engine";
+import { BRICK_BOOT_BAND, bootPhiAt, bootTieredSet, type BrickEngineOptions } from "./brick-engine";
 
 /** The air an open top keeps above the container's pages, in cells: one page. */
 export const BRICK_OPEN_TOP_HEADROOM = 32;
@@ -66,7 +66,8 @@ export interface BrickSceneSetup {
   readonly liquid: readonly BrickLiquidBox[];
   /** ... or the page table of the old engine's t = 0 φ (brick-initial.ts; `liquid` then empty). */
   readonly initial?: BrickInitialPhi;
-  /** The boot's F bricks and tiered page-only candidates (brick-initial.ts brickInitialLiquid), for the pool rule. */
+  /** The boot's F bricks and tiered page-only candidates (bootTieredSet with the engine's options), for the pool rule
+   * and the engine (BrickEngineOptions.bootSet). */
   readonly bootBricks?: readonly number[];
   readonly bootPages?: readonly number[];
   /** The liquid's initial velocity on its tiles (brick-initial.ts brickInitialVelocity); absent at rest. */
@@ -163,8 +164,10 @@ export function brickSceneSetup(scene: SceneDescription, values: Readonly<Record
   if (terrain && (terrain.columns[0] !== walls[0] || terrain.columns[1] !== walls[2])) return { gaps: [...gaps, `the terrain's ${terrain.columns.join("x")} columns are not the container's ${walls[0]}x${walls[2]}`] };
   // The procedural boundary (brick-boundary.wgsl.ts): the old engine's image, solid at the build (never deferred).
   const boundary = brickBoundaryImage(scene);
-  // The boot's set reads the solids' presence (bootTieredSet's shape test), as the engine's own does.
-  const start = brickInitialLiquid(scene, { lattice: L, ...inBox, farPhi, h_m: hs[0]!, dt_s: dt!, gravity_mps2: [g.x, g.y, g.z], staticMask, staticsDeferred: staticMask.empty && !terrain && !boundary, terrain, boundary, bodies: (scene.rigidBodies?.length ?? 0) > 0 ? true : undefined });
+  // The boot's set (bootTieredSet), once: the engine takes it (BrickEngineOptions.bootSet) with these same options (its
+  // box, sources and solids; the shape test reads the solids' presence), so a vast lake computes it once, not twice.
+  const form = brickInitialForm(scene, { lattice: L, ...inBox, farPhi, h_m: hs[0]! });
+  const start = { ...form, ...bootTieredSet({ lattice: L, ...(box ? { box } : {}), farPhi, ...form, dt_s: dt!, h_m: hs[0]!, gravity_mps2: [g.x, g.y, g.z], ...(sources ? { sources } : {}), staticMask, staticsDeferred: staticMask.empty && !terrain && !boundary, terrain, boundary, bodies: (scene.rigidBodies?.length ?? 0) > 0 ? true : undefined }) };
   // Pools: the scene's authored brickPools, else the sizing rule (brickPoolRule) from the boot. Either way they are fixed:
   // an overrun latches FAIL.POOL / PARTICLES and is never grown.
   const extent = brickSourcesExtent(brickInitialExtent({ lattice: L, ...inBox, farPhi, liquid: start.liquid, initial: start.initial }), sources, B ?? L);

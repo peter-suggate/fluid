@@ -209,6 +209,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
       particles: { bandDepth: s.particleBandDepth },
       ...(rigid ? { bodies: rigid } : {}),
       ...(s.staticMask ? { staticMask: s.staticMask } : {}), ...(s.staticsDeferred ? { staticsDeferred: true } : {}), ...(s.terrain ? { terrain: s.terrain } : {}), ...(s.boundary ? { boundary: s.boundary } : {}),
+      ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}),
     });
     const presentation = await BrickPresentation.create(engine, options.farPhi_m, options.setup.presentCells);
     const details: BrickDetail[] = [];

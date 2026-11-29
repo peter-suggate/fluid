@@ -117,9 +117,14 @@ function containerCells(scene: SceneDescription, box: Vec3): Vec3 {
 }
 
 export function brickInitialLiquid(scene: SceneDescription, o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "h_m" | "dt_s" | "gravity_mps2"> & BootStatics): BrickInitialLiquid {
-  const box = o.box ?? o.lattice;
-  const form = closedFormLiquid(scene) ? { liquid: [closedFormBox(scene, containerCells(scene, box))] } : { liquid: [], initial: brickInitialPhi(scene, o.lattice, o.h_m, o.farPhi, box) };
+  const form = brickInitialForm(scene, o);
   return { ...form, ...bootTieredSet({ ...o, ...form }) };
+}
+
+/** The scene's initial liquid alone (brickInitialLiquid without the boot's set): the closed form or the page table. */
+export function brickInitialForm(scene: SceneDescription, o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "h_m">): Pick<BrickInitialLiquid, "liquid" | "initial"> {
+  const box = o.box ?? o.lattice;
+  return closedFormLiquid(scene) ? { liquid: [closedFormBox(scene, containerCells(scene, box))] } : { liquid: [], initial: brickInitialPhi(scene, o.lattice, o.h_m, o.farPhi, box) };
 }
 
 /**
