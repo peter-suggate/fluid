@@ -65,8 +65,10 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context =>
   const both: BrickDispatch = tiered ? { indirect: ARGS.FC_G1 } : all;
   // Still-tank A: the passes that skip the STILL pages (F_ALL's bricks, then C_ACT's pages; C_ACT's pages).
   const bothAct: BrickDispatch = tiered ? { indirect: ARGS.FCA_G1 } : all, pagesAct = list(LIST.C_ACT, "G1");
+  // Deep hold (M3a): the C level set and the 4h seeds skip the DEEP pages too (C_LS: C_ACT less DEEP).
+  const pagesLS = list(LIST.C_LS, "G1");
   const c = tiered ? levelSetCoarseKernels(L, F) : undefined;
-  const lcDispatch = (g: (typeof LC_GROUPS)[keyof typeof LC_GROUPS]): BrickDispatch => (typeof g === "string" ? list(LIST.C_ACT, g) : g);
+  const lcDispatch = (g: (typeof LC_GROUPS)[keyof typeof LC_GROUPS]): BrickDispatch => (typeof g === "string" ? list(LIST.C_LS, g) : g);
   const coarse = (kernel: keyof typeof LC_GROUPS): BrickPlacement[] => c ? [{ kernel: c[kernel], dispatch: lcDispatch(LC_GROUPS[kernel]), z: 0, w: 0 }] : [];
   // lcRetire's split: its listed vertices' count, then their build (levelset-coarse.wgsl.ts lcRetireLong).
   const retire: BrickPlacement[] = c ? [...coarse("lcRetire"), { kernel: c.lcRetireArgs, dispatch: { direct: [1, 1, 1] }, z: 0, w: 0 }, { kernel: c.lcRetireLong, dispatch: { indirect: LC_RETIRE_ARGS }, z: 0, w: 0 }] : [];
@@ -74,12 +76,12 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context =>
   const records: BrickDispatch = { indirect: P_ARGS_RECORDS };
   const at = (kernel: BrickKernel, dispatch: BrickDispatch, z = 0, w = 0): BrickPlacement => ({ kernel, dispatch, z, w });
   const args = (z: number, w: number) => at(p.pArgs, { direct: [1, 1, 1] }, z, w);
-  const ext4 = tiered ? [at(v.uExt4Seed, { indirect: ARGS.C_ACT4_G1 }), at(v.uExt4, pagesAct)] : [];
+  const ext4 = tiered ? [at(v.uExt4Seed, { indirect: ARGS.C_LS4_G1 }), at(v.uExt4, pagesAct)] : [];
   // Tiered, the samplers' caches of this step's opening state (after the head's transfer, before pMove; at the kick,
   // after the extension, before the seeding).
   const cache = v.uCache ? [at(v.uCache, all), ...(v.uCache4 ? [at(v.uCache4, pages)] : [])] : [];
   // Tiered, lDilateC first: the round's sources and x and y passes at the tiles no F slot holds (DIL4).
-  const dilate = (round: 1 | 2) => [...(l.lDilateC ? [at(l.lDilateC, pagesAct, 0, round)] : []), ...[0, 1, 2].map(pass => at(l.lDilate, all8, pass, round))];
+  const dilate = (round: 1 | 2) => [...(l.lDilateC ? [at(l.lDilateC, pagesLS, 0, round)] : []), ...[0, 1, 2].map(pass => at(l.lDilate, all8, pass, round))];
   const near = [0, 1, 2].map(pass => at(l.lNear, all, pass));
   const rebin = (z: number) => [at(p.pScan, all, z), at(p.pScatter, records, z), at(p.pTiles, all, z)];
   // Tiered, lResolve after each writer of a non-owned vertex's value (fluid-grid.wgsl.ts FG_PHI_WGSL): the set

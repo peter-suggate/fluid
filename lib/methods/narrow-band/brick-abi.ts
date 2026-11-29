@@ -134,6 +134,11 @@ export const F_CLASS = {
   /** Still-tank A: STILL at this setLists and the one before (head k: part 2 of step k - 1, whose writes it gated), so
    * nothing has written the page's faces or φ since the last certificate: certCoarse and certError keep its words. */
   HELD: 1 << 11,
+  /** Deep hold (lane L4, M3a; a C record): regionStill's deep page. Its ±4-tile hood is interior liquid or a closed wall
+   * (no surface, solid, h tile or F brick there) and its 16h cells' 4h faces are linear between their planes 0 and 4
+   * (the BULK16 velocity test), for DEEP_DWELL heads to enter, at twice the threshold to stay. Its velocity stays live
+   * (C_ACT); its level set and its seeds' sweep hold (off C_LS), and the census and the certificate keep its words. */
+  DEEP: 1 << 12,
   /** P (A2): NEAR_BODY last step, kept one step so the clean-up pass clears the body's cut. */
   BODY_WAS: 1 << 24,
   ENTERING: 1 << 30, LEAVING: 2 ** 31,
@@ -164,22 +169,26 @@ export const LIST = {
    * advection, transfer and extension, the census and the certificate) runs over this list; the solve, the gravity and
    * the projection still span C_ALL (the old COLD freeze: the root pressure spans frozen regions). */
   C_ACT: 18,
+  /** The level-set pages (deep hold, M3a): C_ACT less the DEEP pages. The C level set (lcAdvect, lcCouple, lcRetire,
+   * lcClear, lcPublish, lDilateC) and the 4h extension's seeds (uExt4Seed) run over it; uExt4 stays on C_ACT. */
+  C_LS: 19,
 } as const;
 export const LIST_SLOTS = 32;
 export type ListName = keyof typeof LIST;
-const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k === 18 ? "C" : "F";
-/** The last list index with entries (C_ACT); list slots above it have capacity 0. */
-const LAST_LIST = 18;
+const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k === 18 || k === 19 ? "C" : "F";
+/** The last list index with entries (C_LS); list slots above it have capacity 0. */
+const LAST_LIST = 19;
 
 /** Indirect arguments: 12 words a list (G1, G8, G64, X8: eight workgroups an entry), then FC_* at 384 (F_ALL's bricks, then
  * C_ALL's pages), FA_* at 400 (F_ACT's bricks, then C_ALL's pages) and FCA_* at 412 (F_ALL's bricks, then C_ACT's
  * pages), FCA2_G1 at 421 (C_ACT's pages twice, then F_ALL's bricks: uAdvect's and uTransfer's pages first, a page over two
  * workgroups), C_ACT4_G1 at 424 (C_ACT's pages four times: uExt4Seed, a page over four workgroups) and C_ALL2_G1
  * at 427 (C_ALL's pages twice: pressureRowsC, a page over two) and C_ACT2_G1 at 430 (C_ACT's pages twice: lcAdvect,
- * a page over two workgroups of four z planes). Lanes: P from 512, F from 2048. */
-export const ARGS = { PER_LIST: 12, G1: 0, G8: 3, G64: 6, X8: 9, FC_G1: 384, FC_G8: 387, FC_G64: 390, XFER_G1: 396, FA_G1: 400, FA_G8: 403, FA_G64: 406, FCA_G1: 412, FCA_G8: 415, FCA_G64: 418, FCA2_G1: 421, C_ACT4_G1: 424, C_ALL2_G1: 427, C_ACT2_G1: 430, LANE_P: 512, LANE_F: 2048, WORDS: 4096 } as const;
+ * a page over two workgroups of four z planes), C_LS2_G1 at 433 and C_LS4_G1 at 436 (C_LS's pages twice and four times:
+ * lcAdvect and uExt4Seed on the level-set pages). Lanes: P from 512, F from 2048. */
+export const ARGS = { PER_LIST: 12, G1: 0, G8: 3, G64: 6, X8: 9, FC_G1: 384, FC_G8: 387, FC_G64: 390, XFER_G1: 396, FA_G1: 400, FA_G8: 403, FA_G64: 406, FCA_G1: 412, FCA_G8: 415, FCA_G64: 418, FCA2_G1: 421, C_ACT4_G1: 424, C_ALL2_G1: 427, C_ACT2_G1: 430, C_LS2_G1: 433, C_LS4_G1: 436, LANE_P: 512, LANE_F: 2048, WORDS: 4096 } as const;
 /** The end of the list arguments a stage may dispatch from, below the lanes' regions (the last triple's last word + 1). */
-export const ARGS_LIST_END = ARGS.C_ACT2_G1 + 3;
+export const ARGS_LIST_END = ARGS.C_LS4_G1 + 3;
 
 /**
  * The active class (brick-abi.md §5.5), a word an F slot (set region ACT):

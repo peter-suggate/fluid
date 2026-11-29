@@ -163,8 +163,9 @@ test("the redistance's crossings are open cells outside body bricks (arenaCross:
 // eddd223e moved lDilateC's dispatch to C_ACT (pagesAct) but left its count and slots on C_ALL: with STILL pages
 // (C_ACT < C_ALL) it ran C_ALL's first |C_ACT| entries. Every list placement's C pages are the list its dispatch
 // counts: a kernel on a C_ACT word (C_ACT's own, FCA, FCA2, C_ACT4, C_ACT2) reads C_ACT's count and slots only, one on a
-// C_ALL word (C_ALL's own, FC, FA, C_ALL2) C_ALL's only.
-test("every tiered fluid placement reads the C list its dispatch counts (C_ACT or C_ALL)", () => {
+// C_LS word (C_LS's own, C_LS2, C_LS4: the deep hold's level-set pages) C_LS's only, one on a C_ALL word (C_ALL's own,
+// FC, FA, C_ALL2) C_ALL's only.
+test("every tiered fluid placement reads the C list its dispatch counts (C_ACT, C_LS or C_ALL)", () => {
   const L = new BrickLayout({ lattice: [128, 128, 128], f: 600, c: 40, b: 0, k: 0, particles: 1 << 16 });
   const stages = fluidStagesAt(true)({ layout: L, values: { volumeControlSeconds: 0 }, fluid: { viscosity_Pa_s: 1e-3, density_kg_m3: 1000, surfaceTension_N_m: 0 } } as never);
   type P = { kernel: { label: string; code: string }; dispatch: { indirect?: number } };
@@ -172,17 +173,18 @@ test("every tiered fluid placement reads the C list its dispatch counts (C_ACT o
   const all = [...s.move, ...s.rebin, ...s.levelSet, ...s.velocity, ...s.tail, ...s.boot, ...s.kick.force, ...s.kick.after, ...s.kick.seed];
   const span = (from: number, n: number) => (w: number) => w >= from && w < from + n;
   const act = [span(ARGS.PER_LIST * LIST.C_ACT, ARGS.PER_LIST), span(ARGS.FCA_G1, 9), span(ARGS.FCA2_G1, 3), span(ARGS.C_ACT4_G1, 3), span(ARGS.C_ACT2_G1, 3)];
+  const ls = [span(ARGS.PER_LIST * LIST.C_LS, ARGS.PER_LIST), span(ARGS.C_LS2_G1, 3), span(ARGS.C_LS4_G1, 3)];
   const whole = [span(ARGS.PER_LIST * LIST.C_ALL, ARGS.PER_LIST), span(ARGS.FC_G1, 9), span(ARGS.FA_G1, 9), span(ARGS.C_ALL2_G1, 3)];
   const seen = new Set<string>();
   for (const p of all) {
     const w = p.dispatch.indirect;
     if (w === undefined) continue;
-    const want = act.some(f => f(w)) ? "C_ACT" : whole.some(f => f(w)) ? "C_ALL" : undefined;
+    const want = act.some(f => f(w)) ? "C_ACT" : ls.some(f => f(w)) ? "C_LS" : whole.some(f => f(w)) ? "C_ALL" : undefined;
     if (!want) continue;
-    const reads = new Set([...p.kernel.code.matchAll(/nbList(?:Count|Slot)\(NB_LIST_(C_ALL|C_ACT)\b/g)].map(m => m[1]));
+    const reads = new Set([...p.kernel.code.matchAll(/nbList(?:Count|Slot)\(NB_LIST_(C_ALL|C_ACT|C_LS)\b/g)].map(m => m[1]));
     assert.deepEqual([...reads], [want], `${p.kernel.label} (args word ${w}) reads ${[...reads].join(", ") || "no C list"}, its dispatch counts ${want}`);
     seen.add(`${p.kernel.label}:${want}`);
   }
-  for (const l of ["lDilateC", "uExt4Seed", "uExt4", "uAdvect", "uTransfer", "uViscous", "lcAdvect", "lcCouple", "lcRetire", "lcClear", "lcPublish"])
-    assert.ok(seen.has(`${l}:C_ACT`), `${l} is on a C_ACT word`);
+  for (const l of ["uExt4", "uAdvect", "uTransfer", "uViscous"]) assert.ok(seen.has(`${l}:C_ACT`), `${l} is on a C_ACT word`);
+  for (const l of ["lDilateC", "uExt4Seed", "lcAdvect", "lcCouple", "lcRetire", "lcClear", "lcPublish"]) assert.ok(seen.has(`${l}:C_LS`), `${l} is on a C_LS word`);
 });

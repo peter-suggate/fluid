@@ -166,6 +166,9 @@ export const RG = {
   MODE: 12, GEN: 13, OWN: 14, CKEY: 16, VEL: 17, RATE: 23, ACCEL: 24, ERROR: 25, RELEVANT: 26, CLASS: 27, FINE: 28, PAGES: 29,
   /** Still-tank A: pressureProjectC's largest discarded correction (f32 m/s) of a STILL page's region, last step. */
   FROZEN: 30,
+  /** Deep hold (M3a): bit 0 regionHeat's interior bit (every lattice tile of the region resident, 4h, open, all eight
+   * C corners under 0, no F brick); bits 8..15 of a page's region 0 regionStill's dwell (heads the page passed). */
+  HOOD: 31,
   WORDS: 32,
 } as const;
 /** The lane buffers setCensus binds: `census`, CENSUS.STRIDE words a C slot. */
@@ -1578,6 +1581,8 @@ fn cqBound(owner:u32,axis:u32,anchor:vec3i){
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
   if(lane==0u){
     wgFlag=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));atomicStore(&wgReach,0u);atomicStore(&wgCrossing,0u);
+    // Deep hold (M3a): a DEEP page keeps its stored words (regionStill folds its reach).
+    if(wgFlag!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){wgFlag=0u;}
     // A slab whose four regions all replay (regionDeep, cfg.w = 1) keeps its stored words.
     if(wgFlag!=0u&&cfg.w==1u){
       let at=rgAt(nbListSlot(NB_LIST_C_ALL,e),4u*((r>>2u)&1u));var whole=true;
@@ -1679,7 +1684,7 @@ var<workgroup> boundFours:array<u32,48>;
 fn ncIdentityKeys()->array<u32,6>{return array<u32,6>(0xffffffffu,0xffffffffu,0xffffffffu,0u,0u,0u);}
 var<workgroup> wgGo:u32;
 @compute @workgroup_size(64) fn censusCubes(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
-  let g=nbGroup(wid);if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_C_ALL));}if(workgroupUniformLoad(&wgGo)==0u){return;}
+  let g=nbGroup(wid);if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_C_ALL));if(wgGo!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,g),NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,g);let o=NC_S*cs;
   var keys=ncIdentityKeys();
   let c=vec3u(lane&3u,(lane>>2u)&3u,lane>>4u);
@@ -1740,7 +1745,7 @@ fn ciTile(cs:u32,i:u32,lane:u32){
 @compute @workgroup_size(64) fn censusImportance(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
-  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));}if(workgroupUniformLoad(&wgGo)==0u){return;}
+  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));if(wgGo!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,e);let o=NC_S*cs;
   if(lane<2u){atomicStore(&wgReq[lane],0u);atomicStore(&wgMov[lane],0u);}
   if(lane==0u){atomicStore(&wgRequired,0u);}
@@ -2011,7 +2016,7 @@ var<workgroup> wgGo:u32;
 @compute @workgroup_size(64) fn censusDecide(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
-  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));}if(workgroupUniformLoad(&wgGo)==0u){return;}
+  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));if(wgGo!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,e);
   if(lane<2u){atomicStore(&wgWant[lane],0u);atomicStore(&wgDec[lane],0u);atomicStore(&wgStat[lane],0u);atomicStore(&wgCalm[lane],0u);}
   if(lane<4u){atomicStore(&wgCount[lane],0u);}
@@ -2131,9 +2136,12 @@ fn rpMoved4(cs:u32,i:u32)->bool{
 @compute @workgroup_size(64) fn regionDeep(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
-  if(lane==0u){wgFlag=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));}
-  if(workgroupUniformLoad(&wgFlag)==0u){return;}
+  if(lane==0u){wgFlag=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));if(wgFlag!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){wgFlag=3u;}}
+  let go=workgroupUniformLoad(&wgFlag);
+  if(go==0u){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,e);let at=rgAt(cs,r);let i=rgTile(r,lane);let h=nbTileH(cs,i);
+  // Deep hold (M3a): a DEEP page's census words stand (no mode, no key check); its regions take the deep pass alone.
+  if(go==3u){if(lane==0u&&rgInLattice(rgCoord(cs,r))){rgDeep(cs,r,true);}return;}
   if(lane<2u){atomicStore(&rpOwn[lane],0u);}
   if(lane==0u){atomicStore(&rpStale,0u);atomicStore(&rpFine,0u);atomicStore(&wgReach,0u);atomicStore(&wgCrossing,0u);}
   workgroupBarrier();

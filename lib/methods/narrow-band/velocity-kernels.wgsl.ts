@@ -307,6 +307,21 @@ fn x4Support(t:vec3i)->bool{
  return false;
 }
 `;
+// uExt4Seed's seed word of a face from its value and whether it is a source (closed: -1; a source: 0; else 1e20 where
+// the tile below is supported, -1 elsewhere), and the seed of a face between two 4h tiles (uExt4Seed's light branch;
+// uExt4's deep fast path computes its page's seeds with it).
+const X4_CLOSE_WGSL = /* wgsl */`
+fn x4Close(T:vec3i,a:u32,value:vec2f,source:bool)->vec3f{
+ if(!fgFaceOpen(4*T,a)){return vec3f(value,-1.0);}
+ if(source){return vec3f(value,0.0);}
+ return vec3f(value,select(-1.0,1e+20,x4Support(T-fgUnit(a))));
+}
+fn x4SeedCoarse(T:vec3i,a:u32)->vec3f{
+ let O=T-fgUnit(a);
+ if(!foTileInLattice(O)||fgTileCSlot(O)==NB_NONE){return vec3f(0.0,0.0,-1.0);}
+ return x4Close(T,a,vec2f(foUCFace(T,a),foPCFace(T,a)),vLiquidOwner(4*O)||vLiquidOwner(4*T));
+}
+`;
 
 /** The fluid's constants the forces apply: dynamic viscosity (Pa s; 0 inviscid), density (kg/m^3) and surface
  * tension (N/m; 0 or absent for none); the volume control's gain (1/s, 1 / the control time; 0 or absent for none). */
@@ -1101,13 +1116,7 @@ fn fsBit4(k:u32)->vec3i{return vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u));}`);
   // uExt4Seed (ufxR's restriction, V_EXT4_WGSL): a workgroup a C page, a lane two tiles' three faces; a face with an
   // h owner either side is listed and spread over 16 lanes. It reads the directory: a page's 6^3-brick owner window
   // (1944 staged entries) measured 3.2 ms slower on the dam's frozen state.
-  const uExt4Seed = k("uExt4Seed", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRO, FB.fcell, FB.fext4], base + V_EXT4_WGSL + V_LIQUID_WGSL + /* wgsl */`
-// The seed's word from the face's value and whether it is a source.
-fn x4Close(T:vec3i,a:u32,value:vec2f,source:bool)->vec3f{
- if(!fgFaceOpen(4*T,a)){return vec3f(value,-1.0);}
- if(source){return vec3f(value,0.0);}
- return vec3f(value,select(-1.0,1e+20,x4Support(T-fgUnit(a))));
-}
+  const uExt4Seed = k("uExt4Seed", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRO, FB.fcell, FB.fext4], base + V_EXT4_WGSL + V_LIQUID_WGSL + X4_CLOSE_WGSL + /* wgsl */`
 // The faces with an h owner either side (j | a << 9), whose 16 subfaces' liquid tests were the kernel's cost: listed,
 // then 16 lanes a face (seep S2p's spread of an interface face), each lane one subface's two faces and liquid test,
 // and the face's lane sums them in the subface order.
@@ -1121,18 +1130,15 @@ var<workgroup> wSubLiquid:array<u32,128>;
 var<workgroup> sCount:u32;
 @compute @workgroup_size(128) fn uExt4Seed(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
  let g=nbGroup(wid);
- if(lid==0u){sCount=4u*nbListCount(NB_LIST_C_ACT);}
+ if(lid==0u){sCount=4u*nbListCount(NB_LIST_C_LS);}
  if(g>=workgroupUniformLoad(&sCount)){return;}
- let slot=nbListSlot(NB_LIST_C_ACT,g/4u);let P=nbCOrigin(slot)>>vec3u(2u);
+ let slot=nbListSlot(NB_LIST_C_LS,g/4u);let P=nbCOrigin(slot)>>vec3u(2u);
  {
   let j=lid+128u*(g%4u);let T=P+vec3i(i32(j&7u),i32((j>>3u)&7u),i32(j>>6u));
   for(var a=0u;a<3u;a++){
    let O=T-fgUnit(a);
    if(!foTileInLattice(O)||fgTileCSlot(O)==NB_NONE){x4Store(slot,0u,j,a,vec3f(0.0,0.0,-1.0));continue;}
-   if(!foTileOwnerH(O)&&!foTileOwnerH(T)){
-    let value=vec2f(foUCFace(T,a),foPCFace(T,a));
-    x4Store(slot,0u,j,a,x4Close(T,a,value,vLiquidOwner(4*O)||vLiquidOwner(4*T)));continue;
-   }
+   if(!foTileOwnerH(O)&&!foTileOwnerH(T)){x4Store(slot,0u,j,a,x4SeedCoarse(T,a));continue;}
    wHeavy[atomicAdd(&wHeavies,1u)]=j|(a<<9u);
   }
  }
@@ -1161,13 +1167,18 @@ var<workgroup> sCount:u32;
 }`);
 
   // uExt4 (ufx4 and ufxPublish4, V_EXT4_WGSL): a workgroup a C page, a lane a tile, the 12^3 window of faces.
-  const uExt4 = k("uExt4", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRO, FB.fcell, FB.fext4], base + nbfExtensionWGSL.replace("alias UfxV=f32;", "alias UfxV=vec2f;") + V_CADDR_WGSL + V_EXT4_WGSL + V_LIQUID_WGSL + /* wgsl */`
+  // Deep hold (M3a): a DEEP page (off C_LS, so uExt4Seed did not seed it) takes its seeds here (x4SeedCoarse, every
+  // face between two 4h tiles: its hood holds no h tile), stores them as uExt4Seed would, and where none is a
+  // supported non-source (seed distance > 0) its state is its seeds, as the sweep leaves every face at distance <= 0.
+  // Else it sweeps them as any flagged page. An h owner beside a DEEP page's face fails (the hood rules it out).
+  const uExt4 = k("uExt4", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRO, FB.fcell, FB.fext4], base + nbfExtensionWGSL.replace("alias UfxV=f32;", "alias UfxV=vec2f;") + V_CADDR_WGSL + V_EXT4_WGSL + V_LIQUID_WGSL + X4_CLOSE_WGSL + /* wgsl */`
 var<workgroup> wV:array<vec2f,1728>;
 var<workgroup> wD:array<f32,1728>;
 var<workgroup> wPage:array<u32,27>;
 var<workgroup> wFlag:atomic<u32>;
 var<workgroup> sFlag:u32;
 var<workgroup> sCount:u32;
+var<workgroup> sDeep:u32;
 var<private> yPage:vec3i;
 fn yCell(k:u32)->vec3i{return vec3i(vec3u(k%12u,(k/12u)%12u,k/144u))-vec3i(2);}
 fn yInset(j:u32)->vec3i{return vec3i(vec3u(j%10u,(j/10u)%10u,j/100u))-vec3i(1);}
@@ -1195,11 +1206,19 @@ fn ySeed(T:vec3i,a:u32)->vec3f{
   var cs=NB_NONE;if(all(pg>=vec3i(0))&&all(32*pg<=NB_LATTICE)){cs=nbCSlotOfPage(pg);}
   wPage[lid]=cs;
  }
- if(x4Support(T)){atomicOr(&wFlag,1u);}
+ if(lid==0u){sDeep=select(0u,1u,(nbCRec(slot,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u);}
+ let deep=workgroupUniformLoad(&sDeep)!=0u;
+ var state:array<vec3f,3>;
+ if(deep){
+  for(var a=0u;a<3u;a++){
+   if(foTileOwnerH(T)||foTileOwnerH(T-fgUnit(a))){nbFail(NB_FAIL_UNSUPPORTED,0x44450001u);}
+   state[a]=x4SeedCoarse(T,a);x4Store(slot,0u,j,a,state[a]);if(state[a].z>0.0){atomicOr(&wFlag,1u);}
+  }
+  storageBarrier();
+ }else if(x4Support(T)){atomicOr(&wFlag,1u);}
  workgroupBarrier();
  if(lid==0u){sFlag=atomicLoad(&wFlag);}
  let flagged=workgroupUniformLoad(&sFlag)!=0u;
- var state:array<vec3f,3>;
  if(flagged){
   for(var a=0u;a<3u;a++){
    for(var r=0u;r<4u;r++){let k=lid+512u*r;if(k<1728u){let s=ySeed(P+yCell(k),a);wV[k]=s.xy;wD[k]=s.z;}}
@@ -1212,7 +1231,7 @@ fn ySeed(T:vec3i,a:u32)->vec3f{
    let s=ySweepAt(nbLocalCoord(j),h4);state[a]=vec3f(s.v,s.d);
    workgroupBarrier();
   }
- }else{for(var a=0u;a<3u;a++){state[a]=x4Load(slot,0u,j,a);}}
+ }else if(!deep){for(var a=0u;a<3u;a++){state[a]=x4Load(slot,0u,j,a);}}
  for(var a=0u;a<3u;a++){
   let s=state[a];x4Store(slot,1u,j,a,s);
   if(vcFace(T,a)){vel[vcAt(NB_VEL_C_US0,slot,a,j)]=s.x;vel[vcAt(NB_VEL_C_UP0,slot,a,j)]=s.x-s.y;continue;}
