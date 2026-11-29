@@ -1777,8 +1777,14 @@ fn cdHeld(t:vec3i)->bool{return all(t>=vec3i(${hold.lo.join(",")}))&&all(t<vec3i
 // stamp's own test (pbBrickCandidates) takes, at the boot's census as at every head's: the census reads the ring slot's
 // bodies itself. A tile is held when one of the bricks of its 27 tiles is such a brick, or one of the 27 is marked
 // (pbBrickMarkTile). The one-tile ring is the travel margin of a body that moves less than 4h before the next census.
-fn cdBodyHeld(t:vec3i)->bool{
+// Lane E (2026-11-29): the ring only where it can matter (ring): a band or liquid tile (the operator latches a body
+// brick beside a wet 4h tile, 0xa5), or near a moving body. A static body's dry ring tile no step's liquid reaches
+// (not band) holds nothing a body couples to; the old engine marked live tiles only (umTileLive). The tile itself (its
+// brick a body brick, or it marked) is held whatever: every tile of a stamped brick is h (the operator's latch).${tiered ? `
+fn cdTileLiquid(t:vec3i)->bool{for(var k=0u;k<8u;k++){if(cdCornerPhi(t+vec3i(vec3u(k&1u,(k>>1u)&1u,k>>2u)))<0.0){return true;}}return false;}` : ""}
+fn cdBodyHeld(t:vec3i,ring:bool)->bool{
   if(!pbBrickBodiesOn()){return false;}
+  var moving=false;
   let rlo=(t-vec3i(1))>>vec3u(1u);
   // Each body's first test of both rules (pbBrickCandidates' sphere and reach against a brick's box, pbBodyMarkTile's
   // against a tile's), taken once on the union box of the 8 bricks and of the 27 tiles: a body farther than its bound
@@ -1792,12 +1798,14 @@ fn cdBodyHeld(t:vec3i)->bool{
   for(var i=0u;i<pbBodyCount();i++){
     let b=bodies[i];let c=b.positionShape.xyz;let radius=max(b.dimensions.w,0.0);
     let reach=length(2.0*h)+cell+(length(b.linearVelocity.xyz)+length(b.angularVelocity.xyz)*radius)*horizon;
-    if(b.positionShape.w<0.0||!(distance(clamp(c,blo,bhi),c)>CD_SLACK*(radius+reach))){nearB=true;}
+    if(b.positionShape.w<0.0||!(distance(clamp(c,blo,bhi),c)>CD_SLACK*(radius+reach))){nearB=true;if(length(b.linearVelocity.xyz)+length(b.angularVelocity.xyz)*radius>0.0){moving=true;}}
     let travel=length(b.linearVelocity.xyz)*horizon;
     if(!(distance(clamp(c,tlo,thi),c)>CD_SLACK*(radius+travel+cell))){nearT=true;}
   }
+  let wide=ring||moving;
   for(var n=0u;n<8u;n++){
     let nb=rlo+vec3i(i32(n&1u),i32((n>>1u)&1u),i32(n>>2u));if(!nbBrickInRange(nb)){continue;}
+    if(!wide&&any(nb!=(t>>vec3u(1u)))){continue;}
     let s=nbFSlotOfBrick(nb);
     if(s<NB_SEAM&&(nbFRec(s,NB_REC_CLASS)&(NB_CLASS_NEAR_BODY|NB_CLASS_BODY_WAS))!=0u){return true;}
     if(nearB&&nbInLattice(8*nb)&&pbBrickCandidates(8*nb)!=0u){return true;}
@@ -1806,6 +1814,7 @@ fn cdBodyHeld(t:vec3i)->bool{
   for(var n=0u;n<27u;n++){
     let q=t+vec3i(i32(n%3u),i32((n/3u)%3u),i32(n/9u))-vec3i(1);
     if(!nbTileInLattice(q)){continue;}
+    if(!wide&&any(q!=t)){continue;}
     let tl=vec3u(q&vec3i(1));
     if(pbBrickMarkTile(8*(q>>vec3u(1u)),tl.x|(tl.y<<1u)|(tl.z<<2u))){return true;}
   }
@@ -1963,7 +1972,7 @@ fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
     toCoarse=!nbTileH(cs,i)||(known&&(census[o+${CENSUS.CALM}u+word]&bit)!=0u);
     if(!toCoarse){atomicAdd(&nbSet[NB_H_CENSUS_CALM_HELD],1u);}
   }
-${hold ? "  if(cdHeld(t)){band=true;toCoarse=false;}\n" : ""}${bodies ? "  // The body rule (cdBodyHeld): band, and not calm, whatever the rules above decided.\n  if(cdBodyHeld(t)){band=true;toCoarse=false;}\n" : ""}${L.detail ? "  // A detail engine's coupled faces (nbDetailHeld): h where the parent's liquid is near, so no native 4h row meets a\n  // prescribed face (those are the h rows', pressureDetailFaces).\n  if(nbDetailHeld(t)){band=true;toCoarse=false;}\n" : ""}  if(toCoarse){
+${hold ? "  if(cdHeld(t)){band=true;toCoarse=false;}\n" : ""}${bodies ? "  // The body rule (cdBodyHeld): band, and not calm, whatever the rules above decided.\n  if(cdBodyHeld(t," + (tiered ? "band||cdTileLiquid(t)" : "true") + ")){band=true;toCoarse=false;}\n" : ""}${L.detail ? "  // A detail engine's coupled faces (nbDetailHeld): h where the parent's liquid is near, so no native 4h row meets a\n  // prescribed face (those are the h rows', pressureDetailFaces).\n  if(nbDetailHeld(t)){band=true;toCoarse=false;}\n" : ""}  if(toCoarse){
     band=false;atomicAdd(&nbSet[NB_H_CENSUS_CALM],1u);
     let tc=NC_S*cs+${CENSUS.TC}u+16u*i;
     if(ncDt()*bitcast<f32>(census[tc+4u])/ncH()>${UNIFORM_TILE_UPDATE_BUDGET_H}){atomicAdd(&nbSet[NB_H_CENSUS_CALM_MOVING],1u);}

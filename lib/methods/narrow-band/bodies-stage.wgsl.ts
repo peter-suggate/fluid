@@ -144,9 +144,9 @@ var<private> bcK:u32;
 var<private> bcScale:f32;
 fn bcFrac(l:u32)->f32{return cut[NB_CUT_FRAC+NB_STRIDE*bcK+l];}
 fn bcPressure(c:vec3i,l:u32)->f32{return pres[NB_PRES_F_X+NB_STRIDE*bcS+l]*bcScale;}
-// A vertex's phi (h) as nbVertexPhi reads an h-owned vertex (every vertex of a body brick's cells is: §4 keeps the
-// body tiles and their one-tile ring h, and setMark latches 0xb3 otherwise): NB_PHI_FAR outside the lattice's
-// vertices, NB_PHI_AIR_C where no F slot holds it.
+// A vertex's phi (h) as nbVertexPhi reads an h-owned vertex (§4 keeps the body tiles h, and setMark latches 0xb3
+// otherwise; their one-tile ring is h where it is band or liquid, or the body moves, and elsewhere a dry 4h tile whose
+// F word is the owner-resolved cache): NB_PHI_FAR outside the lattice's vertices, NB_PHI_AIR_C where no F slot holds it.
 fn bcVertex(v:vec3i)->f32{
  if(any(v<vec3i(0))||any(v>NB_LATTICE)){return NB_PHI_FAR;}
  let s=nbFSlotOfBrick(v>>vec3u(3u));if(s>=NB_SEAM){return NB_PHI_AIR_C;}
