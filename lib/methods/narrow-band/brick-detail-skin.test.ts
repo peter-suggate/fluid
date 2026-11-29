@@ -6,7 +6,8 @@
  *   parent's φ, unchanged;
  * - the mask: a tile's undrawn volume and its positive part, gated by their share of the tile's records: a resolved
  *   surface's sampling noise turns nothing on, its own tile or a neighbour; a stream does;
- * - the mesh contract: the side walls and the lid capped, the floor open, the pool the budget's;
+ * - the mesh contract: the side walls and the lid capped, the floor open, the pool the budget's; each triangle wound
+ *   as the table winds it (outward, never by its normals' vote), its normals' edge component the edge's own difference;
  * - the scene: the budget validates, the skin and a detail engine are refused together, a skin change re-seeds, the
  *   uniform engine refuses it, monsoon-market-awning draws it, the teaser and the crown do not.
  */
@@ -23,6 +24,7 @@ import { fluidLayout } from "./fluid-grid.wgsl";
 import { DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
 import { brickSkinSpec, SKIN_TILE_VERTICES } from "./brick-detail-skin";
 import { brickSkinDispatches, brickSkinWGSL, brickSkinWords, SKIN_ANISO_RADIUS, SKIN_ANISO_RATIO, SKIN_MIN_NEIGHBOURS, SKIN_RADIUS, SKIN_REACH, SKIN_RECORD_RADIUS, SKIN_V } from "./brick-detail-skin.wgsl";
+import { marchingCubesLookupWGSL } from "../../core/marching-cubes-lookup.wgsl";
 import "../index";
 
 const METHOD = "uniform-narrow-band-flip";
@@ -174,6 +176,60 @@ test("the mesh: the floor open, the side walls and lid capped, the budget's pool
   assert.equal(big.words - big.plane, small.words - small.plane);
   assert.equal(SKIN_V, 19);
   assert.equal(SKIN_TILE_VERTICES % 3, 0, "whole triangles");
+});
+
+test("the mesh's winding and normals: the table's, outward, through a sheet thinner than the normals' stencil", () => {
+  // The kernel writes the table's order; a vote by the vertex normals inverted 1.6 % of the crown's faces (cm12-figure-6,
+  // t = 1.1, 2026-11-30), where a sheet under two fine cells thick turns the central differences inward.
+  assert.ok(code.includes("vertices[at]=va;vertices[at+1u]=vb;vertices[at+2u]=vc;"), "the table's winding");
+  assert.ok(!code.includes("let geometric=cross("), "no vote by the normals");
+  assert.ok(code.includes("let d=vec3f(pb-pa);var nn=mix(skGrad(j,T,pa),skGrad(j,T,pb),t);") && code.includes("nn+=d*(2.0*(fa-fb)/f32(SK_F)-dot(nn,d));"), "the edge's own difference");
+  const table = (name: string) => [...marchingCubesLookupWGSL.split(`${name}=array<u32,256>(`)[1]!.split(")")[0]!.matchAll(/0x([0-9a-f]+)u/g)].map(m => parseInt(m[1]!, 16));
+  const LO = table("MC_TRI_LO"), HI = table("MC_TRI_HI"), EA = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3], EB = [1, 2, 3, 0, 5, 6, 7, 4, 4, 5, 6, 7];
+  const CORNER: V3[] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+  const edge = (c: number, i: number) => i < 8 ? (LO[c]! >>> (4 * i)) & 15 : (HI[c]! >>> (4 * (i - 8))) & 15;
+  const v3 = (a: readonly number[]): V3 => [a[0]!, a[1]!, a[2]!];
+  const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  // The kernel's triangles of a cube (φ at its corners, in fine cells; mcCase's bit: air), in the table's order.
+  const triangles = (phi: number[]) => {
+    let c = 0; for (let k = 0; k < 8; k++) if (0.5 - phi[k]! < 0.5) c |= 1 << k;
+    const out: [V3, V3, V3, number[]][] = [];
+    for (let q = 0; q < HI[c]! >>> 28; q += 3) {
+      const es = [0, 1, 2].map(i => edge(c, q + i)), v = es.map(e => { const t = phi[EA[e]!]! / (phi[EA[e]!]! - phi[EB[e]!]!); return v3(CORNER[EA[e]!]!.map((x, k) => x + t * (CORNER[EB[e]!]![k]! - x))); });
+      out.push([v[0]!, v[1]!, v[2]!, es]);
+    }
+    return out;
+  };
+  // Every case with one air corner, or one liquid corner: the face's cross product points from the liquid to the air.
+  for (let k = 0; k < 8; k++) for (const sign of [1, -1]) {
+    const phi = CORNER.map((_, i) => (i === k ? 1 : -1) * sign * 0.5), tris = triangles(phi);
+    assert.equal(tris.length, 1);
+    const [a, b, c] = tris[0]!, out = sign > 0 ? sub(CORNER[k]!, a) : sub(a, CORNER[k]!);
+    assert.ok(dot(cross(sub(b, a), sub(c, a)), out) > 0, `case of corner ${k}, ${sign > 0 ? "air" : "liquid"}: outward`);
+  }
+  // A sheet 0.3 fine cells thick about a fine vertex (φ = |y − 4.1| − 0.15, fine cells): the kernel's normal at
+  // each crossing (the endpoints' central differences mixed, the edge component its own difference) faces out; the
+  // central differences alone face in on the far side of the stencil.
+  const f = (v: V3) => Math.abs(v[1] - 4.1) - 0.15, grad = (v: V3): V3 => v3([0, 1, 2].map(k => { const p = [...v], m = [...v]; p[k]!++; m[k]!--; return f(v3(p)) - f(v3(m)); }));
+  let faces = 0, centralInward = 0;
+  for (const y of [3, 4]) for (const x of [0, 1]) {
+    const o: V3 = [x, y, 0], phi = CORNER.map(c => f([o[0] + c[0], o[1] + c[1], o[2] + c[2]]));
+    for (const [a, b, c, es] of triangles(phi)) {
+      faces++;
+      const face = cross(sub(b, a), sub(c, a));
+      assert.ok(Math.sign(face[1]) === (y === 4 ? 1 : -1), "the face outward (the liquid vertex y = 4 below the upper face, above the lower)");
+      for (const e of es) {
+        const pa = v3(CORNER[EA[e]!]!.map((v, k) => v + o[k]!)), pb = v3(CORNER[EB[e]!]!.map((v, k) => v + o[k]!)), t = f(pa) / (f(pa) - f(pb));
+        const ga = grad(pa), gb = grad(pb), central = v3(ga.map((g, k) => g + t * (gb[k]! - g))), d = sub(pb, pa);
+        const n = v3(central.map((g, k) => g + d[k]! * (2 * (f(pb) - f(pa)) - dot(central, d))));
+        assert.ok(dot(n, face) > 0, "the kernel's normal faces out");
+        if (dot(central, face) <= 0) centralInward++;
+      }
+    }
+  }
+  assert.equal(faces, 8, "two faces a cube, two sides of the sheet");
+  assert.ok(centralInward > 0, "the central differences alone fail the thin sheet (the test bites)");
 });
 
 test("the scene: validation, refusal, re-seeding, the scenes that draw it", () => {

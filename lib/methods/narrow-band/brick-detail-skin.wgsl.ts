@@ -423,7 +423,11 @@ fn skVertex(j:u32,T:vec3i,c:vec3i,edge:u32,value:ptr<function,array<f32,8>>)->Su
   let a=MC_EDGE_A[edge];let b=MC_EDGE_B[edge];let pa=c+SK_CORNER[a];let pb=c+SK_CORNER[b];
   let fa=(*value)[a]-0.5;let fb=(*value)[b]-0.5;
   let t=clamp(fa/select(fa-fb,1e-12,abs(fa-fb)<1e-12),0.0,1.0);
-  var nn=mix(skGrad(j,T,pa),skGrad(j,T,pb),t);
+  // The gradient's component along the edge is the edge's own difference (exact, its sign the crossing's; the case's
+  // values, fa − fb = F (φb − φa)); the others the endpoints' central differences, mixed (a sheet under two fine cells
+  // thick confounds those alone).
+  let d=vec3f(pb-pa);var nn=mix(skGrad(j,T,pa),skGrad(j,T,pb),t);
+  nn+=d*(2.0*(fa-fb)/f32(SK_F)-dot(nn,d));
   if(dot(nn,nn)<1e-20){nn=vec3f(0.0,1.0,0.0);}
   return SurfaceVertex(vec4f(SK_ORIGIN+mix(vec3f(pa),vec3f(pb),t)*SK_FH,1.0),vec4f(normalize(nn),0.0));
 }
@@ -457,9 +461,8 @@ fn skVertex(j:u32,T:vec3i,c:vec3i,edge:u32,value:ptr<function,array<f32,8>>)->Su
     var value:array<f32,8>;let cubeCase=skCase(j,T,c,&value);let nt=mcIndexCount(cubeCase);
     for(var q=0u;q<nt;q+=3u){
       let va=skVertex(j,T,c,mcEdge(cubeCase,q),&value);let vb=skVertex(j,T,c,mcEdge(cubeCase,q+1u),&value);let vc=skVertex(j,T,c,mcEdge(cubeCase,q+2u),&value);
-      let geometric=cross(vb.position.xyz-va.position.xyz,vc.position.xyz-va.position.xyz);
-      vertices[at]=va;
-      if(dot(geometric,va.normal.xyz+vb.normal.xyz+vc.normal.xyz)>=0.0){vertices[at+1u]=vb;vertices[at+2u]=vc;}else{vertices[at+1u]=vc;vertices[at+2u]=vb;}
+      // The table's winding (outward, counter-clockwise seen from the air), not the normals' vote.
+      vertices[at]=va;vertices[at+1u]=vb;vertices[at+2u]=vc;
       at+=3u;
     }
   }
