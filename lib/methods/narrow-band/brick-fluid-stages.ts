@@ -123,7 +123,7 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context =>
     [T.velocityViscous, v.viscous ? [at(v.uViscous, bothAct)] : []], [T.velocityTransfer, [at(v.uTransfer, velocityPages), ...(v.uDeep16Kick ? [at(v.uDeep16Kick, pagesDeep)] : [])]]]);
   const tail = runs([[T.tailExtend, [...ext4, at(v.uExtend, all)]], [T.tailParticles, [args(0, 1), at(p.pJoin, records), at(p.pDelta, records)]]]);
   const stages: BrickStages = {
-    label: tiered ? "lane F (NB-FLIP tiered)" : "lane F (NB-FLIP all-h)", bringUp: false, tiered,
+    label: tiered ? "lane F (NB-FLIP tiered)" : "lane F (NB-FLIP all-h)", bringUp: false, tiered, ...(v.deep16 ? { deep16: true } : {}),
     move: move.list,
     ...(resolve.length ? { resolve } : {}),
     rebin: rebin(0),

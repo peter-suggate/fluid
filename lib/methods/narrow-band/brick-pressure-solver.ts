@@ -17,11 +17,13 @@ import { ARGS, LIST } from "./brick-abi";
 import type { PressureSolver, PressureSolverFactory } from "./brick-pressure-slot";
 import { pressureCompositeKernels, ROWS_C_PAGES } from "./pressure-composite.wgsl";
 import { mgLayout, poolMGPCG, type MGPCGOptions } from "./pressure-mgpcg";
+import { BRICK_DEEP16 } from "./pressure-deep16.wgsl";
 import type { BrickBodiesFrame } from "./bodies-binding.wgsl";
 import type { BrickLayout } from "./brick-abi";
 
 /** What the engine tells a solver of the scene beyond the layout: the rigid bodies' frame when the scene binds bodies. */
-export interface BrickPressureContext { readonly bodies?: BrickBodiesFrame; readonly cuts?: boolean }
+/** deep16: the stages keep the DEEP pages' 16h velocity (BrickStages.deep16), so their pressure rows are 16h too. */
+export interface BrickPressureContext { readonly bodies?: BrickBodiesFrame; readonly cuts?: boolean; readonly deep16?: boolean }
 /** A solver factory that takes the engine's context (assignable to PressureSolverFactory). */
 export type BrickPressureFactory = (L: BrickLayout, context?: BrickPressureContext) => PressureSolver;
 
@@ -32,7 +34,9 @@ export const compositeMGPCG = (options: MGPCGOptions & { readonly monolithic?: b
   // says no stamp of this schedule takes a K slot (lane E, deferred statics: context.cuts false).
   const cuts = options.cuts ?? context?.cuts ?? L.cap.k > 0;
   const { monolithic = true, ...rest } = options, bodies = rest.bodies ?? (monolithic ? context?.bodies : undefined);
-  const { publish, live, core, ...mg } = poolMGPCG(L, { ...rest, cuts, walls: rest.walls ?? true, ...(bodies ? { bodies } : {}) }), K = pressureCompositeKernels(L, {}, { cuts, faces: cuts ? mgLayout(L).FC : undefined });
+  // DEEP16 (pressure-deep16.wgsl.ts): with the 16h velocity, unless NB_BRICK_DEEP16=0 (the A/B gates).
+  const deep16 = (rest.deep16 ?? context?.deep16 === true) && BRICK_DEEP16;
+  const { publish, live, core, ...mg } = poolMGPCG(L, { ...rest, cuts, deep16, walls: rest.walls ?? true, ...(bodies ? { bodies } : {}) }), K = pressureCompositeKernels(L, {}, { cuts, deep16, faces: cuts ? mgLayout(L).FC : undefined });
   const pages = { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 }, rowsPages = ROWS_C_PAGES;
   // The live lists (pressure-mgpcg.ts mgLive): the engine's operator is the lists' pass, so the h tiles' held fit and
   // the h rows run over HB at the setup's head, before the native rows, and the h faces' projection over HP closes the

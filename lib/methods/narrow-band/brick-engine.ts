@@ -619,12 +619,13 @@ export class BrickEngine {
     const layout = new BrickLayout({ lattice: options.lattice, farPhi: options.farPhi, ...(options.box ? { box: options.box } : {}), ...(options.openTop ? { openTop: true } : {}), ...(options.openSides ? { openSides: true } : {}), ...options.capacities, apic: options.apic ?? nbfParticleApic(options.values ?? {}), ...(staticTiles ? { staticTiles: true } : {}), ...(wallView ? { wallView: true } : {}), ...(options.detail ? { detail: options.detail } : {}), ...(options.calm ? { calm: true } : {}) });
     if (options.detail && (options.sources || options.liveDrops)) throw new Error("Brick engine: a detail engine has no sources (its liquid enters through the coupled shell)");
     const kPlain = layout.cap.k > 0 && (!deferred || options.bodies !== undefined);
-    const solverFor = (cuts?: false) => options.solver(layout, { ...(options.bodies ? { bodies: { frame_m: options.bodies.frame_m, h_m: options.bodies.h_m, density_kg_m3: options.bodies.density_kg_m3 } } : {}), ...(cuts === false ? { cuts } : {}) });
-    const solver = solverFor(kPlain || !deferred ? undefined : false);
-    validatePressureSolver(solver);
     const stagesFor = (statics: boolean) => options.stages({ layout, dt_s: options.dt_s, h_m: options.h_m, gravity_mps2: options.gravity_mps2, values: options.values ?? {}, fluid: options.fluid, particles: options.particles, sources: options.sources, ...(statics ? { statics: true, ...(mask ? { staticWalls: mask.walls } : {}) } : {}) });
     const stages = stagesFor(mask !== undefined && !deferred);
     validateBrickStages(stages);
+    // The solver after the stages: a DEEP page's 16h pressure rows follow the stages' 16h velocity (BrickStages.deep16).
+    const solverFor = (cuts?: false) => options.solver(layout, { ...(options.bodies ? { bodies: { frame_m: options.bodies.frame_m, h_m: options.bodies.h_m, density_kg_m3: options.bodies.density_kg_m3 } } : {}), ...(cuts === false ? { cuts } : {}), ...(stages.deep16 ? { deep16: true } : {}) });
+    const solver = solverFor(kPlain || !deferred ? undefined : false);
+    validatePressureSolver(solver);
     // The boot's candidates (an f-long list): tiered, bootTieredSet's bricks and page-only keys; all-h, bootBricks.
     const boot = stages.tiered === true ? options.bootSet ?? bootTieredSet(options) : { bricks: bootBricks(options), pages: [] };
     const initial = boot.bricks;

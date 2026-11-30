@@ -36,6 +36,9 @@ export interface BrickStages {
   /** True when the stages read through the tier owners (brick-owner.wgsl.ts) and write only owned storage: the
    * engine then runs the census and the transfer at the part 1 head (brick-abi.md §2.5). Default false: all-h. */
   readonly tiered?: boolean;
+  /** True when the velocity stages keep a DEEP page's 16h faces (velocity-kernels.wgsl.ts deepVelocity16): the
+   * pressure solver then solves those pages' 16h rows (BrickPressureContext.deep16, pressure-deep16.wgsl.ts). */
+  readonly deep16?: boolean;
   /** Part 1, after the head: the particle move. */
   readonly move: readonly BrickPlacement[];
   /**

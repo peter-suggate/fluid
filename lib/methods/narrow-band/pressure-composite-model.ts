@@ -31,6 +31,11 @@
  *   adjoint keep the V-cycle symmetric positive definite.
  * - The convergence check runs before each V-cycle: max|r| <= tol, with a native row's residual taken
  *   over 64, its band-equivalent (a native row is 64 h rows' worth: RHS -64 h^2 div).
+ * - Deep 16h rows (lane L6, M3c: a DEEP16 page's 16h cells, the old bulk tier's BULK16 rows, uniform-pressure-arena.ts
+ *   N_BULKN): carried by L0 to L3 (each level's passes hold them, and their residual is carried with every level's
+ *   neighbour terms), and smoothed from L4, where they are the page's own rows (W = 1 into L4, sqrt(OC) out of it).
+ *   A deep row couples to the deep row below (16, the 16h face) and to the native tiles beside its faces (one 4h
+ *   subface each, 1.6). Its residual counts over 4096.
  */
 import { FINE_ORDER, MAX_COARSEST_ROWS, OC, finePasses, packCell, unpackCell } from "./pressure-model";
 
@@ -40,18 +45,24 @@ export interface CompositeRows {
   readonly f: { readonly cells: readonly V3[]; readonly diag: ArrayLike<number>; readonly k: readonly ArrayLike<number>[]; readonly ku: readonly ArrayLike<number>[] };
   /** Native rows: tile coordinates, DIAG, K[a] (lower, to a native row). */
   readonly n: { readonly tiles: readonly V3[]; readonly diag: ArrayLike<number>; readonly k: readonly ArrayLike<number>[] };
+  /** Deep 16h rows: 16h cell coordinates, DIAG, K[a] (lower, to a deep row), and their seam subfaces (a deep row to a
+   * native tile beside it; a native row's K[a] may also reach the deep row holding T - e_a). */
+  readonly d?: { readonly cells: readonly V3[]; readonly diag: ArrayLike<number>; readonly k: readonly ArrayLike<number>[]; readonly seam: readonly { readonly cell: number; readonly tile: V3; readonly w: number }[] };
 }
+/** A row's kind (its key's low two bits). */
+const KIND = { H: 0, NATIVE: 1, DEEP: 2 } as const;
 interface Level {
   readonly scale: number;
   readonly keys: number[];
   readonly coords: V3[];
-  /** Whether a row is a carried native row (L0 and L1), which this level does not smooth. */
+  /** Whether a row is carried (a native row at L0 and L1, a deep row at L0 to L3), which this level does not smooth. */
   readonly carried: boolean[];
   readonly index: Map<number, number>;
   readonly diag: Float64Array;
   readonly nbrs: [number, number][][];
 }
-const key = (c: V3, native: boolean) => 2 * packCell(c[0], c[1], c[2]) + (native ? 1 : 0);
+const key = (c: V3, kind: number | boolean) => 4 * packCell(c[0], c[1], c[2]) + (kind === true ? KIND.NATIVE : kind === false ? KIND.H : kind);
+const kindOf = (k: number) => k & 3;
 const shr = (c: V3, n: number): V3 => [c[0] >> n, c[1] >> n, c[2] >> n];
 const unit = (a: number): V3 => [a === 0 ? 1 : 0, a === 1 ? 1 : 0, a === 2 ? 1 : 0];
 const add = (u: V3, v: V3, s = 1): V3 => [u[0] + s * v[0], u[1] + s * v[1], u[2] + s * v[2]];
@@ -64,10 +75,13 @@ function level(scale: number, rows: { key: number; coord: V3; carried: boolean }
 
 /** The composite L0 from the rows. Throws on an asymmetric or dangling coupling. */
 export function compositeLevel0(rows: CompositeRows): Level {
-  const F = rows.f, Nr = rows.n;
+  const F = rows.f, Nr = rows.n, Dr = rows.d;
   const native = new Set(Nr.tiles.map(t => packCell(t[0], t[1], t[2])));
   const isNative = (c: V3) => native.has(packCell(...shr(c, 2)));
-  const L = level(0, [...F.cells.map(c => ({ key: key(c, false), coord: c, carried: false })), ...Nr.tiles.map(t => ({ key: key(t, true), coord: t, carried: true }))]);
+  const L = level(0, [...F.cells.map(c => ({ key: key(c, false), coord: c, carried: false })), ...Nr.tiles.map(t => ({ key: key(t, true), coord: t, carried: true })),
+    ...(Dr?.cells ?? []).map(c => ({ key: key(c, KIND.DEEP), coord: c, carried: true }))]);
+  const deepOf = (t: V3) => L.index.get(key(shr(t, 2), KIND.DEEP));
+  for (const t of Nr.tiles) if (deepOf(t) !== undefined) throw new Error(`Composite model: native tile ${t} inside a deep cell`);
   const link = new Map<string, number>();
   const put = (i: number, j: number, w: number) => {
     if (!w) return;
@@ -86,17 +100,28 @@ export function compositeLevel0(rows: CompositeRows): Level {
   });
   Nr.tiles.forEach((t, s) => {
     const i = L.index.get(key(t, true))!; L.diag[i] = Nr.diag[s]!;
-    for (let a = 0; a < 3; a++) { const w = Nr.k[a]![s]!; if (!w) continue; const j = L.index.get(key(add(t, unit(a), -1), true)); if (j === undefined) throw new Error(`Composite model: native row ${t} couples below to no native row`); put(i, j, w); }
+    for (let a = 0; a < 3; a++) { const w = Nr.k[a]![s]!; if (!w) continue; const lo = add(t, unit(a), -1); const j = L.index.get(key(lo, true)) ?? deepOf(lo); if (j === undefined) throw new Error(`Composite model: native row ${t} couples below to no native or deep row`); put(i, j, w); }
   });
+  Dr?.cells.forEach((c, s) => {
+    const i = L.index.get(key(c, KIND.DEEP))!; L.diag[i] = Dr.diag[s]!;
+    for (let a = 0; a < 3; a++) { const w = Dr.k[a]![s]!; if (!w) continue; const j = L.index.get(key(add(c, unit(a), -1), KIND.DEEP)); if (j === undefined) throw new Error(`Composite model: deep row ${c} couples below to no deep row`); put(i, j, w); }
+  });
+  for (const e of Dr?.seam ?? []) {
+    const i = L.index.get(key(Dr!.cells[e.cell]!, KIND.DEEP))!, j = L.index.get(key(e.tile, true));
+    if (j === undefined) throw new Error(`Composite model: deep row ${Dr!.cells[e.cell]} seams to no native row ${e.tile}`);
+    put(i, j, e.w);
+  }
   for (const [id, w] of link) { const [i, j] = id.split(",").map(Number) as [number, number]; L.nbrs[i]!.push([j, w]); L.nbrs[j]!.push([i, w]); }
   return L;
 }
 
-/** The next level: L0 -> L1 and L1 -> L2 aggregate h rows and carry native rows; L2 up aggregates all. */
+/** The next level: L0 -> L1 and L1 -> L2 aggregate h rows and carry native rows; L2 up aggregates all but the deep
+ * rows, which are carried into L4 and aggregated from it. */
 function coarsen(F: Level): { C: Level; parent: number[] } {
   const into = (i: number): { key: number; coord: V3; carried: boolean; w: number } => {
-    const c = F.coords[i]!, nat = (F.keys[i]! & 1) === 1;
-    if (F.scale < 2 && nat) return { key: F.keys[i]!, coord: c, carried: F.scale + 1 < 2, w: 1 };
+    const c = F.coords[i]!, kind = kindOf(F.keys[i]!);
+    if (F.scale < 2 && kind === KIND.NATIVE) return { key: F.keys[i]!, coord: c, carried: F.scale + 1 < 2, w: 1 };
+    if (F.scale < 4 && kind === KIND.DEEP) return { key: F.keys[i]!, coord: c, carried: F.scale + 1 < 4, w: 1 };
     const p = shr(c, 1); return { key: key(p, false), coord: p, carried: false, w: Math.sqrt(OC) };
   };
   const targets = F.keys.map((_, i) => into(i));
@@ -148,7 +173,7 @@ function denseInverse(L: Level): Float64Array {
 /** The native rows' own pass at L0 and L1 (carried by the h passes): block red-black GS in 2^3-tile blocks, the
  * h rows and the other blocks' native rows frozen at the pass's entry. */
 function nativeGS(L: Level, e: Float64Array, b: Float64Array, colours: readonly number[]) {
-  const frozen = Float64Array.from(e), nat = (i: number) => (L.keys[i]! & 1) === 1;
+  const frozen = Float64Array.from(e), nat = (i: number) => kindOf(L.keys[i]!) === KIND.NATIVE;
   const block = L.coords.map((c, i) => nat(i) ? c.map(v => v >> 1).join(",") : "h");
   const parity = L.coords.map(c => (c[0] + c[1] + c[2]) & 1);
   for (const col of colours) for (let i = 0; i < e.length; i++) {
@@ -174,7 +199,10 @@ export class CompositePressureModel {
   get fine(): Level { return this.levels[0]!; }
   /** The row index of an h cell or a native tile at L0. */
   rowOf(c: V3, native: boolean): number | undefined { return this.fine.index.get(key(c, native)); }
-  isNative(i: number): boolean { return (this.fine.keys[i]! & 1) === 1; }
+  isNative(i: number): boolean { return kindOf(this.fine.keys[i]!) === KIND.NATIVE; }
+  isDeep(i: number): boolean { return kindOf(this.fine.keys[i]!) === KIND.DEEP; }
+  /** The row index of a deep 16h cell at L0. */
+  rowOfDeep(c: V3): number | undefined { return this.fine.index.get(key(c, KIND.DEEP)); }
   vcycle(r: Float64Array, l = 0): Float64Array {
     const L = this.levels[l]!;
     if (l === this.levels.length - 1) { const m = L.keys.length, z = new Float64Array(m); for (let i = 0; i < m; i++) { let s = 0; for (let j = 0; j < m; j++) s += this.inverse[i * m + j]! * r[j]!; z[i] = s; } return z; }
@@ -194,8 +222,8 @@ export class CompositePressureModel {
     smooth(true);
     return e;
   }
-  /** The band-equivalent max-norm of a residual (native rows over 64). */
-  norm(r: Float64Array): number { let m = 0; for (let i = 0; i < r.length; i++) m = Math.max(m, Math.abs(r[i]!) / (this.isNative(i) ? 64 : 1)); return m; }
+  /** The band-equivalent max-norm of a residual (native rows over 64, deep rows over 4096). */
+  norm(r: Float64Array): number { let m = 0; for (let i = 0; i < r.length; i++) m = Math.max(m, Math.abs(r[i]!) / (this.isDeep(i) ? 4096 : this.isNative(i) ? 64 : 1)); return m; }
   apply(x: Float64Array): Float64Array { return apply(this.fine, x); }
   solve(b: Float64Array, x0: Float64Array, tol: number, maxIterations: number): { x: Float64Array; iterations: number; residual: number } {
     const x = Float64Array.from(x0), dot = (u: Float64Array, v: Float64Array) => { let s = 0; for (let i = 0; i < u.length; i++) s += u[i]! * v[i]!; return s; };
