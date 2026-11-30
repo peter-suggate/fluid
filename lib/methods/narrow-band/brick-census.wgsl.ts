@@ -1800,7 +1800,11 @@ fn cdHeld(t:vec3i)->bool{return all(t>=vec3i(${hold.lo.join(",")}))&&all(t<vec3i
 // brick a body brick, or it marked) is held whatever: every tile of a stamped brick is h (the operator's latch).${tiered ? `
 fn cdTileLiquid(t:vec3i)->bool{for(var k=0u;k<8u;k++){if(cdCornerPhi(t+vec3i(vec3u(k&1u,(k>>1u)&1u,k>>2u)))<0.0){return true;}}return false;}` : ""}
 fn cdBodyHeld(t:vec3i,ring:bool)->bool{
-  if(!pbBrickBodiesOn()){return false;}
+  // With no body on (an empty roster: RING_FLAG.BODIES off) no body is tested, but a brick that holds a stamp
+  // (NEAR_BODY or BODY_WAS) is still held below: its cut is cleared only by this step's bodies stage (the BODY_WAS
+  // pass), and a stamped brick's tiles are h (the pressure latches a cut brick without one). A body removed from the
+  // roster (deep-lake-1x with a static box, advanced with an empty roster) latched so at step 1.
+  let on=pbBrickBodiesOn();
   var moving=false;
   let rlo=(t-vec3i(1))>>vec3u(1u);
   // Each body's first test of both rules (pbBrickCandidates' sphere and reach against a brick's box, pbBodyMarkTile's
@@ -1812,7 +1816,7 @@ fn cdBodyHeld(t:vec3i,ring:bool)->bool{
   let blo=pbWorldCell(8*rlo)-0.5*h;let bhi=(pbWorldCell(8*(rlo+vec3i(1)))-0.5*h)+8.0*h;
   let tlo=pbWorldCell(4*(t-vec3i(1)))-0.5*pbH();let thi=(pbWorldCell(4*(t+vec3i(1)))-0.5*pbH())+4.0*h;
   var nearB=false;var nearT=false;
-  for(var i=0u;i<pbBodyCount();i++){
+  for(var i=0u;i<select(0u,pbBodyCount(),on);i++){
     let b=bodies[i];let c=b.positionShape.xyz;let radius=max(b.dimensions.w,0.0);
     let reach=length(2.0*h)+cell+(length(b.linearVelocity.xyz)+length(b.angularVelocity.xyz)*radius)*horizon;
     if(b.positionShape.w<0.0||!(distance(clamp(c,blo,bhi),c)>CD_SLACK*(radius+reach))){nearB=true;if(length(b.linearVelocity.xyz)+length(b.angularVelocity.xyz)*radius>0.0){moving=true;}}
