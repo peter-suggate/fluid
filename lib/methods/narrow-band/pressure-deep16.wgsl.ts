@@ -27,6 +27,11 @@ import { BRICK_DEEP } from "./brick-region-heat.wgsl";
 /** On by default with the deep hold; NB_BRICK_DEEP16=0 keeps the DEEP pages' 4h rows (the A/B gates). */
 export const BRICK_DEEP16 = BRICK_DEEP && !(typeof process !== "undefined" && process.env?.NB_BRICK_DEEP16 === "0");
 
+/** DEEP16 pages in their own 64-lane launches beside the native pages' (pressureRowsD, pmgCoarsenD, pressureProjectD),
+ * so the native kernels' workgroup arrays and 512-lane reductions are not theirs; NB_DEEP16_SPLIT=0 keeps them in the
+ * native kernels' workgroups (the A/B). */
+export const DEEP16_SPLIT = !(typeof process !== "undefined" && process.env?.NB_DEEP16_SPLIT === "0");
+
 /** The seam subface's coupling (16 h^2 over a 10 h spacing, over h): NP_N.BULKN's. */
 export const DEEP16_SEAM = 1.6;
 

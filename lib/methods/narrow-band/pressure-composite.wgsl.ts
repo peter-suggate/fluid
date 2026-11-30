@@ -61,7 +61,7 @@ import { brickOwnerWGSL } from "./brick-owner.wgsl";
 import { CENSUS, RG } from "./brick-census.wgsl";
 import { PRESSURE_ROWS_WGSL } from "./pressure-rows.wgsl";
 import { BRICK_SOURCE_RING_WGSL } from "./brick-source.wgsl";
-import { DEEP16_PRES_WGSL, deep16CoreWGSL } from "./pressure-deep16.wgsl";
+import { DEEP16_PRES_WGSL, DEEP16_SPLIT, deep16CoreWGSL } from "./pressure-deep16.wgsl";
 
 /** The root's far air in cells (UNIFORM_MIXED_ROOT_FAR_CELLS, uniform-mixed-root-owners.ts): RO_FAR. */
 const RO_FAR_CELLS = 16;
@@ -589,6 +589,8 @@ export function pressureCompositeKernels(L: BrickLayout, names: { rowsF?: [strin
   const tiered = opt.tiered !== false;
   // DEEP16 (lane L6, M3c; pressure-deep16.wgsl.ts): rowsC's and projectC's 16h rows, only with the 16h velocity.
   const D16 = deep16CoreWGSL(opt.deep16 === true && tiered) + DEEP16_PRES_WGSL;
+  // DEEP16_SPLIT: a DEEP16 page's rows and projection in their own 64-lane launches (rowsD, projectD).
+  const split = opt.deep16 === true && tiered && DEEP16_SPLIT;
   // The cuts (opt.cuts, default off; M5 design §5): rowsF and projectF read the K slots' FRAC / AP / W (static and
   // body), so a brick with a cut no longer latches FAIL.UNSUPPORTED there. Off, their text is the cut-free rows'.
   // They need the face cache: the walls' re-decision (pmgWallsF) takes a wall face's coupling from it.
@@ -862,7 +864,7 @@ fn rcDeepPage(cs:u32,half:u32,lid:u32,h:f32,rate:f32){
   let O=nbCOrigin(cs)>>vec3u(2u);let r=cfg.x;let h=nbRingF(r,NB_RING_H);
   let rate=bitcast<f32>(atomicLoad(&nbSet[NB_H_LANE_F]));let capacity=1.0;
   if(lid==0u){rcDeep=select(0u,1u,pdDeep16(cs));}
-  if(workgroupUniformLoad(&rcDeep)!=0u){rcDeepPage(cs,g%2u,lid,h,rate*capacity);return;}
+  if(workgroupUniformLoad(&rcDeep)!=0u){${split ? "return;" : "rcDeepPage(cs,g%2u,lid,h,rate*capacity);return;"}}
   let i=lid+rcOff;let T=O+nbLocalCoord(i);let at=NB_STRIDE*cs+i;
   var diag=0.0;var div=0.0;var extra=0.0;var kk=vec3f(0.0);var start=0.0;
   let owned=nbTileInWallBox(T)&&!nbTileH(cs,i);
@@ -1217,7 +1219,7 @@ fn pcDeepProject(cs:u32,lid:u32,still:bool){
   let g=nbGroup(wid);let live=g<nbListCount(NB_LIST_C_ALL);
   var cs=0u;if(live){cs=nbListSlot(NB_LIST_C_ALL,g);if(lid==0u){pcStill=select(0u,1u,(nbCRec(cs,NB_REC_CLASS)&NB_CLASS_STILL)!=0u);pcDeep=select(0u,1u,pdDeep16(cs));}}
   let still=workgroupUniformLoad(&pcStill)!=0u;
-  if(workgroupUniformLoad(&pcDeep)!=0u){pcDeepProject(cs,lid,still);}
+  if(workgroupUniformLoad(&pcDeep)!=0u){${split ? "return;" : "pcDeepProject(cs,lid,still);"}}
   else if(live){pcProjectPage(cs,lid,still);}
   if(!still){return;}
   workgroupBarrier();
@@ -1305,5 +1307,148 @@ fn pcProjectPage(cs:u32,lid:u32,still:bool){
   for(var j=0u;j<8u;j++){let at=NB_STRIDE*slot+lid+64u*j;phi[NB_PHI_F_FLAGS+at]&=~(PO_WARM|PO_WALLS);}
 }`, "pressureProjectRest", projectB);
 
-  return { tileRoots, rowsF, rowsC, projectF, projectDry, projectC, projectRest };
+  // DEEP16_SPLIT: rcDeepPage and pcDeepProject, term for term, a page a 64-lane workgroup over C_ALL (G1; a native
+  // page returns at once). The tiles' words a lane every 64th tile (stores in lane order); a cell's 96 subface terms
+  // (rowsD) or its faces' seam gradients (projectD) eight lanes' 12 (cell lid / 8), summed in registers.
+  const rowsD = split ? k("pressureRowsD", PROJECT_WGSL + /* wgsl */`
+var<workgroup> rdGo:u32;var<workgroup> rdS:array<vec2f,64>;var<workgroup> rdX:array<vec2f,64>;
+@compute @workgroup_size(64) fn pressureRowsD(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);
+  if(lid==0u){rdGo=0u;if(g<nbListCount(NB_LIST_C_ALL)){rdGo=select(0u,1u,pdDeep16(nbListSlot(NB_LIST_C_ALL,g)));}}
+  if(workgroupUniformLoad(&rdGo)==0u){return;}
+  let cs=nbListSlot(NB_LIST_C_ALL,g);let O=nbCOrigin(cs)>>vec3u(2u);let h=nbRingF(cfg.x,NB_RING_H);
+  let rate=bitcast<f32>(atomicLoad(&nbSet[NB_H_LANE_F]));
+  // The tiles' words, a lane every 64th tile (lane order): K the seam's on a cell's low faces, DIAG and RHS 0 off the
+  // origins; X summed by cell (lane lid's column of tiles crosses cells z 0 and 1).
+  var xs=vec2f(0.0);
+  for(var j=0u;j<8u;j++){
+    let i=lid+64u*j;let lc=nbLocalCoord(i);let T=O+lc;let at=NB_STRIDE*cs+i;
+    var kk=vec3f(0.0);
+    if(pdTileIn(T)){
+      for(var a=0u;a<3u;a++){
+        if((lc[a]&3)!=0){continue;}
+        let Tl=T-poUnit(a);let s=pdSlot(Tl);
+        if(s!=NB_NONE&&!nbTileH(s,nbLocal(Tl))&&!pdDeep16(s)&&poWet(poRootPhi4(Tl),4.0)){kk[a]=PD_SEAM;}
+      }
+    }
+    pres[NB_PRES_C_K0+at]=kk.x;pres[NB_PRES_C_K1+at]=kk.y;pres[NB_PRES_C_K2+at]=kk.z;
+    if(any((lc&vec3i(3))!=vec3i(0))){pres[NB_PRES_C_DIAG+at]=0.0;pres[NB_PRES_C_RHS+at]=0.0;}
+    let x=pres[NB_PRES_C_X+at];if(j<4u){xs.x+=x;}else{xs.y+=x;}
+  }
+  rdX[lid]=xs;
+  let c=lid>>3u;let part=lid&7u;let cl=vec3i(i32(c&1u),i32((c>>1u)&1u),i32(c>>2u));let Tc=O+4*cl;
+  var dc=0.0;var rb=0.0;
+  if(pdTileIn(Tc)){
+    for(var j=0u;j<12u;j++){
+      let t=12u*part+j;let f=t/16u;let sq=t%16u;let a=f/2u;let side=f&1u;let sign=npSign(f);
+      var base=Tc;if(side==1u){base[a]+=3;}
+      let Tb=pdSub(base,a,sq);let Tn=Tb+sign*poUnit(a);
+      let plane=4*select(Tb,Tn,side==1u);
+      if(!pdTileIn(Tn)){poSetWall(poFlagsWordC(select(Tb,Tn,side==1u)),a,false);continue;}
+      let w=nbPageWord(Tn>>vec3u(3u));
+      if(w>=NB_SEAM){nbFail(NB_FAIL_UNSUPPORTED,w);continue;}
+      if(nbTileH(w,nbTileIndex(Tn))){nbFail(NB_FAIL_UNSUPPORTED,nbCRec(w,NB_REC_KEY));continue;}
+      let u=nbFacePlane(plane,a);
+      if(pdDeep16(w)){dc+=1.0;rb+=-16.0*h*f32(sign)*u;}
+      else if(poWet(poRootPhi4(Tn),4.0)){dc+=PD_SEAM;rb+=-16.0*h*f32(sign)*u;}
+      else{nbFail(NB_FAIL_UNSUPPORTED,nbCRec(w,NB_REC_KEY));}
+    }
+  }
+  rdS[lid]=vec2f(dc,rb);
+  workgroupBarrier();
+  if(part==0u){
+    var sum=vec3f(0.0);for(var m=0u;m<8u;m++){sum+=vec3f(rdS[lid+m],0.0);}
+    // The cell's 16 lane columns (x, y in its 4 x 4), their z half c / 4.
+    for(var m=0u;m<16u;m++){let l=(4u*(c&1u)+(m&3u))|((4u*((c>>1u)&1u)+(m>>2u))<<3u);let v=rdX[l];sum.z+=select(v.x,v.y,(c>>2u)!=0u);}
+    let o=NB_STRIDE*cs+nbLocal(4*cl);let inBox=pdTileIn(Tc);
+    pres[NB_PRES_C_X+o]=sum.z/64.0;
+    pres[NB_PRES_C_DIAG+o]=select(0.0,sum.x,inBox);pres[NB_PRES_C_RHS+o]=select(0.0,sum.y+4096.0*h*h*rate,inBox);
+  }
+}`) : undefined;
+  const projectD = split ? k("pressureProjectD", PROJECT_WGSL + BRICK_SOURCE_RING_WGSL + /* wgsl */`
+fn pdInflowProjected(T:vec3i,a:u32,value:f32)->f32{
+  let u=select(select(vec3i(1,0,0),vec3i(0,1,0),a==0u),vec3i(1,0,0),a==1u);let v=select(select(vec3i(0,1,0),vec3i(0,0,1),a==0u),vec3i(0,0,1),a==1u);
+  let base=4*T-poUnit(a);var sum=0.0;
+  for(var j=0;j<4;j++){for(var i=0;i<4;i++){sum+=nbInflowProjected(base+i*u+j*v,a,value);}}
+  return sum/16.0;
+}
+var<workgroup> pjGo:u32;var<workgroup> pjStill:u32;var<workgroup> pjFrozen:array<atomic<u32>,8>;
+var<workgroup> pjG:array<f32,48>;var<workgroup> pjW:array<u32,48>;var<workgroup> pjN:array<f32,48>;var<workgroup> pjA:array<vec2f,64>;
+@compute @workgroup_size(64) fn pressureProjectD(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);
+  if(lid==0u){pjGo=0u;if(g<nbListCount(NB_LIST_C_ALL)){let s=nbListSlot(NB_LIST_C_ALL,g);if(pdDeep16(s)){pjGo=1u;pjStill=select(0u,1u,(nbCRec(s,NB_REC_CLASS)&NB_CLASS_STILL)!=0u);}}}
+  if(lid<8u){atomicStore(&pjFrozen[lid],0u);}
+  if(workgroupUniformLoad(&pjGo)==0u){return;}
+  let still=workgroupUniformLoad(&pjStill)!=0u;
+  let cs=nbListSlot(NB_LIST_C_ALL,g);let O=nbCOrigin(cs)>>vec3u(2u);let h=nbRingF(cfg.x,NB_RING_H);
+  // The cells' 48 faces (pcDeepProject's pdW / pdG / pdN). A lane is a cell's eighth: its 12 of the cell's 96 seam
+  // subface gradients (faces t / 16 of t = 12 part ..), summed in registers into the two faces they touch; a face's
+  // 16 are then its two lanes' partial sums. Lanes part < 6 classify face part.
+  let c=lid>>3u;let part=lid&7u;
+  let Tc=O+4*vec3i(i32(c&1u),i32((c>>1u)&1u),i32(c>>2u));let x16c=pdX16B(cs,Tc);
+  {
+    var acc=vec2f(0.0);let f0=(12u*part)/16u;
+    for(var j=0u;j<12u;j++){
+      let t=12u*part+j;let f=t/16u;let a=f/2u;let side=f&1u;
+      var Tn=Tc-poUnit(a);if(side==1u){Tn=Tc+4*poUnit(a);}
+      let s=pdSlot(Tn);
+      if(s!=NB_NONE&&!pdDeep16(s)&&!nbTileH(s,nbLocal(Tn))){let v=pdSeamG(pdSub(Tn,a,t%16u),x16c,a,h,side==0u);if(f==f0){acc.x+=v;}else{acc.y+=v;}}
+    }
+    pjA[lid]=acc;
+    if(part<6u){
+      let f=part;let a=f/2u;let side=f&1u;let e=6u*c+f;
+      var Tn=Tc-poUnit(a);if(side==1u){Tn=Tc+4*poUnit(a);}
+      var kind=0u;var gg=0.0;var xn=x16c;
+      if(pdTileIn(Tn)){
+        let s=pdSlot(Tn);kind=2u;
+        if(s!=NB_NONE&&pdDeep16(s)){kind=1u;xn=pdX16B(s,Tn);gg=select(x16c-xn,xn-x16c,side==1u)/(16.0*h);}
+      }
+      pjW[e]=kind;pjG[e]=gg;pjN[e]=xn;
+    }
+  }
+  workgroupBarrier();
+  if(part<6u&&pjW[6u*c+part]==2u){
+    let f=part;var sum=0.0;
+    for(var l=(16u*f)/12u;l<=(16u*f+15u)/12u;l++){let v=pjA[8u*c+l];sum+=select(v.y,v.x,(12u*l)/16u==f);}
+    pjG[6u*c+f]=sum/16.0;
+  }
+  workgroupBarrier();
+  for(var j=0u;j<8u;j++){
+    let i=lid+64u*j;let lc=nbLocalCoord(i);let T=O+lc;let at=NB_STRIDE*cs+i;
+    let cl=lc>>vec3u(2u);let k=u32(cl.x)|(u32(cl.y)<<1u)|(u32(cl.z)<<2u);let x16=pres[NB_PRES_C_B+NB_STRIDE*cs+pdOrigin(i)];
+    for(var a=0u;a<3u;a++){
+      let n=lc[a]&3;let lo=6u*k+2u*a;let hi=lo+1u;
+      let fa=NB_STRIDE*(cs+a*NB_CCAP)+i;let held=vel[NB_VEL_C_US0+fa];let us=poForcedC(cs,i,a,held);
+      var u=us;
+      if(n==0){
+        if(pjW[lo]==0u){u=0.0;}
+        else if(pjW[lo]==1u){u=us-pjG[lo];}
+        else{u=us-pdSeamG(T-poUnit(a),x16,a,h,true);}
+      }else{
+        var gl=pjG[lo];var gh=pjG[hi];let wl=pjW[lo]==0u;let wh=pjW[hi]==0u;
+        if(wl&&wh){gl=0.0;gh=0.0;}else if(wl){gl=gh;}else if(wh){gh=gl;}
+        u=us-mix(gl,gh,0.25*f32(n));
+      }
+      if(still){atomicMax(&pjFrozen[((i>>2u)&1u)|(((i>>5u)&1u)<<1u)|(((i>>8u)&1u)<<2u)],bitcast<u32>(abs(u-held)));continue;}
+      if(nbInflowOn()&&T[a]!=0){u=pdInflowProjected(T,a,u);}
+      vel[NB_VEL_C_U0+fa]=u;
+    }
+    if(!still){let fw=NB_PHI_C_FLAGS+at;phi[fw]=phi[fw]&~PO_WALLS;}
+    {
+      var x=x16;
+      for(var b=0u;b<3u;b++){
+        let lo=6u*k+2u*b;let hi=lo+1u;var slope=0.0;
+        let dl=pjW[lo]==1u;let dh=pjW[hi]==1u;
+        if(dl&&dh){slope=0.5*(pjN[hi]-pjN[lo]);}else if(dh){slope=pjN[hi]-x16;}else if(dl){slope=x16-pjN[lo];}
+        x+=slope*(f32(lc[b]&3)-1.5)*0.25;
+      }
+      pres[NB_PRES_C_X+at]=x;
+    }
+  }
+  if(!still){return;}
+  workgroupBarrier();
+  if(lid<8u){census[${CENSUS.STRIDE}u*cs+${CENSUS.REG}u+${RG.WORDS}u*lid+${RG.FROZEN}u]=atomicLoad(&pjFrozen[lid]);}
+}`, "pressureProjectD", [...PROJECT, CENSUS_RW]) : undefined;
+
+  return { tileRoots, rowsF, rowsC, projectF, projectDry, projectC, projectRest, rowsD, projectD };
 }
