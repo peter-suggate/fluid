@@ -123,7 +123,7 @@ test("box observer (GPU, brick engine, tiered): h and 4h owners give the present
         assert.ok(head[H.LIVE_C]! > 0, `${id}: C pages live (${head[H.LIVE_C]})`);
         if (mixed) assert.ok(head[H.LIVE_F]! > 0, `${id}: F bricks live too (${head[H.LIVE_F]})`);
         // The presentation volume (cells): its texture's sum.
-        const tex = solver.brickPresentation.volume, [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
+        const tex = await solver.brickPresentation.fill(), [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
         const buf = device.createBuffer({ size: bpr * hgt * dep, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
         const enc = device.createCommandEncoder(); enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: hgt }, [w, hgt, dep]); device.queue.submit([enc.finish()]);
         await buf.mapAsync(GPUMapMode.READ); const v = new Float32Array(buf.getMappedRange()); let presented = 0;

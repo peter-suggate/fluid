@@ -53,7 +53,7 @@ async function volumes(device: GPUDevice, solver: Awaited<ReturnType<typeof crea
   if (!full) { full = await BrickPresentation.create(e, (solver as unknown as { options: { farPhi_m: number } }).options.farPhi_m, e.layout.lattice, true, false); lattices.set(solver, full); }
   await e.fence();
   const encoder = device.createCommandEncoder(); full.encode(encoder); device.queue.submit([encoder.finish()]);
-  const tex = full.volume, [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
+  const tex = await full.fill(), [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
   const buf = device.createBuffer({ size: bpr * hgt * dep, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const enc = device.createCommandEncoder(); enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: hgt }, [w, hgt, dep]); device.queue.submit([enc.finish()]);
   await buf.mapAsync(GPUMapMode.READ); const f = new Float32Array(buf.getMappedRange().slice(0)); buf.unmap(); buf.destroy();
@@ -79,8 +79,8 @@ test("brick engine: an open top's run-up climbs past the container's top into th
       assert.equal(e.layout.openTop, true);
       const v0 = await volumes(device, solver, 16);
       assert.deepEqual(v0.dims, [32, 64, 32], "the lattice's presentation covers the headroom");
-      const shown = solver.brickPresentation.volume;
-      assert.deepEqual([shown.width, shown.height, shown.depthOrArrayLayers], [32, 16, 32], "the renderer's presentation spans the container");
+      const shown = solver.brickPresentation.vertexPhi;
+      assert.deepEqual([shown.width, shown.height, shown.depthOrArrayLayers], [33, 17, 33], "the renderer's presentation spans the container");
       assert.deepEqual(solver.info.tankCells, [32, 16, 32]);
       assert.ok(Math.abs(v0.total - 8 * 15 * 32) <= 0.02 * 8 * 15 * 32, `the column's volume ${v0.total}`);
       let above = 0, peak = 0, at = 0;

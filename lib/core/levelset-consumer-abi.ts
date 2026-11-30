@@ -274,6 +274,10 @@ export interface DenseLevelSetVolumeConsumerSource {
   readonly vertexPhi: GPUTexture;
   /** Contour this dense nodal field instead of the solver's cell-volume publication. */
   readonly contourVertexPhi?: boolean;
+  /** The source publishes no cell volume (the brick presentation): a cell's liquid fraction is brickCellFill of
+   * `vertexPhi` (brick-present-fill.wgsl.ts), its closed-cell rule read from the engine's directory and phi pool, and
+   * a cell's open fraction is 1 inside the box (`params`' box rule), 0 past it. */
+  readonly cellFill?: { readonly params: GPUBuffer; readonly dir: GPUBuffer; readonly pool: GPUBuffer };
   /** The 4h vertex base: an r32float holding phi at lattice vertex 4g at
    * texel `umWideVertexTexel(g)` (a 9^3 block per page: its extent is not
    * the lattice), current for every tile corner at each published revision.
@@ -289,7 +293,7 @@ export interface DenseLevelSetVolumeConsumerSource {
    * changes identity when this appears or goes: rebind. */
   readonly detailVertexPhi?: GPUTexture;
   /** Final open cell fraction K/|cell|, including static and moving solids
-   * (cell class when packed). */
-  readonly openFraction: GPUTexture;
+   * (cell class when packed). Absent with `cellFill`, which gives it on the fly. */
+  readonly openFraction?: GPUTexture;
   readonly cellSize_m: readonly [number, number, number];
 }

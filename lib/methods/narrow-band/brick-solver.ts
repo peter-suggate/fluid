@@ -134,6 +134,10 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
   readonly details: readonly BrickDetail[];
   readonly fluidDomain: GPUSolverInstance["fluidDomain"];
   readonly denseLevelSetVolumeSource: DenseLevelSetVolumeConsumerSource;
+  /** The presentation keeps no cell volume (lane P1, 2026-12-01): the overlay fills on the fly
+   * (denseLevelSetVolumeSource.cellFill) and tools densify (cellFillTexture). This one texel stands in where a binding
+   * names a volume: the water surface contours vertexPhi, and the overlay reads brickCellFill. */
+  private readonly noVolume: GPUTexture;
   readonly detailSurfaces: readonly GPUDetailSurface[];
   /** The particle skin (brick-detail-skin.ts), when the scene asks for it. */
   readonly skin?: BrickDetailSkin;
@@ -165,9 +169,10 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     if (options.setup.boundary) this.boundary = options.setup.boundary;
     const s = options.setup, h = s.h_m;
     this.fluidDomain = { origin_m: s.origin_m, cellSize_m: [h, h, h], dimensions: s.lattice };
-    this.denseLevelSetVolumeSource = { vertexPhi: presentation.vertexPhi, contourVertexPhi: true, openFraction: presentation.openFraction, cellSize_m: [h, h, h] };
+    this.denseLevelSetVolumeSource = { vertexPhi: presentation.vertexPhi, contourVertexPhi: true, cellFill: { params: presentation.fillParams, dir: engine.buffer("dir"), pool: engine.buffer("phi") }, cellSize_m: [h, h, h] };
     this.info = { ...this.makeInfo(), submittedTime_s: 0, completedTime_s: 0, encodedSteps: 0, pipelineGraph: "brick" };
     const device = engine.device, o = s.origin_m;
+    this.noVolume = device.createTexture({ label: "nb-brick.noVolume", dimension: "3d", format: "r32float", size: [1, 1, 1], usage: GPUTextureUsage.TEXTURE_BINDING });
     this.particleFrame = device.createBuffer({ label: "nb-brick.particleFrame", size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(this.particleFrame, 0, new Float32Array([...s.lattice, 0, h, h, h, 0, o[0], o[1], o[2], 0]));
     this.particleBanks = [0, 1].map(bank => this.particleBankSource(bank)) as [GPUFluidParticleSource, GPUFluidParticleSource];
@@ -225,7 +230,10 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     return solver;
   }
 
-  get volumeTexture(): GPUTexture { return this.brickPresentation.volume; }
+  get volumeTexture(): GPUTexture { return this.noVolume; }
+
+  /** The cells' liquid fractions as the last presentation shows them, densified (tools and tests; BrickPresentation.fill). */
+  cellFillTexture(): Promise<GPUTexture> { return this.brickPresentation.fill(); }
 
   /**
    * A ball (or a 2D case's disk) dropped into the running scene, with no re-seed: a live drop (brick-source.ts
@@ -259,7 +267,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     e.queueDrop(drop);
     return undefined;
   }
-  get surfaceFieldTexture(): GPUTexture { return this.brickPresentation.volume; }
+  get surfaceFieldTexture(): GPUTexture { return this.noVolume; }
   /** False only while a voxel stroke waits on the live-edit pipelines (BrickEngine.editHeld): the app holds the clock. */
   get simulationReady(): boolean { return !this.brickEngine.editHeld; }
 
@@ -507,5 +515,5 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
   pickRigidBody(origin: RigidBodyState["position_m"], direction: RigidBodyState["position_m"]): Promise<GPURigidBodyPick | undefined> { return this.rigidBodies ? this.rigidBodies.system.pick(origin, direction) : Promise.resolve(undefined); }
   readRigidBodyPoses(): Promise<GPURigidBodyPose[] | undefined> { return this.rigidBodies ? this.rigidBodies.readPoses() : Promise.resolve(undefined); }
 
-  destroy() { this.destroyed = true; this.details.forEach(d => d.destroy()); this.skin?.destroy(); this.brickPresentation.destroy(); this.brickEngine.destroy(); this.rigidBodies?.destroy(); this.particleFrame.destroy(); }
+  destroy() { this.destroyed = true; this.details.forEach(d => d.destroy()); this.skin?.destroy(); this.brickPresentation.destroy(); this.brickEngine.destroy(); this.rigidBodies?.destroy(); this.particleFrame.destroy(); this.noVolume.destroy(); }
 }

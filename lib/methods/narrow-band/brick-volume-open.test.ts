@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BrickLayout } from "./brick-abi";
-import { WGSL_VOLUME } from "./brick-present";
+import { brickFillWGSL } from "./brick-present-fill.wgsl";
 import { fluidLayout } from "./fluid-grid.wgsl";
 import { velocityKernels } from "./velocity-kernels.wgsl";
 
@@ -25,7 +25,7 @@ test("the volume gauge skips closed cells and weighs a cut cell by its open frac
   }
 });
 
-test("the presentation volume is 0 in a closed F cell", () => {
-  const L = new BrickLayout({ lattice: [32, 32, 32], f: 125, c: 8, b: 0, k: 0, particles: 1024 });
-  assert.match(WGSL_VOLUME(L), /let fs=nbFSlotOfBrick\(b\);\n\s*if\(f>0\.0&&fs<NB_SEAM&&\(phi\[NB_PHI_F_FLAGS\+NB_STRIDE\*fs\+nbLocal\(v\)\]&NB_FLAG_OPEN\)==0u\)\{f=0\.0;\}/);
+test("the presentation's cell fill is 0 in a closed F cell", () => {
+  const code = brickFillWGSL({ vertex: "v", dir: "d", pool: "p", params: "P" });
+  assert.match(code, /if\(s<P\.pool\.w&&\(p\[P\.pool\.z\+P\.pool\.y\*s\+u32\(\(v\.x&7\)\|\(\(v\.y&7\)<<3u\)\|\(\(v\.z&7\)<<6u\)\)\]&P\.flag\.x\)==0u\)\{f=0\.0;\}/);
 });

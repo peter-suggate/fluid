@@ -103,7 +103,7 @@ try {
   };
   const sample = async (step: number) => {
     await fence(); await s.assertSimulationHealthy?.();
-    const fill = await readFillTexture(device, s.volumeTexture, geometry);
+    const fill = await readFillTexture(device, s.cellFillTexture ? await s.cellFillTexture() : s.volumeTexture, geometry);
     const row = pourObservation(geometry, step, dt, fill, scene, await particles());
     samples.push(row); log(row as unknown as Record<string, unknown>);
   };

@@ -11,7 +11,8 @@ import { sceneDocument } from "../../core/scene-definition";
 import { sceneLatticeDimensions } from "../../core/scene-lattice";
 import { BrickLayout } from "./brick-abi";
 import { brickSceneSetup } from "./brick-scene";
-import { WGSL_VOLUME } from "./brick-present";
+import { brickFillParams } from "./brick-present";
+import { brickFillWGSL } from "./brick-present-fill.wgsl";
 
 test("brick presentation: a padded lattice presents the container's cells", () => {
   const seep = sceneDocument(getSceneDefinition("reservoir-seep"));
@@ -29,9 +30,9 @@ test("brick presentation: a lattice that is the container presents itself", () =
   assert.deepEqual(setup.presentCells ?? setup.lattice, cells);
 });
 
-test("brick presentation: presentVolume writes no cell past the presented extent", () => {
+test("brick presentation: the cell fill reads no cell past the presented extent", () => {
   const L = new BrickLayout({ lattice: [32, 32, 32], f: 8, c: 1, b: 1, k: 0, particles: 1 << 10 });
-  const code = WGSL_VOLUME(L, [24, 16, 24]);
-  assert.match(code, /const NB_PRESENT_CELLS:vec3i=vec3i\(24,16,24\);/);
-  assert.ok(code.indexOf("if(any(v>=NB_PRESENT_CELLS)){continue;}") < code.indexOf("textureStore(volume"), "the guard precedes the store");
+  assert.deepEqual([...brickFillParams(L, [24, 16, 24]).subarray(0, 4)], [24, 16, 24, 0], "the presented cells, an unpadded box");
+  const code = brickFillWGSL({ vertex: "v", dir: "d", pool: "p", params: "q" });
+  assert.ok(code.indexOf("if(any(v<vec3i(0))||any(vec3u(v)>=P.cells.xyz)){return 0.0;}") < code.indexOf("textureLoad(v,"), "the guard precedes the reads");
 });

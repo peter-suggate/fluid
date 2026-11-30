@@ -706,7 +706,7 @@ test("calm columns (GPU): the presentation draws the slab's η: over the HF colu
         }
         return v;
       };
-      const va = await sum(pa.volume), vb = await sum(pb.volume);
+      const va = await sum(await pa.fill()), vb = await sum(await pb.fill());
       console.log(`calm present: ${cols.size} HF page columns, ${n} vertex columns: the presented crossing ${(100 * worst / amplitude).toFixed(2)}% of a off the full engine's; volume ${vb.toFixed(1)} vs ${va.toFixed(1)} cells (${(1e2 * (vb / va - 1)).toFixed(4)}%)`);
       assert.ok(n >= 48 * 64, `${n} vertex columns`);
       assert.ok(worst / amplitude <= 0.1, `the presented surface over the HF columns is ${(100 * worst / amplitude).toFixed(2)}% of a off the full engine's`);

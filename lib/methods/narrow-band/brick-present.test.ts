@@ -5,18 +5,24 @@
 // and the full rewrite's switch.
 //
 // GPU (WEBGPU_NODE_MODULE): one engine, two presentations of it (the full rewrite, NB_BRICK_PRESENT_FULL's, and the
-// list copy) copied after every presented step; a GPU compare checks every texel of vertexPhi and volume and every
-// `shown` word bit for bit:
+// list copy) copied after every presented step; a GPU compare checks every texel of vertexPhi and every `shown` word
+// bit for bit. The cell fill (brick-present-fill.wgsl.ts, which the grid overlay computes on the fly and fill()
+// densifies) is checked bit for bit against the volume presentVolume wrote until 2026-12-01 (REFERENCE_VOLUME, its
+// full rewrite: a brick within one brick of a held one fills its cells, any other holds 0), every presented step:
 // - the 1x deep lake with a drop at step 151 (its splash: F bricks arriving and leaving) and calm columns on (the
 //   certificate demotes the slabs to HF and the drop promotes its reach): 250 steps;
 // - the dam's front (F-heavy: pages claimed, moved between slots and freed, F bricks arriving and leaving): 60 steps,
-//   the last 30 presented every other step (a copy over two steps' changes).
+//   the last 30 presented every other step (a copy over two steps' changes);
+// - the seep (static solids: closed F cells), 30 steps;
+// - tests/brick-padded-dam.test.ts's padded dam (the box rule), 30 steps.
 // The tallies (pages freed, moved, F arrivals and leaves, HF entries and leaves) assert each event happened.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BrickLayout, F_CLASS, NONE, REC } from "./brick-abi";
+import { BrickLayout, F_CLASS, NONE, REC, boxPadded } from "./brick-abi";
 import { BrickEngine } from "./brick-engine";
-import { BrickPresentation, WGSL_DIFF, brickPresentFullDefault } from "./brick-present";
+import { BrickPresentation, WGSL_DIFF, brickPresentFullDefault, presentCommonWGSL } from "./brick-present";
+import { levelSetFillWGSL } from "../../core/level-set-fill.wgsl";
+import { solidVoxelsOnMovedLattice } from "../../core/scene-lattice";
 import { brickSceneSetup } from "./brick-scene";
 import { fluidStagesAt } from "./brick-fluid-stages";
 import { compositeMGPCG } from "./brick-pressure-solver";
@@ -62,8 +68,8 @@ const engineFor = (scene: ReturnType<typeof sceneDocument>, definition: ReturnTy
   return { s, create };
 };
 
-// A bitwise compare of two presentations: mismatching texels of vertexPhi and volume and words of `shown`, and the
-// first mismatch's linear index in each.
+// A bitwise compare of two presentations: mismatching texels of vertexPhi and of the fill against the reference volume,
+// and words of `shown`, and the first mismatch's linear index in each.
 const COMPARE = /* wgsl */`
 @group(0) @binding(0) var a:texture_3d<f32>;
 @group(0) @binding(1) var b:texture_3d<f32>;
@@ -91,31 +97,87 @@ async function comparer(device: GPUDevice, a: BrickPresentation, b: BrickPresent
   const slice = (i: number) => ({ buffer: out, offset: 256 * i, size: 8 });
   const tex = (t: GPUTexture, u: GPUTexture, i: number) => device.createBindGroup({ layout: texels.getBindGroupLayout(0), entries: [
     { binding: 0, resource: t.createView() }, { binding: 1, resource: u.createView() }, { binding: 2, resource: slice(i) }] });
-  const groups = [tex(a.vertexPhi, b.vertexPhi, 0), tex(a.volume, b.volume, 1)];
+  const reference = await referenceVolume(device, b), fill = await b.fill();
+  const groups = [tex(a.vertexPhi, b.vertexPhi, 0), tex(reference.volume, fill, 1)];
   const shown = device.createBindGroup({ layout: words.getBindGroupLayout(0), entries: [
     { binding: 2, resource: slice(2) }, { binding: 3, resource: { buffer: a.shown } }, { binding: 4, resource: { buffer: b.shown } }] });
   return {
+    reference,
     async run(): Promise<{ vertex: [number, number]; volume: [number, number]; shown: [number, number] }> {
       for (let i = 0; i < 3; i++) device.queue.writeBuffer(out, 256 * i, new Uint32Array([0, NONE]));
+      reference.encode(); await b.fill();
       const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
       pass.setPipeline(texels);
-      for (const [i, t] of [a.vertexPhi, a.volume].entries()) { pass.setBindGroup(0, groups[i]!); pass.dispatchWorkgroups(Math.ceil(t.width / 4), Math.ceil(t.height / 4), Math.ceil(t.depthOrArrayLayers / 4)); }
+      for (const [i, t] of [a.vertexPhi, fill].entries()) { pass.setBindGroup(0, groups[i]!); pass.dispatchWorkgroups(Math.ceil(t.width / 4), Math.ceil(t.height / 4), Math.ceil(t.depthOrArrayLayers / 4)); }
       pass.setPipeline(words); pass.setBindGroup(0, shown); pass.dispatchWorkgroups(Math.ceil(a.shown.size / 4 / 64));
       pass.end(); for (let i = 0; i < 3; i++) enc.copyBufferToBuffer(out, 256 * i, read, 8 * i, 8); device.queue.submit([enc.finish()]);
       await read.mapAsync(GPUMapMode.READ); const w = new Uint32Array(read.getMappedRange().slice(0)); read.unmap();
       return { vertex: [w[0]!, w[1]!], volume: [w[2]!, w[3]!], shown: [w[4]!, w[5]!] };
     },
-    destroy() { out.destroy(); read.destroy(); },
+    destroy() { out.destroy(); read.destroy(); reference.destroy(); },
   };
 }
 
-interface Tally { steps: number; presented: number; freed: number; moved: number; claimed: number; fIn: number; fOut: number; hfIn: number; hfOut: number; listV: number; listC: number; bricks: number }
+/** presentVolume until 2026-12-01 (its full rewrite), the fill's reference: each brick within one brick of a held one
+ * fills its cells from the presented vertices (0 past the box, 0 in a closed F cell), any other brick's cells are 0.
+ * `closed` counts the cells whose fill the closed rule zeroed, `boxed` the padded box's cells with a liquid corner. */
+const REFERENCE_VOLUME = (L: BrickLayout, cells: readonly number[], padded: boolean) => presentCommonWGSL(L, cells) + levelSetFillWGSL + /* wgsl */`
+@group(0) @binding(6) var vertexPhi:texture_3d<f32>;
+@group(0) @binding(7) var volume:texture_storage_3d<r32float,write>;
+@group(0) @binding(8) var<storage,read_write> tally:array<atomic<u32>,2>;
+var<workgroup> presentState:u32;
+@compute @workgroup_size(64) fn presentVolume(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let b=vec3i(wid);
+  if(lid==0u){presentState=select(0u,1u,presentNear(b));}
+  let held=workgroupUniformLoad(&presentState)!=0u;
+  for(var j=0u;j<8u;j++){
+    let v=8*b+nbLocalCoord(lid+64u*j);
+    if(any(v>=NB_PRESENT_CELLS)){continue;}
+    var f=0.0;
+    if(held${padded ? "&&nbInBox(v)" : ""}){
+      var c:array<f32,8>;var lo=1e30;var hi=-1e30;
+      for(var k=0u;k<8u;k++){c[k]=textureLoad(vertexPhi,v+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)),0).x;lo=min(lo,c[k]);hi=max(hi,c[k]);}
+      if(hi<0.0){f=1.0;}else if(lo<0.0){f=fill(c);}
+      let fs=nbFSlotOfBrick(b);
+      if(f>0.0&&fs<NB_SEAM&&(phi[NB_PHI_F_FLAGS+NB_STRIDE*fs+nbLocal(v)]&NB_FLAG_OPEN)==0u){f=0.0;atomicAdd(&tally[0],1u);}
+    }${padded ? `
+    else if(held&&textureLoad(vertexPhi,v,0).x<0.0){atomicAdd(&tally[1],1u);}` : ""}
+    textureStore(volume,v,vec4f(f,0.0,0.0,0.0));
+  }
+}`;
+
+async function referenceVolume(device: GPUDevice, p: BrickPresentation) {
+  const e = (p as unknown as { engine: BrickEngine }).engine, L = e.layout, cells = (p as unknown as { cells: readonly number[] }).cells;
+  const module = device.createShaderModule({ code: REFERENCE_VOLUME(L, cells, boxPadded(L)) });
+  const C = GPUShaderStage.COMPUTE, buffer = (binding: number, type: GPUBufferBindingType): GPUBindGroupLayoutEntry => ({ binding, visibility: C, buffer: { type } });
+  const layout = device.createBindGroupLayout({ entries: [buffer(0, "uniform"), buffer(1, "read-only-storage"), buffer(2, "read-only-storage"), buffer(3, "read-only-storage"), buffer(4, "storage"), buffer(5, "read-only-storage"),
+    { binding: 6, visibility: C, texture: { sampleType: "unfilterable-float", viewDimension: "3d" } }, { binding: 7, visibility: C, storageTexture: { access: "write-only", format: "r32float", viewDimension: "3d" } }, buffer(8, "storage")] });
+  const pipeline = await device.createComputePipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module, entryPoint: "presentVolume" } });
+  const volume = device.createTexture({ dimension: "3d", format: "r32float", size: [...cells], usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+  const params = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM }), shown = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE });
+  const tally = device.createBuffer({ size: 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }), read = device.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: params } }, { binding: 1, resource: { buffer: e.buffer("set") } },
+    { binding: 2, resource: { buffer: e.buffer("dir") } }, { binding: 3, resource: { buffer: e.buffer("phi") } }, { binding: 4, resource: { buffer: shown } }, { binding: 5, resource: { buffer: e.buffer("vel") } },
+    { binding: 6, resource: p.vertexPhi.createView() }, { binding: 7, resource: volume.createView() }, { binding: 8, resource: { buffer: tally } }] });
+  const bricks = cells.map(n => Math.ceil(n / 8)) as [number, number, number];
+  return {
+    volume,
+    encode() { const enc = device.createCommandEncoder(), pass = enc.beginComputePass(); pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(...bricks); pass.end(); device.queue.submit([enc.finish()]); },
+    async tally(): Promise<{ closed: number; boxed: number }> {
+      const enc = device.createCommandEncoder(); enc.copyBufferToBuffer(tally, 0, read, 0, 8); device.queue.submit([enc.finish()]);
+      await read.mapAsync(GPUMapMode.READ); const w = new Uint32Array(read.getMappedRange().slice(0)); read.unmap(); return { closed: w[0]!, boxed: w[1]! };
+    },
+    destroy() { volume.destroy(); params.destroy(); shown.destroy(); tally.destroy(); read.destroy(); },
+  };
+}
+
+interface Tally { steps: number; presented: number; freed: number; moved: number; claimed: number; fIn: number; fOut: number; hfIn: number; hfOut: number; listV: number; bricks: number; closed: number; boxed: number }
 
 /** Step `steps`, copying both presentations after each presented step and comparing them bit for bit. */
 async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickPresentation, list: BrickPresentation, steps: number,
   o: { presented?: (k: number) => boolean; before?: (k: number) => void; hf?: boolean } = {}): Promise<Tally> {
   const cmp = await comparer(device, full, list);
-  const t: Tally = { steps, presented: 0, freed: 0, moved: 0, claimed: 0, fIn: 0, fOut: 0, hfIn: 0, hfOut: 0, listV: 0, listC: 0, bricks: full.shown.size / 4 };
+  const t: Tally = { steps, presented: 0, freed: 0, moved: 0, claimed: 0, fIn: 0, fOut: 0, hfIn: 0, hfOut: 0, listV: 0, bricks: full.shown.size / 4, closed: 0, boxed: 0 };
   let keys = await list.slotKeys(), hf = new Set<number>();
   const where = (i: number, t: GPUTexture) => i === NONE ? "-" : `${i % t.width},${Math.floor(i / t.width) % t.height},${Math.floor(i / (t.width * t.height))}`;
   try {
@@ -125,11 +187,10 @@ async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickP
       const enc = device.createCommandEncoder(); full.encode(enc); list.encode(enc); device.queue.submit([enc.finish()]);
       const r = await cmp.run();
       assert.equal(r.vertex[0], 0, `${name} step ${k}: ${r.vertex[0]} vertexPhi texels differ from the full rewrite (first at ${where(r.vertex[1], full.vertexPhi)})`);
-      assert.equal(r.volume[0], 0, `${name} step ${k}: ${r.volume[0]} volume texels differ from the full rewrite (first at ${where(r.volume[1], full.volume)})`);
+      assert.equal(r.volume[0], 0, `${name} step ${k}: ${r.volume[0]} fill texels differ from presentVolume's (first at ${where(r.volume[1], cmp.reference.volume)})`);
       assert.equal(r.shown[0], 0, `${name} step ${k}: ${r.shown[0]} shown words differ from the full rewrite (first brick ${r.shown[1]})`);
       t.presented++;
-      const sizes = (await list.listSizes())!;
-      if (k > 0) { t.listV += sizes[0]; t.listC += sizes[1]; }
+      if (k > 0) t.listV += (await list.listSize())!;
       // the slots' moves since the last copy
       const next = (await list.slotKeys())!, prev = keys!;
       const slotOf = (c: Uint32Array) => { const m = new Map<number, number>(); c.forEach((key, s) => { if (key !== NONE) m.set(key, s); }); return m; };
@@ -147,21 +208,23 @@ async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickP
       }
     }
     await e.assertHealthy();
-    // The control: a planted texel in each texture and a planted `shown` word are each one mismatch.
+    Object.assign(t, await cmp.reference.tally());
+    // The control: a planted vertex texel and a planted `shown` word are each one mismatch (the reference and the fill
+    // both read the list copy's vertices, so they still agree).
+    const wet = await cmp.run(); assert.equal(wet.vertex[0] + wet.volume[0] + wet.shown[0], 0);
     device.queue.writeTexture({ texture: list.vertexPhi, origin: [3, 2, 1] }, new Float32Array([1234.5]), { bytesPerRow: 4 }, [1, 1, 1]);
-    device.queue.writeTexture({ texture: list.volume, origin: [1, 2, 3] }, new Float32Array([0.5]), { bytesPerRow: 4 }, [1, 1, 1]);
     device.queue.writeBuffer(list.shown, 4 * 5, new Uint32Array([7]));
-    const planted = await cmp.run(), w = full.vertexPhi.width, h = full.vertexPhi.height, wv = full.volume.width, hv = full.volume.height;
-    assert.deepEqual(planted, { vertex: [1, 3 + w * (2 + h * 1)], volume: [1, 1 + wv * (2 + hv * 3)], shown: [1, 5] }, `${name}: the compare finds a planted difference`);
+    const planted = await cmp.run(), w = full.vertexPhi.width, h = full.vertexPhi.height;
+    assert.deepEqual([planted.vertex, planted.shown], [[1, 3 + w * (2 + h * 1)], [1, 5]], `${name}: the compare finds a planted difference`);
   } finally { cmp.destroy(); }
   return t;
 }
 
-const summary = (name: string, t: Tally) => `present list, ${name}: ${t.presented} copies over ${t.steps} steps bit-equal to the full rewrite; ` +
+const summary = (name: string, t: Tally) => `present list, ${name}: ${t.presented} copies over ${t.steps} steps bit-equal to the full rewrite, the fill to presentVolume's; ` +
   `pages claimed ${t.claimed}, freed ${t.freed}, moved ${t.moved}; F bricks in ${t.fIn}, out ${t.fOut}; HF entries ${t.hfIn}, leaves ${t.hfOut}; ` +
-  `mean list ${(t.listV / t.steps).toFixed(0)} vertex / ${(t.listC / t.steps).toFixed(0)} volume bricks of ${t.bricks}`;
+  `mean list ${(t.listV / t.steps).toFixed(0)} bricks of ${t.bricks}; closed cells zeroed ${t.closed}, liquid corners past the box ${t.boxed}`;
 
-test("brick presentation (GPU): the list copy is the full rewrite's bit for bit, every step, on the lake's drop with calm columns and the dam's front", GPU, async () => {
+test("brick presentation (GPU): the list copy is the full rewrite's bit for bit, every step, and the fill presentVolume's, on the lake's drop with calm columns, the dam's front, the seep and a padded dam", GPU, async () => {
   const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
   const { fluidLatticeFarPhi } = await import("../../core/initial-liquid-lattice");
   const { brickLiveDrop } = await import("./brick-source");
@@ -197,6 +260,33 @@ test("brick presentation (GPU): the list copy is the full rewrite's bit for bit,
       assert.ok(t.freed > 0 && t.claimed > 0, "pages claimed and freed");
       assert.ok(t.moved > 0 || t.freed > 0, "pages moved or freed");
       assert.ok(t.fIn > 0 && t.fOut > 0, "F bricks arrived and left");
+    } finally { full.destroy(); list.destroy(); e.destroy(); }
+  });
+  await withUniformDevice("present list seep", async device => {
+    const definition = getSceneDefinition("reservoir-seep"), scene = sceneDocument(definition);
+    const { s, create } = engineFor(scene, definition);
+    const e = await create(device, "present-seep"), far = fluidLatticeFarPhi(scene), cells = s.presentCells ?? s.lattice;
+    const full = await BrickPresentation.create(e, far, cells, true, true, true), list = await BrickPresentation.create(e, far, cells, true, true, false);
+    try {
+      assert.ok(s.staticMask, "static solids");
+      const t = await run("seep", device, e, full, list, 30);
+      console.log(summary("seep", t));
+      assert.ok(t.closed > 0, "the closed rule zeroed liquid cells");
+    } finally { full.destroy(); list.destroy(); e.destroy(); }
+  });
+  await withUniformDevice("present list padded dam", async device => {
+    // tests/brick-padded-dam.test.ts's scene: a 24x16x24 box in a 32^3 lattice, the slab's front reaching its walls.
+    const H_M = 0.025, definition = getSceneDefinition("minimal-power-dam-break-32"), base = structuredClone(sceneDocument(definition)), scene = structuredClone(base);
+    scene.container = { ...scene.container, width_m: 24 * H_M, height_m: 16 * H_M, depth_m: 24 * H_M, fillFraction: 0 };
+    scene.voxelDomain.finestCellSize_m = H_M; scene.solidVoxels = solidVoxelsOnMovedLattice(base, scene);
+    scene.fluid.initialLiquidVolumes = [{ shape: "box", min_m: { x: -4 * H_M, y: 0, z: -12 * H_M }, max_m: { x: 4 * H_M, y: 12 * H_M, z: 12 * H_M } }];
+    const { s, create } = engineFor(scene, definition);
+    const e = await create(device, "present-padded"), far = fluidLatticeFarPhi(scene), cells = s.presentCells ?? s.lattice;
+    const full = await BrickPresentation.create(e, far, cells, true, true, true), list = await BrickPresentation.create(e, far, cells, true, true, false);
+    try {
+      assert.ok(boxPadded(e.layout), "a padded lattice");
+      const t = await run("padded dam", device, e, full, list, 30);
+      console.log(summary("padded dam", t));
     } finally { full.destroy(); list.destroy(); e.destroy(); }
   });
 });

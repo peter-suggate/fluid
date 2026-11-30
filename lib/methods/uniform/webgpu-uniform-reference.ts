@@ -444,7 +444,7 @@ export class WebGPUUniformReferenceSolver implements GPUSolverInstance {
     if (!from || !this.detailStorage) return from;
     const vertexPhi = this.live(from.vertexPhi);
     if (this.liveSource?.from !== from || this.liveSource.vertexPhi !== vertexPhi)
-      this.liveSource = { from, vertexPhi, source: vertexPhi === from.vertexPhi ? from : { ...from, vertexPhi, detailVertexPhi: from.detailVertexPhi && vertexPhi, openFraction: this.live(from.openFraction) } };
+      this.liveSource = { from, vertexPhi, source: vertexPhi === from.vertexPhi ? from : { ...from, vertexPhi, detailVertexPhi: from.detailVertexPhi && vertexPhi, openFraction: from.openFraction && this.live(from.openFraction) } };
     return this.liveSource.source;
   }
   private readonly vertexPhiScratch?: GPUTexture;

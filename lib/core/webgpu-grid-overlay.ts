@@ -22,6 +22,7 @@ import { fractionReadoutShaderLibrary } from "./fraction-readout.wgsl";
 import type { DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
 import { gridOverlayLevelSetVolumeWGSL, gridOverlayLevelSetVolumeUniform } from "./grid-overlay-levelset-volume.wgsl";
 import { uniformDetailBaseOf } from "./uniform-detail-abi";
+import { BRICK_FILL_PARAM_WORDS } from "../methods/narrow-band/brick-present-fill.wgsl";
 import { methodViewShaderConstants } from "./grid-overlay-visualizations";
 import {
   SOLVE_WINDOW_BOX_WORD, SOLVE_WINDOW_HOST_GROUPS_WORD, SOLVE_WINDOW_RECORD_WORDS, SOLVE_WINDOW_SEED_WORD,
@@ -244,7 +245,7 @@ fn fluidSample(cell: vec3i) -> f32 {
   let dims = vec3i(u.gridInfo.xyz);
 
   let q = clamp(cell, vec3i(0), dims - vec3i(1));
-  if (u.gridInfo.w < 1.5) { return textureLoad(fluidField, q, 0).x; }
+  if (u.gridInfo.w < 1.5) { if(sliceFillOn()){return brickCellFill(q);} return textureLoad(fluidField, q, 0).x; }
   let cellSizeY = u.container.y / max(u.gridInfo.y, 1.0);
   if (u.gridInfo.w > 2.5) { return clamp(0.5 - textureLoad(fluidField, q, 0).x / cellSizeY, 0.0, 1.0); }
   let base = i32(round(textureLoad(tallCellBases, q.xz, 0).x));
@@ -271,7 +272,7 @@ fn densitySample(cell: vec3i) -> f32 {
     return udrLoadCell(densityField,densityBase,cell).x;
   }
   let dims = vec3i(u.gridInfo.xyz);
-
+  if(sliceFillOn()){return brickCellFill(clamp(cell, vec3i(0), dims - vec3i(1)));}
   return textureLoad(densityField, clamp(cell, vec3i(0), dims - vec3i(1)), 0).x;
 }
 
@@ -1583,6 +1584,8 @@ export class GridOverlayPipeline {
   private viewRecords?: GPUFluidViewRecords;
   private readonly levelSetVolumeParams: GPUBuffer;
   private readonly dummyStorage: GPUBuffer;
+  /** Bindings 28-30's stand-in uniform (BrickFillParams) for a source that does not fill on the fly. */
+  private readonly dummyFillParams: GPUBuffer;
 
   constructor(
     private readonly device: GPUDevice,
@@ -1600,6 +1603,7 @@ export class GridOverlayPipeline {
       size: 4,
       usage: GPUBufferUsage.STORAGE,
     });
+    this.dummyFillParams = device.createBuffer({ label: "Grid overlay empty fill params", size: 4 * BRICK_FILL_PARAM_WORDS, usage: GPUBufferUsage.UNIFORM });
   }
 
   private performanceOverlay?: SpatialPerformanceOverlay;
@@ -1814,6 +1818,9 @@ export class GridOverlayPipeline {
         { binding: 25, resource: (this.denseCoarsePhi ?? this.volume).createView({dimension:"3d"}) },
         { binding: 26, resource: uniformDetailBaseOf(this.density).createView({ dimension: "3d" }) },
         { binding: 27, resource: uniformDetailBaseOf(this.velocity).createView({ dimension: "3d" }) },
+        { binding: 28, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.params ?? this.dummyFillParams } },
+        { binding: 29, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.dir ?? this.dummyStorage } },
+        { binding: 30, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.pool ?? this.dummyStorage } },
       ]
     });
   }
@@ -1866,7 +1873,7 @@ export class GridOverlayPipeline {
     this.performanceOverlay?.destroy();
     this.layerUniform.destroy();
     this.layerRecords?.destroy();
-    this.levelSetVolumeParams.destroy();
+    this.levelSetVolumeParams.destroy(); this.dummyFillParams.destroy();
     this.dummyStorage.destroy();
   }
 }

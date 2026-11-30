@@ -252,6 +252,9 @@ export interface GPUSolverInstance {
    */
   readonly detailSurfaces?: readonly GPUDetailSurface[];
   readonly volumeTexture: GPUTexture;
+  /** A solver that publishes no cell volume (volumeTexture a stand-in) densifies its cells' liquid fractions on
+   * request, for tools and tests (never per frame). */
+  cellFillTexture?(): Promise<GPUTexture>;
   /** Field the renderer contours; a smooth level set when the solver keeps one separate from volumeTexture. */
   readonly surfaceFieldTexture?: GPUTexture;
   /** Dense tall-column metadata; compact octree methods have no such field. */

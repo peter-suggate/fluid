@@ -58,7 +58,7 @@ try {
   console.log(JSON.stringify({ scene: scene.sceneId, hz, steps, lattice: e.options.lattice, pools: e.options.capacities }));
   const measure = async (k: number) => {
     await e.fence();
-    const tex = solver.brickPresentation.volume, [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
+    const tex = await solver.brickPresentation.fill(), [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
     const buf = device.createBuffer({ size: bpr * hgt * dep, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const enc = device.createCommandEncoder(); enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: hgt }, [w, hgt, dep]); device.queue.submit([enc.finish()]);
     await buf.mapAsync(GPUMapMode.READ); const f = new Float32Array(buf.getMappedRange());
