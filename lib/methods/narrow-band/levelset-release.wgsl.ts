@@ -81,7 +81,19 @@ import { brickOwnerWGSL } from "./brick-owner.wgsl";
 export const NR_INFO = {
   /** A page word in the lattice that is neither a C slot nor NONE (BULK16, CLAIM): the page kinds read none. */
   PAGE_KIND: 0x4e520001,
+  /** A reader (nbrTileReach, lTileReach, lcTileReach) read this step's reach words on a page nrMark did not make a
+   * final-pass target: its REACH1 would be an earlier step's. The target rule (nrMark) missed a reader. */
+  STALE_REACH: 0x4e520002,
 } as const;
+
+/** NB_NR_SPREAD_ALL=1: nrSpread writes every C_ALL page (the A/B and the exactness test); nrMark still runs and the
+ * readers still check its final-pass word. */
+export const NR_SPREAD_ALL = typeof process !== "undefined" && process.env?.NB_NR_SPREAD_ALL === "1";
+
+/** The readers' check that tile t's page was a final-pass target of this step's spread (nrMark), after its
+ * REACH_STEP matched: one word a call. */
+export const nrMarkedWGSL = (cs: string, step: string) =>
+  `if(nbSetWord(NB_S_REACH_MARK+3u*${cs}+2u)!=${step}){nbFail(NB_FAIL_UNSUPPORTED,${NR_INFO.STALE_REACH}u);}`;
 
 /**
  * The readers lane E's lcAdvect and lane F's lAdvect include: nbrDeepAirKept, nbrReleasedWalls and
@@ -110,8 +122,9 @@ fn nbrReachMax(w:u32)->vec3u{return max(vec3u(w&31u,(w>>5u)&31u,(w>>10u)&31u),ve
 // The spread reach word of tile t (umDeepAirKept's claims word, 30 bits). Saturated where no page holds t, or where
 // the page's words are not this step's (REACH_STEP: claimed after the plan, read as the spread's AIR).
 fn nbrTileReach(t:vec3i)->u32{
- let cs=nbCSlotOfPage(t>>vec3u(3u));
- if(cs==NB_NONE||nbSetWord(NB_S_REACH_STEP+cs)!=nbRing(cfg.x,NB_RING_STEP)+1u){return 0x3fffffffu;}
+ let cs=nbCSlotOfPage(t>>vec3u(3u));let step=nbRing(cfg.x,NB_RING_STEP)+1u;
+ if(cs==NB_NONE||nbSetWord(NB_S_REACH_STEP+cs)!=step){return 0x3fffffffu;}
+ ${nrMarkedWGSL("cs", "step")}
  return nbSetWord(NB_S_REACH1+512u*cs+nbrTileIndex(t))&0x3fffffffu;
 }
 // umPlaneReach[k]: this step's largest dt·away / h over face direction k's released wall tiles.
@@ -340,10 +353,49 @@ fn nrPage(cs:u32,lid:u32,scale:f32){
 }
 `;
 
-const NR_SPREAD_WGSL = /* wgsl */`
+// nrMark: the pages each spread pass must write (a workgroup a C_ALL page: C_ALL G1, 64 lanes).
+// The readers of REACH1, every one of them (grep NB_S_REACH1): nbrTileReach (nbrDeepAirKept: lAdvect and phiSolid over
+// F_ALL, lcAdvect over C_LS), lTileReach (lUnion's bulkDepth over F_ALL) and lcTileReach (lcCouple over C_LS). Each
+// reads tiles of its own page or a face neighbour's: a reader page is an F_ALL brick's page or a page setLists puts
+// on C_LS (the rule below: C_ACT less DEEP and, calm, less HF). Pass z (k = 2) writes R3, the reader pages and their
+// 26 neighbours; its window reads REACH0 at most P = ceil(reach/8) pages away in z, so pass y (k = 1) writes R2 = R3
+// grown by P in z, and pass x (k = 0) R1 = R2 grown by P in y. Pass x reads nrReach's REACH0, which is every page's.
+// Between here and the readers no kernel claims, retires or reclasses a page or brick except as setLists' rule reads
+// it (claims and leaves are the head's; the certificate's HF turns precede part 1), so the reader set here is part
+// 2's. An F_ALL brick's page is its parent C slot (setClaimBricks), whose C_CHILDREN is then nonzero: neither still
+// nor deep, and never HF (the certificate fails a page with children). The rule therefore holds every F reader page,
+// and one workgroup a page does the marking that one a brick did, with no F_ALL groups. The readers check the final-pass word (nrMarkedWGSL): a miss fails explicitly, never a stale read.
+const NR_MARK_WGSL = (calm: boolean) => /* wgsl */`
+fn nrLsReader(cs:u32)->bool{
+ let cls=nbCRec(cs,NB_REC_CLASS);let children=nbCRec(cs,NB_REC_C_CHILDREN);
+ let still=(cls&NB_CLASS_COLD)!=0u&&(cls&NB_CLASS_ENTERING)==0u&&children==0u;
+ let deep=(cls&NB_CLASS_DEEP)!=0u&&children==0u;
+ return !still&&!deep${calm ? "&&(cls&NB_CLASS_HF)==0u" : ""};
+}
+@compute @workgroup_size(64) fn nrMark(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+ let g=nbGroup(wid);if(g>=nbListCount(NB_LIST_C_ALL)){return;}
+ let own=nbListSlot(NB_LIST_C_ALL,g);if(!nrLsReader(own)){return;}
+ let P=nbCOrigin(own)>>vec3u(5u);
+ let step=nbRing(cfg.x,NB_RING_STEP)+1u;
+ let span=i32(max(NB_WINDOW.x,max(NB_WINDOW.y,NB_WINDOW.z)));
+ let grow=min(i32((min(nrRadius(bitcast<f32>(nbSetWord(NB_H_REL_SPEED0+cfg.y))),1u<<20u)+7u)/8u),span);
+ let e=vec3i(1,1+grow,1+grow);let n=vec3u(2*e+vec3i(1));
+ for(var i=lid;i<n.x*n.y*n.z;i+=64u){
+  let d=vec3i(i32(i%n.x),i32((i/n.x)%n.y),i32(i/(n.x*n.y)))-e;let q=P+d;
+  let cs=nbCSlotOfPage(q);
+  // The page table is a window (nbPageIndex wraps): the slot must be q's own page.
+  if(cs==NB_NONE||any((nbCOrigin(cs)>>vec3u(5u))!=q)){continue;}
+  atomicStore(&nbSet[NB_S_REACH_MARK+3u*cs],step);
+  if(abs(d.y)<=1){atomicStore(&nbSet[NB_S_REACH_MARK+3u*cs+1u],step);if(abs(d.z)<=1){atomicStore(&nbSet[NB_S_REACH_MARK+3u*cs+2u],step);}}
+ }
+}
+`;
+
+const NR_SPREAD_WGSL = (all: boolean) => /* wgsl */`
 @compute @workgroup_size(256) fn nrSpread(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
  let g=nbGroup(wid);if(g>=nbListCount(NB_LIST_C_ALL)){return;}
  let cs=nbListSlot(NB_LIST_C_ALL,g);let axis=cfg.z;
+ ${all ? "// NB_NR_SPREAD_ALL=1: every C_ALL page." : "// A page no reader's window reaches this pass (nrMark) keeps its words: nothing reads them this step.\n if(nbSetWord(NB_S_REACH_MARK+3u*cs+axis)!=nbRing(cfg.x,NB_RING_STEP)+1u){return;}"}
  let src=select(NB_S_REACH0,NB_S_REACH1,axis==1u);let dst=select(NB_S_REACH1,NB_S_REACH0,axis==1u);
  let reach=i32(min(nrRadius(bitcast<f32>(nbSetWord(NB_H_REL_SPEED0+cfg.y))),0x7fffffffu>>2u));
  let last=(NB_WALL_BOX[axis]>>2u)-1;
@@ -392,19 +444,20 @@ const NR_WALL_WGSL = /* wgsl */`
 }
 `;
 
-export interface LevelSetReleaseKernels { readonly nrReach: BrickKernel; readonly nrSpread: BrickKernel; readonly nrWallReach: BrickKernel }
+export interface LevelSetReleaseKernels { readonly nrReach: BrickKernel; readonly nrMark: BrickKernel; readonly nrSpread: BrickKernel; readonly nrWallReach: BrickKernel }
 
 /** The producers' bindings: the readers' (set, dir, vel, phi), read-only but the set. */
 const NR_BINDINGS: readonly BrickBinding[] = [CFG, { name: "set", kind: "rw", type: "array<atomic<u32>>" }, { name: "dir", kind: "ro", type: "array<u32>" },
   { name: "vel", kind: "ro", type: "array<f32>" }, { name: "phi", kind: "ro", type: "array<u32>" }];
 
-/** The producers. nrReach: FC_G1; nrSpread: C_ALL G1, cfg.z the axis; nrWallReach: C_ALL G1. */
-export function levelSetReleaseKernels(L: BrickLayout): LevelSetReleaseKernels {
+/** The producers. nrReach: FC_G1; nrMark: C_ALL G1; nrSpread: C_ALL G1, cfg.z the axis (`all`: every page, else nrMark's
+ * targets); nrWallReach: C_ALL G1. */
+export function levelSetReleaseKernels(L: BrickLayout, options: { readonly spreadAll?: boolean } = {}): LevelSetReleaseKernels {
   const k = (label: string, body: string): BrickKernel => ({
     label, entry: label, bindings: NR_BINDINGS,
     code: resolveBox(L, [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: false } }), declareBindings(NR_BINDINGS), NR_PRODUCER_WGSL(), body].join("\n")),
   });
-  return { nrReach: k("nrReach", NR_REACH_WGSL), nrSpread: k("nrSpread", NR_SPREAD_WGSL), nrWallReach: k("nrWallReach", NR_WALL_WGSL) };
+  return { nrReach: k("nrReach", NR_REACH_WGSL), nrMark: k("nrMark", NR_MARK_WGSL(L.calm)), nrSpread: k("nrSpread", NR_SPREAD_WGSL(options.spreadAll ?? NR_SPREAD_ALL)), nrWallReach: k("nrWallReach", NR_WALL_WGSL) };
 }
 
 /** The producers' placements: part 1 (after the head, before move) and part 2 (after the lists, before levelSet). */
@@ -413,6 +466,7 @@ export function levelSetReleaseSchedule(L: BrickLayout, kernels = levelSetReleas
   return {
     part1: [
       { kernel: kernels.nrReach, dispatch: { indirect: ARGS.FC_G1 } },
+      { kernel: kernels.nrMark, dispatch: listC },
       { kernel: kernels.nrSpread, dispatch: listC, z: 0 },
       { kernel: kernels.nrSpread, dispatch: listC, z: 1 },
       { kernel: kernels.nrSpread, dispatch: listC, z: 2 },

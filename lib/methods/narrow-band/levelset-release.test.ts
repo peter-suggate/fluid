@@ -13,7 +13,7 @@
 //   the before value.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ARGS, BRICK_STRIDE, BrickLayout, CMASK_WORDS, H, LIST, NONE, REC, RING, RING_WORDS, SEAM, brickAbiWGSL, brickKeyCoord, resolveBox } from "./brick-abi";
+import { ARGS, BRICK_STRIDE, BrickLayout, CMASK_WORDS, F_CLASS, H, LIST, NONE, REC, RING, RING_WORDS, SEAM, brickAbiWGSL, brickKeyCoord, resolveBox } from "./brick-abi";
 import { bringUpCG } from "./brick-bringup-cg";
 import { BrickEngine } from "./brick-engine";
 import { type BrickBinding, CFG, declareBindings } from "./brick-kernel";
@@ -23,7 +23,7 @@ import { bringUpStages } from "./brick-stages";
 import { brickTransferKernels } from "./brick-transfer.wgsl";
 import { fluidLayout } from "./fluid-grid.wgsl";
 import { LC_ADVECT_GROUPS, levelSetCoarseKernels } from "./levelset-coarse.wgsl";
-import { levelSetReleaseKernels, levelSetReleaseSchedule, levelSetReleaseWGSL } from "./levelset-release.wgsl";
+import { NR_INFO, NR_SPREAD_ALL, levelSetReleaseKernels, levelSetReleaseSchedule, levelSetReleaseWGSL } from "./levelset-release.wgsl";
 import { velocityKernels } from "./velocity-kernels.wgsl";
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
@@ -326,10 +326,14 @@ test("levelset-release: the readers are self-contained and the schedule places t
   for (const f of ["nbrDeepAirKept", "nbrReleasedWalls", "nbrReleasedMayChange"]) assert.ok(coarse.includes(`fn ${f}(`), `lcAdvect includes ${f}`);
   assert.ok(/nbrDeepAirKept\(v,4u,c\)/.test(coarse) && /nbrReleasedWalls\(p,lcWallContact\(/.test(coarse), "lcAdvect calls the readers at the old sites");
   const s = levelSetReleaseSchedule(L, ks);
-  assert.deepEqual(s.part1.map(p => [p.kernel.label, p.z ?? 0]), [["nrReach", 0], ["nrSpread", 0], ["nrSpread", 1], ["nrSpread", 2]]);
+  assert.deepEqual(s.part1.map(p => [p.kernel.label, p.z ?? 0]), [["nrReach", 0], ["nrMark", 0], ["nrSpread", 0], ["nrSpread", 1], ["nrSpread", 2]]);
+  // nrSpread returns on a page nrMark did not make this pass's target, unless NB_NR_SPREAD_ALL; the readers check the mark.
+  assert.ok(ks.nrSpread.code.includes("NB_S_REACH_MARK+3u*cs+axis") === !NR_SPREAD_ALL && !levelSetReleaseKernels(L, { spreadAll: true }).nrSpread.code.includes("NB_S_REACH_MARK+3u*cs+axis"));
+  for (const code of [coarse, levelSetCoarseKernels(L).lcCouple.code]) assert.ok(code.includes(`${NR_INFO.STALE_REACH}u`), "the readers check the final-pass mark");
   assert.deepEqual(s.part2.map(p => p.kernel.label), ["nrWallReach"]);
   // The set regions are additive (after AIR_GATE) and the header words are E's reserved range.
   assert.ok(L.set.reach0 > L.set.airGate && L.set.reach1 > L.set.reach0 && L.set.reachStep > L.set.reach1 && L.set.wallTile > L.set.reachStep && L.set.words >= L.set.wallTile + 384 * 40);
+  assert.ok(L.set.reachMark >= L.set.calm && L.set.words >= L.set.reachMark + 3 * 40, "REACH_MARK: 3 words a C slot, appended");
   assert.ok(H.REL_SPEED0 >= 232 && H.WALL_REACH1 + 6 <= 256);
 });
 
@@ -439,6 +443,8 @@ test("levelset-release (GPU): reach words, wall reach, the readers and lcAdvect'
     expectWords("REACH0 (y)", L.set.reach0, R.y);
     const ringStep = set[L.set.ring + RING_WORDS * 0 + RING.STEP]!;
     for (const cs of slots) { mine.add(L.set.reachStep + cs); assert.equal(set[L.set.reachStep + cs], ringStep + 1, "REACH_STEP: the ring step + 1"); }
+    // nrMark: this frozen state's pages are all readers (no census: no COLD, DEEP or HF), so every pass writes every page.
+    for (const cs of slots) for (let k = 0; k < 3; k++) { mine.add(L.set.reachMark + 3 * cs + k); assert.equal(set[L.set.reachMark + 3 * cs + k], ringStep + 1, `REACH_MARK[${k}]: every page a target`); }
     assert.equal(bitsf(set[H.REL_SPEED0]!), Math.fround(R.fastest), "REL_SPEED0: the plan speed");
     let tileBad = 0;
     for (const [i, x] of Wl.tiles) { mine.add(L.set.wallTile + i); const g = bitsf(set[L.set.wallTile + i]!); if ((x === 0) !== (g === 0) || Math.abs(g - x) > 1e-6 * x) tileBad++; }
@@ -477,6 +483,12 @@ test("levelset-release (GPU): reach words, wall reach, the readers and lcAdvect'
       assert.equal(bad, 0, `readers: ${bad} vertices off the oracle\n${report.join("\n")}`);
       for (const k of ["deep: kept", "deep: under 6 + 3w", "deep: moving tile", "deep: a released wall may change it", "raised, h column", "raised, whole"]) assert.ok((tally[k] ?? 0) > 0, `reader path ${k} covered`);
     }
+    // ---- the readers' mark check: with no final-pass marks the same probe reads unwritten words, and latches it.
+    e.write("set", L.set.reachMark, new Uint32Array(3 * L.cap.c));
+    await e.run([{ kernel: probeKernel(L), dispatch: { indirect: ARGS.FC_G1 } }]);
+    const unmarked = await e.read("set", 0, 256);
+    assert.ok((unmarked[H.FAIL]! & ~set[H.FAIL]!) !== 0 && unmarked[H.FAIL_INFO] === NR_INFO.STALE_REACH, `unmarked: FAIL ${unmarked[H.FAIL]} info ${unmarked[H.FAIL_INFO]!.toString(16)}`);
+    e.write("set", 0, new Uint32Array(set));
     e.write("phi", 0, new Uint32Array(phi0)); e.write("vel", 0, new Float32Array(new Uint32Array(vel0).buffer));
 
     // ---- lcAdvect with the words: kept deep air, raised, or bitwise the no-words value.
@@ -514,5 +526,109 @@ test("levelset-release (GPU): reach words, wall reach, the readers and lcAdvect'
     const nowPhi = await e.read("phi"); let strayPhi = 0;
     for (let i = 0; i < nowPhi.length; i++) { const inC1 = i >= phi1C && i < phi1C + BRICK_STRIDE * L.cap.c; if (!inC1 && nowPhi[i] !== phi0[i]) strayPhi++; }
     assert.equal(strayPhi, 0, "lcAdvect writes C PHI1 only");
+  });
+});
+
+// ---- the spread's targets (nrMark): the reduced spread against every page's, on scenes whose reader set is a part
+// of C_ALL (the calm lake's C_LS beside DEEP and HF pages; the dam's F bricks), across steps where it grows.
+const METHOD = "uniform-narrow-band-flip";
+const sceneEngine = async (device: GPUDevice, id: string, calm: boolean, strip = false) => {
+  const { getMethod } = await import("../../core/method-registry"), { resolveMethodValues } = await import("../../core/method-contract");
+  const { sceneDocument } = await import("../../core/scene-definition"), { getSceneDefinition } = await import("../../core/scenes");
+  const { brickSceneSetup } = await import("./brick-scene"), { compositeMGPCG } = await import("./brick-pressure-solver"), { fluidStagesAt } = await import("./brick-fluid-stages");
+  await import("../index");
+  const definition = getSceneDefinition(id), scene = sceneDocument(definition);
+  const boot = strip ? (scene.fluid as { initialLiquidVolumes: { center_m: { y: number } }[] }).initialLiquidVolumes[0] : undefined;
+  if (strip) (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+  const method = getMethod(METHOD), profile = definition.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
+  const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
+  const { setup: s, gaps } = brickSceneSetup(scene, values);
+  assert.ok(s, gaps.join("; "));
+  const e = await BrickEngine.create(device, {
+    lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), ...(s.openSides ? { openSides: true } : {}), farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2,
+    capacities: s.capacities, liquid: s.liquid, initial: s.initial, ...(s.initialVelocity ? { initialVelocity: s.initialVelocity } : {}), ...(s.sources ? { sources: s.sources } : {}), liveDrops: true,
+    solver: compositeMGPCG(), stages: fluidStagesAt(true), values: values as Record<string, unknown>, label: `nr-${id}`, particles: { bandDepth: s.particleBandDepth },
+    fluid: { density_kg_m3: s.density_kg_m3, viscosity_Pa_s: s.viscosity_Pa_s, surfaceTension_N_m: s.surfaceTension_N_m },
+    ...(s.staticMask ? { staticMask: s.staticMask } : {}), ...(s.staticsDeferred ? { staticsDeferred: true } : {}), ...(s.terrain ? { terrain: s.terrain } : {}), ...(s.boundary ? { boundary: s.boundary } : {}),
+    ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}), calm,
+  });
+  return { e, s, boot };
+};
+/** From the engine's state between steps: the producers with the reduced spread, then (from the same state) with every
+ * page's. The marks cover the readers' pages and their neighbours (the setLists rule over the class words, and the F
+ * bricks' pages); REACH1 on every final-pass target and REACH0 on every y-pass target are bitwise the full spread's.
+ * Then the release probe (nbrDeepAirKept over every vertex, the readers' pages and the rest) runs on the reduced
+ * words: it reads a tile's word only where the vertex is deep air, and logs whether that met an unmarked page (the
+ * frozen-state test shows the check latching). The state is put back. */
+const spreadExact = async (e: BrickEngine, tag: string) => {
+  const L = e.layout, state = await e.save(), sn = await snapshot(e);
+  const run = async (all: boolean) => { await e.restore(state); await e.run(levelSetReleaseSchedule(L, levelSetReleaseKernels(L, { spreadAll: all })).part1); return e.read("set"); };
+  const a = await run(false), b = await run(true);
+  for (const [w, name] of [[a, "reduced"], [b, "all"]] as const) assert.equal(w[H.FAIL], 0, `${tag} ${name}: FAIL ${w[H.FAIL]} info ${w[H.FAIL_INFO]?.toString(16)}`);
+  const stamp = a[L.set.ring + RING.STEP]! + 1, dir = sn.dir;
+  const at = new Map<string, number>(); for (const [k, cs] of sn.pages) at.set(String(brickKeyCoord(k)), cs);
+  const readers: V[] = [];
+  const kinds = { ls: 0, held: 0, f: sn.bricks.size };
+  for (const [k, cs] of sn.pages) {
+    const cls = dir[L.dir.crec + 32 * cs + REC.CLASS]!, children = dir[L.dir.crec + 32 * cs + REC.C_CHILDREN]!;
+    const still = (cls & F_CLASS.COLD) !== 0 && (cls & F_CLASS.ENTERING) === 0 && children === 0;
+    const deep = (cls & F_CLASS.DEEP) !== 0 && children === 0, hf = L.calm && (cls & F_CLASS.HF) !== 0;
+    if (!still && !deep && !hf) { readers.push(brickKeyCoord(k) as V); kinds.ls++; } else kinds.held++;
+  }
+  for (const bk of sn.bricks.keys()) readers.push(shr(brickKeyCoord(bk) as V, 2));
+  let missed = 0;
+  for (const P of readers) for (let d = 0; d < 27; d++) {
+    const cs = at.get(String(add(P, [d % 3 - 1, ((d / 3) | 0) % 3 - 1, ((d / 9) | 0) - 1])));
+    if (cs !== undefined && a[L.set.reachMark + 3 * cs + 2] !== stamp) missed++;
+  }
+  assert.equal(missed, 0, `${tag}: ${missed} reader-neighbour pages not final-pass targets`);
+  const count = [0, 0, 0];
+  let off = 0;
+  for (const cs of sn.pages.values()) {
+    for (let k = 0; k < 3; k++) { assert.equal(a[L.set.reachMark + 3 * cs + k], b[L.set.reachMark + 3 * cs + k], "both runs mark alike"); if (a[L.set.reachMark + 3 * cs + k] === stamp) count[k]!++; }
+    for (const [k, base] of [[2, L.set.reach1], [1, L.set.reach0]] as const) if (a[L.set.reachMark + 3 * cs + k] === stamp)
+      for (let i = 0; i < 512; i++) if (a[base + 512 * cs + i] !== b[base + 512 * cs + i]) off++;
+  }
+  assert.equal(off, 0, `${tag}: ${off} target words off the full spread`);
+  assert.ok(count[2]! <= count[1]! && count[1]! <= count[0]! && count[0]! <= sn.pages.size);
+  // the release probe over every vertex of the reduced words
+  await e.restore(state);
+  await e.run([...levelSetReleaseSchedule(L).part1, { kernel: probeKernel(L), dispatch: { indirect: ARGS.FC_G1 } }]);
+  const probed = await e.read("set", 0, 256);
+  await e.restore(state);
+  console.log(`${tag}: ${sn.pages.size} pages (${kinds.ls} C_LS-rule, ${kinds.held} held), ${kinds.f} F bricks; targets x ${count[0]} y ${count[1]} z ${count[2]}; probe FAIL ${probed[H.FAIL]} info ${probed[H.FAIL_INFO]!.toString(16)}`);
+  return { pages: sn.pages.size, ls: kinds.ls, held: kinds.held, targets: count, stale: probed[H.FAIL] !== 0 && probed[H.FAIL_INFO] === NR_INFO.STALE_REACH };
+};
+
+test("levelset-release (GPU): the spread writes only the readers' windows, bitwise the full spread there, and no reader reads an unwritten page as the reader set grows (calm lake drop, dam front)", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const { brickLiveDrop } = await import("./brick-source");
+  const { DEEP_LAKE_DROP_RADIUS_M, deepLakeId } = await import("../../core/deep-lake-scene");
+  await withUniformDevice("release spread targets", async device => {
+    // The 1x lake, calm: C_LS beside DEEP and HF pages; then a drop promotes columns (the reader set grows).
+    {
+      const { e, s, boot } = await sceneEngine(device, deepLakeId(1), true, true);
+      try {
+        e.advance(150); await e.assertHealthy();
+        const calm = await spreadExact(e, "lake +150");
+        assert.ok(calm.held > 0 && calm.ls > 0 && calm.targets[0]! < calm.pages, "the lake holds pages no spread pass writes");
+        const page_m = 32 * s.h_m, c = { x: s.origin_m[0] + 1.5 * page_m, y: boot!.center_m.y, z: s.origin_m[2] + 1.5 * page_m };
+        e.queueDrop(brickLiveDrop({ centre_m: c, radius_m: DEEP_LAKE_DROP_RADIUS_M }, e.nextDropTime(), { lattice: s.lattice, ...(s.box ? { box: s.box } : {}), h_m: s.h_m, origin_m: s.origin_m }));
+        let grew = 0;
+        for (let k = 0; k < 12; k++) {
+          e.advance(1); await e.assertHealthy();
+          if (k % 4 === 3) { const o = await spreadExact(e, `drop +${k + 1}`); grew = Math.max(grew, o.ls - calm.ls); }
+        }
+        assert.ok(grew > 0, "the drop grew the reader set");
+      } finally { e.destroy(); }
+    }
+    // The dam: F bricks (their pages are readers) and a front that advances into new pages.
+    {
+      const { e } = await sceneEngine(device, "high-resolution-dam-break", false);
+      try {
+        let steps = 0;
+        for (const n of [20, 20, 20]) { for (let k = 0; k < n; k++) { e.advance(1); await e.assertHealthy(); } steps += n; await spreadExact(e, `dam +${steps}`); }
+      } finally { e.destroy(); }
+    }
   });
 });

@@ -131,7 +131,7 @@ import { CFG, type BrickKernel } from "./brick-kernel";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
 import { FB, FG_FCELL_WGSL, FG_PHI_WGSL, FG_RUN_WGSL, FG_SAMPLE_WGSL, FG_SLOT_WGSL, FG_VEL_WGSL, type FluidLayout, fluidKernel, fluidLayout } from "./fluid-grid.wgsl";
 import { nbfLevelSetConstantsWGSL, nbfPhiAdvectWGSL, nbfPhiUnionWGSL, nbfRedistanceWGSL } from "./levelset-formulas.wgsl";
-import { levelSetReleaseWGSL } from "./levelset-release.wgsl";
+import { levelSetReleaseWGSL, nrMarkedWGSL } from "./levelset-release.wgsl";
 import { brickSourceWGSL } from "./brick-source.wgsl";
 import { FH } from "./velocity-kernels.wgsl";
 
@@ -503,8 +503,9 @@ fn lcBinCount(c:vec3i)->u32{let r=fgRun(c);return r.y-r.x;}
 // nbrTileReach (levelset-release.wgsl.ts): tile t's spread reach word, the old candidate word measureBand copies
 // (nbCrossingTravel's input); saturated where no page holds t or the page's words are not this step's.
 fn lcTileReach(t:vec3i)->u32{
- let cs=nbCSlotOfPage(t>>vec3u(3u));
- if(cs==NB_NONE||nbSetWord(NB_S_REACH_STEP+cs)!=nbRing(cfg.x,NB_RING_STEP)+1u){return 0x3fffffffu;}
+ let cs=nbCSlotOfPage(t>>vec3u(3u));let step=nbRing(cfg.x,NB_RING_STEP)+1u;
+ if(cs==NB_NONE||nbSetWord(NB_S_REACH_STEP+cs)!=step){return 0x3fffffffu;}
+ ${nrMarkedWGSL("cs", "step")}
  return nbSetWord(NB_S_REACH1+512u*cs+nbTileIndex(t))&0x3fffffffu;
 }
 // couple's value at C vertex v (h units): particleSurfaceBulk then particleSurfaceFinish, tiled = false.
