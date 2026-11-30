@@ -50,6 +50,7 @@
 import { BRICK_SOURCE_BINDING, BRICK_SOURCE_WGSL } from "./brick-source.wgsl";
 import { ARGS, BrickLayout, LIST } from "./brick-abi";
 import { brickCalmCertSchedule } from "./brick-calm.wgsl";
+import type { BrickBodiesFrame } from "./bodies-binding.wgsl";
 import { CFG, type BrickBinding, type BrickKernel } from "./brick-kernel";
 import { CENSUS, CENSUS_FORMULAS, CENSUS_HOOKS, CENSUS_OWNER, CENSUS_REGION, censusKernel, censusPlanWGSL } from "./brick-census.wgsl";
 import { uniformTileFineDefectWGSL, uniformTileSurfaceRateWGSL } from "../uniform/uniform-tile-update-error";
@@ -79,6 +80,8 @@ export const REGION_HEAT = { fadeSeconds: 0.5, residual: 0.05, stillRoundoff: 25
 export interface RegionHeatOptions {
   /** pmgC's PDELTA word (mgLayout(L).PDELTA) when the solver publishes it; absent: pressureDelta is +Inf. */
   readonly pdelta?: number;
+  /** The scene's rigid bodies' frame: the calm certificate's body rule (brick-calm.wgsl.ts CALM_CERT) binds them. */
+  readonly bodies?: BrickBodiesFrame;
 }
 
 export function brickRegionHeatKernels(L: BrickLayout, opt: RegionHeatOptions = {}) {
@@ -646,7 +649,7 @@ export function brickRegionHeatSchedule(L: BrickLayout, opt: RegionHeatOptions =
       { kernel: h.regionSpread, dispatch: { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G8 } },
       ...(BRICK_STILL ? [{ kernel: h.regionStill, dispatch: { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 } }] : []),
       // Calm columns (H4): the certificate's test, ring, promotes and demotes, on the census's final tiers.
-      ...(L.calmCert ? brickCalmCertSchedule(L) : []),
+      ...(L.calmCert ? brickCalmCertSchedule(L, opt.bodies) : []),
     ],
     cert: [
       { kernel: h.certCoarse, dispatch: x8(LIST.C_ALL) },

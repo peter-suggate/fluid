@@ -530,7 +530,7 @@ export class BrickEngine {
     // in censusCoarse), the WARM promotion in setTransferList (cfg.w = 1), the certificate after the transfer. Its
     // pressureDelta is lane P's PDELTA where the solver publishes it (pmgC), else +Inf.
     const pdelta = "pmgC" in solver.buffers ? mgLayout(layout).PDELTA : undefined;
-    const heat = tiered && censused ? brickRegionHeatSchedule(layout, { pdelta }) : undefined;
+    const heat = tiered && censused ? brickRegionHeatSchedule(layout, { pdelta, ...(frame ? { bodies: frame } : {}) }) : undefined;
     if (layout.calmCert && !heat) throw new Error("Brick engine: the calm columns' certificate runs in the tiered census's head (calm: \"manual\" without it)");
     // All-h (no heat, D = 0): the certificate alone, for the census's need rule (tuDeformation reads its packed copy,
     // CENSUS.DEF): certFine on every h tile, certError with cfg.w = 1 (the copy, no region reductions or deep pass),

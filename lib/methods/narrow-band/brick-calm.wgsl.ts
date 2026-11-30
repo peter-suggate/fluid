@@ -49,6 +49,7 @@ import { ARGS, BOX_TOKEN, BrickLayout, CALM_WORDS, LIST, NONE, brickAbiWGSL, res
 import { CENSUS, RG } from "./brick-census.wgsl";
 import { BRICK_SOURCE_BINDING, BRICK_SOURCE_WGSL } from "./brick-source.wgsl";
 import { CFG, type BrickBinding, type BrickKernel, declareBindings } from "./brick-kernel";
+import { BODIES_RO, BODY_CUTS_RO, pbBrickBodiesWGSL, type BrickBodiesFrame } from "./bodies-binding.wgsl";
 import { CALM_PROMOTE_PASSES } from "./calm-column-model";
 import { nbfMomentumWGSL, nbfVolumeWGSL } from "./velocity-formulas.wgsl";
 import { levelSetFillWGSL } from "../../core/level-set-fill.wgsl";
@@ -66,7 +67,8 @@ export const CALM = { ETA: 0, NEW: 64, KIND: 128, LINK: 129, REQ: 130, DWELL: 13
  * open (and with static tiles, neither closed nor inexact) and 4h; no F child and no region of heat 1 or more (RG_HEAT:
  * a source's, particles' or the certificate's detail trigger, which want the column finer; not the tier, whose 2 is
  * also the census's bookkeeping: an entering page's claims, held hot frames) in the page column's slab rows and the two
- * above; no rigid body present (RING.BODY_COUNT 0). The slab has no solid handling: a static cut lives in an F brick
+ * above; no rigid body's swept bounds plus REACH and a tile within the slab span (and the two pages above) of the
+ * column or its ring columns (the swept bounding sphere: speed and spin over the stamp horizon). The slab has no solid handling: a static cut lives in an F brick
  * (the brick rule's h, and with static tiles an inexact tile's), so the F child test and the ring keep it a column
  * away, and a closed or inexact tile fails its column's tile test, so none lies in the slab span of the column or its
  * ring columns (only a column past the box's wall passes unseen, the box's wall being the slab's own closed face).
@@ -200,8 +202,8 @@ fn hfColumnEtaOr(cx0:i32,cz0:i32,y0:i32,n:i32,src:u32)->f32{
 `;
 
 const censusRO: BrickBinding = { name: "census", kind: "ro", type: "array<u32>" };
-const kernel = (L: BrickLayout, label: string, body: string, vel = false, cert = false): BrickKernel => {
-  const bindings = [CFG, setRW, dirRW, phiRW, ...(vel ? [velRO] : []), ...(cert ? [censusRO, BRICK_SOURCE_BINDING] : [])];
+const kernel = (L: BrickLayout, label: string, body: string, vel = false, cert = false, extra: BrickBinding[] = []): BrickKernel => {
+  const bindings = [CFG, setRW, dirRW, phiRW, ...(vel ? [velRO] : []), ...(cert ? [censusRO, BRICK_SOURCE_BINDING] : []), ...extra];
   const code = [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: true } }), declareBindings(bindings), CALM_WGSL, body].join("\n");
   return { label, entry: label, code: resolveBox(L, code), bindings };
 };
@@ -236,8 +238,10 @@ fn hvLive(T:vec3i)->bool{
 fn hvOcc(T:vec3i)->f32{return clamp(0.5-hvCentre(T)/16.0,0.0,1.0);}
 `;
 
-/** The calm column's handoff kernels (dispatch: C_ALL's G1). Throws on a layout without `calm`. */
-export function brickCalmKernels(L: BrickLayout) {
+/** The calm column's handoff kernels (dispatch: C_ALL's G1). Throws on a layout without `calm`. `bodies`: the scene's
+ * rigid bodies' frame (the certificate's body rule binds them). */
+export function brickCalmKernels(L: BrickLayout, opt: { readonly bodies?: BrickBodiesFrame } = {}) {
+  const bodies = opt.bodies;
   if (!L.calm) throw new Error("Brick engine: the calm-column kernels need a layout with calm columns (BrickLayoutOptions.calm)");
   const hfDemote = kernel(L, "hfDemote", /* wgsl */`
 @compute @workgroup_size(64) fn hfDemote(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
@@ -382,7 +386,21 @@ fn hfCertPages(s:u32)->u32{
 // A page column inside the box (its 4h columns' range)
 fn hfInBox(P:vec3i)->bool{return all(vec2i(P.x,P.z)>=vec2i(0))&&all(8*vec2i(P.x,P.z)<hfTiles());}
 `;
-  const hfCertTest = kernel(L, "hfCertTest", BRICK_SOURCE_WGSL + CERT + /* wgsl */`
+  const hfCertTest = kernel(L, "hfCertTest", BRICK_SOURCE_WGSL + CERT + (bodies ? pbBrickBodiesWGSL(bodies) + /* wgsl */`
+// The body rule: a body whose swept bounds (its bounding sphere, moved by its speed and its spin's rim speed over the
+// stamp horizon) plus a slab step's REACH and a tile of slack reach the box (lattice cells) refuses the column; an
+// inverted body (solid outside its shape) refuses every column.
+fn hfBodyNear(lo:vec3i,hi:vec3i)->bool{
+  let h=pbH();let low=pbWorldCell(lo)-0.5*h;let high=pbWorldCell(hi)-0.5*h;let tile=4.0*max(h.x,max(h.y,h.z));
+  for(var i=0u;i<pbBrickBodyCount();i++){
+    let b=bodies[i];if(b.positionShape.w<0.0){return true;}
+    let c=b.positionShape.xyz;let r=max(b.dimensions.w,0.0);
+    let swept=r+(length(b.linearVelocity.xyz)+length(b.angularVelocity.xyz)*r)*max(pbBrickHorizon(),nbRingF(cfg.x,NB_RING_DT));
+    if(distance(clamp(c,low,high),c)<=swept+tile*(1.0+${CALM_CERT.reach})){return true;}
+  }
+  return false;
+}
+` : "") + /* wgsl */`
 var<workgroup> wGo:u32;var<workgroup> wY:array<f32,81>;var<workgroup> wBad:atomic<u32>;var<workgroup> wU:atomic<u32>;
 @compute @workgroup_size(64) fn hfCertTest(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let g=nbGroup(wid);
@@ -464,11 +482,13 @@ var<workgroup> wGo:u32;var<workgroup> wY:array<f32,81>;var<workgroup> wBad:atomi
   workgroupBarrier();
   if(lid==0u){
     let reach=bitcast<f32>(atomicLoad(&wU))*nbRingF(cfg.x,NB_RING_DT)/(4.0*nbRingF(cfg.x,NB_RING_H));
-    // no rigid body in the scene: the slab has no solid handling, and a body's stamp is not a tile test
-    let bodies=nbRing(cfg.x,NB_RING_BODY_COUNT)!=0u;
-    hfPut(s,HF_TEST,select(0u,1u,atomicLoad(&wBad)==0u&&reach<=${CALM_CERT.reach}&&!bodies));
+    // no body near the slab span of the column or its ring (the slab has no solid handling)${bodies ? `
+    let lo=8*vec3i(P.x-1,P.y,P.z-1);let hi=8*vec3i(P.x+2,P.y+i32(pages)+2,P.z+2);
+    let near=hfBodyNear(4*lo,4*hi);` : `
+    let near=false;`}
+    hfPut(s,HF_TEST,select(0u,1u,atomicLoad(&wBad)==0u&&reach<=${CALM_CERT.reach}&&!near));
   }
-}`, true, true);
+}`, true, true, bodies ? [BODIES_RO, BODY_CUTS_RO] : []);
   const hfCertRing = kernel(L, "hfCertRing", CERT + /* wgsl */`
 @compute @workgroup_size(64) fn hfCertRing(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let g=nbGroup(wid);if(g>=nbListCount(NB_LIST_C_ALL)||lid!=0u){return;}
@@ -601,8 +621,8 @@ fn hvOwner(T:vec3i)->bool{return hvInBox(T)&&hvCentre(T)< -0.001;}
  * the census's tiers are final for the head, and the census passes after it skip the HF pages): the test, the ring
  * and its requests, then the promotes (their halos read the records before the clear) and the demotes (whose lines
  * on a promoted neighbour's faces read its new φ). A workgroup a C_ALL page. */
-export function brickCalmCertSchedule(L: BrickLayout) {
-  const k = brickCalmKernels(L), g1 = { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 };
+export function brickCalmCertSchedule(L: BrickLayout, bodies?: BrickBodiesFrame) {
+  const k = brickCalmKernels(L, bodies ? { bodies } : {}), g1 = { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 };
   return [k.hfCertTest, k.hfCertRing, k.hfPromote, k.hfPromoteClear, k.hfDemote].map(kernel => ({ kernel, dispatch: g1 }));
 }
 

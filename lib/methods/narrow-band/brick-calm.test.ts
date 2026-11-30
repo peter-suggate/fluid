@@ -390,3 +390,52 @@ test("calm columns (GPU): the seep's reservoir demotes, and no slab lies within 
     } finally { e.destroy(); }
   });
 });
+
+test("calm columns (GPU): a body refuses the columns whose slab span or ring its swept bounds reach, and only those", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  await withUniformDevice("calm body", async device => {
+    const definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
+    (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+    // a static box over page column (BX, BZ)'s middle, 0.3 m over the still surface (y5 + 6 tiles): in the air over
+    // the slab span, no F child under it
+    const page_m = 1.6, BX = 5, BZ = 5, at = (p: number) => -6.4 + (p + 0.5) * page_m;
+    (scene as { rigidBodies: unknown[] }).rigidBodies = [{
+      id: "calm-body", name: "Hovering box", shape: "box", motion: "static", dimensions_m: { x: 0.4, y: 0.4, z: 0.4 }, density_kg_m3: 500,
+      position_m: { x: at(BX), y: 9.2 + 0.5, z: at(BZ) }, orientation: { w: 1, x: 0, y: 0, z: 0 },
+      linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 }, restitution: 0, friction: 0.5,
+    }];
+    // a scene with solids or bodies boots without the shape test's freed bricks (bootTieredSet): 4587 F bricks, so
+    // the lake's authored F pool (3136) is raised for the test
+    const fluid = scene.fluid as { brickPools?: { f: number } };
+    assert.ok(fluid.brickPools, "the lake authors its pools");
+    fluid.brickPools = { ...fluid.brickPools, f: 6144 };
+    const method = getMethod(METHOD), profile = definition.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
+    const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
+    const was = process.env.NB_BRICK_CALM; process.env.NB_BRICK_CALM = "1";
+    let solver: { brickEngine: BrickEngine; advanceTo(t: number, e: unknown[]): boolean; waitForSimulationReady?(): Promise<void>; destroy(): void };
+    try { solver = await method.createSolverAsync!(device, scene, quality, values, undefined, () => {}) as never; }
+    finally { if (was === undefined) delete process.env.NB_BRICK_CALM; else process.env.NB_BRICK_CALM = was; }
+    try {
+      await solver.waitForSimulationReady?.();
+      const e = solver.brickEngine;
+      assert.ok(e.layout.calmCert, "calm true through NB_BRICK_CALM");
+      const ever = new Set<number>();
+      let last = new Map<number, number>();
+      // the body held where authored (as the probes drive bodies without a rigid solver): an empty roster is no body
+      const { mooredMotorBodies } = await import("../../../tools/moored-motor-bodies");
+      const pose = mooredMotorBodies(scene as never, 1 / 60);
+      for (let k = 1; k <= 160; k++) {
+        while (!solver.advanceTo(k / 60 + 1e-12, pose(k / 60))) await new Promise<void>(r => setImmediate(r));
+        if (k % 10 === 0) { const o = await hfColumns(e); assert.deepEqual(o.fail, [0, 0], `step ${k}`); for (const key of o.cols.keys()) ever.add(key); last = o.cols; }
+      }
+      const d = (key: number) => Math.max(Math.abs((key % 1024) - BX), Math.abs((key >> 10) - BZ));
+      // Refused: the columns whose own 3 x 3 box the body's swept sphere and reach meet (Chebyshev 1 of its column),
+      // and through the ring (every in-box neighbour must pass) the next one out: none within 2 ever goes HF. Every
+      // column 3 or more from it (39 of the lake's 64) demotes as the lake without the body (all 64 by step 150).
+      for (const key of ever) assert.ok(d(key) >= 3, `page column ${key % 1024},${key >> 10} went HF ${d(key)} from the body`);
+      const far = [...last.keys()].filter(key => d(key) >= 3).length;
+      assert.equal(far, 39, `${far} of the 39 page columns 3 or more from the body HF at step 160`);
+      console.log(`calm body: ${last.size} page columns HF at step 160, all 39 of those 3 or more from the body and none nearer (${ever.size} ever)`);
+    } finally { solver.destroy(); }
+  });
+});
