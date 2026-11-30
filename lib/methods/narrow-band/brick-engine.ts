@@ -97,7 +97,7 @@ export interface BrickEngineOptions {
   readonly detail?: BrickDetailLayout;
   /** Calm columns (lane H; BrickLayoutOptions.calm; brick-calm.wgsl.ts): the calm records, C_HF, setLists' HF branch
    * and the slab's step (hfEta, hfPhi). Off by default. */
-  readonly calm?: boolean;
+  readonly calm?: boolean | "manual";
   /** With detail: encodes the parent's state into `src` before the boot is queued (brick-detail.ts's exchange), so the
    * boot's residency claims the shell the parent's liquid reaches. */
   readonly primeDetail?: (buffer: (name: string) => GPUBuffer, layout: BrickLayout) => void;
@@ -531,6 +531,7 @@ export class BrickEngine {
     // pressureDelta is lane P's PDELTA where the solver publishes it (pmgC), else +Inf.
     const pdelta = "pmgC" in solver.buffers ? mgLayout(layout).PDELTA : undefined;
     const heat = tiered && censused ? brickRegionHeatSchedule(layout, { pdelta }) : undefined;
+    if (layout.calmCert && !heat) throw new Error("Brick engine: the calm columns' certificate runs in the tiered census's head (calm: \"manual\" without it)");
     // All-h (no heat, D = 0): the certificate alone, for the census's need rule (tuDeformation reads its packed copy,
     // CENSUS.DEF): certFine on every h tile, certError with cfg.w = 1 (the copy, no region reductions or deep pass),
     // where the tiered head runs the transfer and its certificate.
@@ -616,7 +617,9 @@ export class BrickEngine {
     const mask = brickStaticBinding(options), deferred = mask !== undefined && options.staticsDeferred === true;
     // The wall view (BrickLayout.wallView): terrain or a procedural boundary, which a deferred (empty) mask has not.
     const wallView = mask !== undefined && !deferred && (mask.walls.terrain !== undefined || mask.walls.boundary !== undefined);
-    const layout = new BrickLayout({ lattice: options.lattice, farPhi: options.farPhi, ...(options.box ? { box: options.box } : {}), ...(options.openTop ? { openTop: true } : {}), ...(options.openSides ? { openSides: true } : {}), ...options.capacities, apic: options.apic ?? nbfParticleApic(options.values ?? {}), ...(staticTiles ? { staticTiles: true } : {}), ...(wallView ? { wallView: true } : {}), ...(options.detail ? { detail: options.detail } : {}), ...(options.calm ? { calm: true } : {}) });
+    // NB_BRICK_CALM=1: the certificate on where the caller left calm unset (the calm-on A/B gates; H5 sets it per scene)
+    const calm = options.calm ?? (brickEnv("NB_BRICK_CALM") === "1" ? true : undefined);
+    const layout = new BrickLayout({ lattice: options.lattice, farPhi: options.farPhi, ...(options.box ? { box: options.box } : {}), ...(options.openTop ? { openTop: true } : {}), ...(options.openSides ? { openSides: true } : {}), ...options.capacities, apic: options.apic ?? nbfParticleApic(options.values ?? {}), ...(staticTiles ? { staticTiles: true } : {}), ...(wallView ? { wallView: true } : {}), ...(options.detail ? { detail: options.detail } : {}), ...(calm ? { calm } : {}) });
     if (options.detail && (options.sources || options.liveDrops)) throw new Error("Brick engine: a detail engine has no sources (its liquid enters through the coupled shell)");
     const kPlain = layout.cap.k > 0 && (!deferred || options.bodies !== undefined);
     const stagesFor = (statics: boolean) => options.stages({ layout, dt_s: options.dt_s, h_m: options.h_m, gravity_mps2: options.gravity_mps2, values: options.values ?? {}, fluid: options.fluid, particles: options.particles, sources: options.sources, ...(statics ? { statics: true, ...(mask ? { staticWalls: mask.walls } : {}) } : {}) });

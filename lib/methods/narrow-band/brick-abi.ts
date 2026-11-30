@@ -290,8 +290,10 @@ export interface BrickLayoutOptions extends BrickCapacities {
    * nodes in `src`. Absent: no hook (the text unchanged). */
   readonly detail?: BrickDetailLayout;
   /** Calm columns (lane H; brick-calm.wgsl.ts): the set's calm records (CALM_WORDS a C slot), C_HF's capacity and the
-   * HF branch of setLists. Absent: none of them (the text unchanged but for the ABI's constants). */
-  readonly calm?: boolean;
+   * HF branch of setLists. Absent: none of them (the text unchanged but for the ABI's constants). true: the
+   * certificate (brick-calm.wgsl.ts CALM_CERT) demotes and promotes the columns at every head; "manual": no
+   * certificate, the requests are the caller's (tests and tools). */
+  readonly calm?: boolean | "manual";
 }
 
 /** Words a C slot of the calm records (brick-calm.wgsl.ts CALM). */
@@ -348,8 +350,10 @@ export class BrickLayout {
   readonly openTop: boolean;
   /** BrickLayoutOptions.detail. */
   readonly detail?: BrickDetailLayout;
-  /** BrickLayoutOptions.calm. */
+  /** BrickLayoutOptions.calm: the calm records and kernels (true or "manual"). */
   readonly calm: boolean;
+  /** BrickLayoutOptions.calm true: the certificate runs at every head. */
+  readonly calmCert: boolean;
   /** BrickLayoutOptions.openSides. */
   readonly openSides: boolean;
   readonly window: readonly [number, number, number];
@@ -414,7 +418,8 @@ export class BrickLayout {
     this.openTop = options.openTop === true;
     if (options.detail) this.detail = options.detail;
     this.openSides = options.openSides === true;
-    this.calm = options.calm === true;
+    this.calm = options.calm === true || options.calm === "manual";
+    this.calmCert = options.calm === true;
     if (this.openSides && this.box.some((n, a) => a !== 1 && n !== this.lattice[a])) throw new Error(`Brick engine: an open world's box ${this.box.join("x")} holds the lattice's sides ${this.lattice.join("x")}`);
     if (this.openTop && this.box[1] !== this.lattice[1]) throw new Error(`Brick engine: an open top's box ${this.box.join("x")} holds the lattice's height ${this.lattice[1]}`);
     if (this.box.some((n, a) => !Number.isInteger(n) || n < 1 || n > this.lattice[a]!)) throw new Error(`Brick engine: box ${this.box.join("x")} is not inside the lattice ${this.lattice.join("x")}`);

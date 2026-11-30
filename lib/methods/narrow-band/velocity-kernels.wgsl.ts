@@ -352,7 +352,7 @@ export function velocityKernels(L: BrickLayout, F: FluidLayout, physics: Velocit
   // uAdvect's and uTransfer's list (C_LS). Inviscid, tensionless and without a detail child only: the 16h trace
   // carries neither term, nor the detail shell's relaxation; elsewhere a DEEP page keeps the 4h velocity (C_ACT).
   const deep16 = deepVelocity16(F.tiered, physics, L.detail !== undefined);
-  // Calm columns (lane H): C_VEL, C_LS's pages and C_HF's, where the layout has them.
+  // Calm columns (lane H): C_VEL (C_LS's pages; an HF page's velocity is the slab's, brick-calm.wgsl.ts).
   const pageList = deep16 ? (L.calm ? "C_VEL" : "C_LS") : "C_ACT";
   const physicsWGSL = `const V_VISCOUS:bool=${viscous};const V_MU:f32=${f32Bits(physics.viscosity_Pa_s)};const V_RHO:f32=${f32Bits(physics.density_kg_m3)};const V_CONTROL:f32=${f32Bits(control)};const V_TENSION:bool=${sigma > 0};const V_STATICS:bool=${physics.statics === true};const V_SIGMA:f32=${f32Bits(sigma)};`;
   const base = [FG_SLOT_WGSL, FG_FCELL_WGSL, FG_PHI_WGSL, FG_VEL_WGSL, V_WGSL, physicsWGSL].join("\n");
@@ -1148,7 +1148,7 @@ var<workgroup> wSubLiquid:array<u32,128>;
 var<workgroup> sCount:u32;
 @compute @workgroup_size(128) fn uExt4Seed(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
  let g=nbGroup(wid);
- // Calm columns (brick-calm.wgsl.ts): C_VEL's pages, C_LS's and C_HF's (an HF page's surface is η's φ; C_VEL4_G1).
+ // Calm columns (brick-calm.wgsl.ts): C_VEL's pages (C_LS's; an HF page's seeds are hfExtend's; C_VEL4_G1).
  if(lid==0u){sCount=4u*nbListCount(NB_LIST_${L.calm ? "C_VEL" : "C_LS"});}
  if(g>=workgroupUniformLoad(&sCount)){return;}
  let slot=nbListSlot(NB_LIST_${L.calm ? "C_VEL" : "C_LS"},g/4u);let P=nbCOrigin(slot)>>vec3u(2u);
@@ -1225,8 +1225,10 @@ fn ySeed(T:vec3i,a:u32)->vec3f{
   var cs=NB_NONE;if(all(pg>=vec3i(0))&&all(32*pg<=NB_LATTICE)){cs=nbCSlotOfPage(pg);}
   wPage[lid]=cs;
  }
- if(lid==0u){sDeep=select(0u,1u,(nbCRec(slot,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u);}
- let deep=workgroupUniformLoad(&sDeep)!=0u;
+ if(lid==0u){sDeep=select(0u,1u,(nbCRec(slot,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u);${L.calm ? "if((nbCRec(slot,NB_REC_CLASS)&NB_CLASS_HF)!=0u){sDeep=2u;}" : ""}}
+ // Calm columns: an HF page's extension is the slab's (brick-calm.wgsl.ts hfExtend, before this pass).
+ let deepWord=workgroupUniformLoad(&sDeep);if(deepWord==2u){return;}
+ let deep=deepWord!=0u;
  var state:array<vec3f,3>;
  if(deep){
   for(var a=0u;a<3u;a++){

@@ -18,12 +18,19 @@
 //   neighbour not calm) within 2 points of the interior ones, and the slab's φ crossings within 0.05 h of η (measured
 //   2026-11-30: interior 5.1%, boundary 6.0%, 0.017 h; before the shared lines were read as one value, 5.4% / 7.9% and
 //   0.052 h).
+//
+// GPU, the certificate (calm true, H4): the 1x lake, 150 steps: every slab based on y5 (over the DEEP y4), most page
+// columns demoted, the wet tile vertices the full engine's; a live drop over corner page column (1, 1): it promotes at
+// once, and to 100 steps after it no column more than 2 page columns from it (its reach and the ring) promotes; the
+// splash's wet vertices within 0.05% of the full engine's at +100. The seep, 120 steps: the reservoir demotes, no failure,
+// and no static voxel in the slab span of an HF column or its ring columns (none over or past the wall).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BRICK_STRIDE, BrickLayout, CALM_WORDS, F_CLASS, H, LIST, REC } from "./brick-abi";
 import { BrickEngine } from "./brick-engine";
-import { CALM, CALM_FAIL, CALM_KIND, CALM_REQ, brickCalmKernels } from "./brick-calm.wgsl";
+import { CALM, CALM_FAIL, CALM_KIND, CALM_REQ, brickCalmKernels, brickCalmVelocityKernels } from "./brick-calm.wgsl";
 import { brickSetKernels } from "./brick-set.wgsl";
+import { brickRegionHeatSchedule } from "./brick-region-heat.wgsl";
 import { fluidStagesAt } from "./brick-fluid-stages";
 import { compositeMGPCG } from "./brick-pressure-solver";
 import { brickSceneSetup } from "./brick-scene";
@@ -54,6 +61,19 @@ test("calm columns: HF, C_HF and the calm records only on a layout with calm; se
   const k = brickCalmKernels(on);
   for (const kk of Object.values(k)) assert.ok(kk.code.includes(`NB_CALM_WORDS:u32=${CALM_WORDS}u`) || kk.code.includes("NB_CALM_WORDS"), kk.label);
   assert.equal(CALM.DWELL < CALM_WORDS, true);
+  // The slab's lean velocity: an HF page is on C_HF alone (off C_VEL: uAdvect, uTransfer, uExt4Seed), uExt4 leaves it to
+  // hfExtend, and the three passes refuse a layout without calm.
+  assert.ok(!brickSetKernels(on).setLists.code.includes("nbAppend(NB_LIST_C_HF,i);nbAppend(NB_LIST_C_VEL,i);"));
+  assert.throws(() => brickCalmVelocityKernels(off), /calm columns/);
+  assert.deepEqual(Object.values(brickCalmVelocityKernels(on)).map(kk => kk.label), ["hfAdvect", "hfTransfer", "hfExtend"]);
+  assert.ok(brickCalmVelocityKernels(on).hfExtend.bindings.some(b => b.name === "fext4"));
+  // H4: the certificate is the head's only on calm true (after regionStill: the census's tiers), never on "manual"
+  const manual = new BrickLayout({ ...opts, calm: "manual" });
+  assert.equal(manual.calm, true); assert.equal(manual.calmCert, false); assert.equal(on.calmCert, true); assert.equal(off.calmCert, false);
+  const head = (L: BrickLayout) => brickRegionHeatSchedule(L).head.map(p => p.kernel.label);
+  assert.deepEqual(head(on).slice(head(on).indexOf("regionStill")), ["regionStill", "hfCertTest", "hfCertRing", "hfPromote", "hfPromoteClear", "hfDemote"]);
+  assert.equal(head(manual).some(l => l.startsWith("hf")), false);
+  assert.equal(head(off).some(l => l.startsWith("hf")), false);
 });
 
 test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and promote back within 0.05 h; save/restore; explicit failures", GPU, async () => {
@@ -65,7 +85,8 @@ test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and p
     const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
     const { setup: s, gaps } = brickSceneSetup(scene, values);
     assert.ok(s, gaps.join("; "));
-    const create = (calm: boolean, label: string) => BrickEngine.create(device, {
+    // "manual": the records and the kernels, no certificate (this test drives the requests)
+    const create = (calm: false | "manual", label: string) => BrickEngine.create(device, {
       lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2,
       capacities: s.capacities, liquid: s.liquid, initial: s.initial, ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}),
       solver: compositeMGPCG(), stages: fluidStagesAt(true), values: values as Record<string, unknown>, label, particles: { bandDepth: s.particleBandDepth },
@@ -87,7 +108,7 @@ test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and p
         }
       } finally { r.destroy(); }
     }
-    const e = await create(true, "calm-lake");
+    const e = await create("manual", "calm-lake");
     try {
       await e.assertHealthy();
       const L = e.layout, K = brickCalmKernels(L), N = s.lattice, nt = [N[0] / 4, N[2] / 4];
@@ -184,7 +205,7 @@ test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and p
           zero = Math.max(zero, Math.abs(lineCross(phi1, x, z, 8 * BY, 16) - lineCross(phi0, x, z, 8 * BY, 16)));
         }
       }
-      console.log(`calm columns: ${cols.length} page columns; demote ${demoteErr.toExponential(2)} tiles; round trip ${(4 * trip).toFixed(4)} h; zero set vs boot ${(4 * zero).toFixed(4)} h`);
+      console.log(`calm columns: ${cols.length} page columns; demote ${demoteErr.toExponential(2)} tiles; round trip ${(4 * trip).toExponential(2)} h; zero set vs boot ${(4 * zero).toExponential(2)} h`);
       assert.ok(4 * trip <= 0.05, `round trip moved η by ${4 * trip} h`);
       assert.ok(4 * zero <= 0.25, `the promoted zero set is ${4 * zero} h off the boot's`);
       // restore the demoted state: its set and directory words
@@ -233,6 +254,139 @@ test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and p
       // the slab's high-face vertex lines next to a C column are the C page's own φ (hfPhi writes the slab's lines), and
       // the promote's two Richardson passes leave a residual (the round trip above): 0.05 h
       assert.ok(4 * own <= 0.05, `the slab's φ crossings are ${4 * own} h off η`);
+    } finally { e.destroy(); }
+  });
+});
+
+// The certificate's scene (calm true: the head tests, promotes and demotes): the engine as brick-solver.ts builds it.
+const calmScene = (scene: ReturnType<typeof sceneDocument>, profileOf?: ReturnType<typeof getSceneDefinition>) => {
+  const method = getMethod(METHOD), profile = profileOf?.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
+  const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
+  const { setup: s, gaps } = brickSceneSetup(scene, values);
+  assert.ok(s, gaps.join("; "));
+  const create = (device: GPUDevice, calm: boolean, label: string) => BrickEngine.create(device, {
+    lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), ...(s.openSides ? { openSides: true } : {}), farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2,
+    capacities: s.capacities, liquid: s.liquid, initial: s.initial, ...(s.initialVelocity ? { initialVelocity: s.initialVelocity } : {}), ...(s.sources ? { sources: s.sources } : {}), liveDrops: true,
+    solver: compositeMGPCG(), stages: fluidStagesAt(true), values: values as Record<string, unknown>, label, particles: { bandDepth: s.particleBandDepth },
+    fluid: { density_kg_m3: s.density_kg_m3, viscosity_Pa_s: s.viscosity_Pa_s, surfaceTension_N_m: s.surfaceTension_N_m },
+    ...(s.staticMask ? { staticMask: s.staticMask } : {}), ...(s.staticsDeferred ? { staticsDeferred: true } : {}), ...(s.terrain ? { terrain: s.terrain } : {}), ...(s.boundary ? { boundary: s.boundary } : {}),
+    ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}), calm,
+  });
+  return { s, create };
+};
+// The HF base page columns (x + 1024 z) and the base row, and the fail word.
+const hfColumns = async (e: BrickEngine) => {
+  const L = e.layout, sn = await snapshot(e), cols = new Map<number, number>();
+  const rec = L.calm ? await e.read("set", L.set.calm, CALM_WORDS * L.cap.c) : new Uint32Array(0);
+  if (L.calm) for (const [k, cs] of sn.pages) {
+    const kind = rec[CALM_WORDS * cs + CALM.KIND]!;
+    if ((sn.dir[L.dir.crec + 32 * cs + REC.CLASS]! & F_CLASS.HF) && (kind === CALM_KIND.BASE1 || kind === CALM_KIND.BASE2))
+      cols.set((k & 1023) + 1024 * (k >> 20), (k >> 10) & 1023);
+  }
+  const h = await e.read("set", 0, 2), phi = new Float32Array((await e.read("phi", L.base("phi", "C", "PHI"), L.cap.c * BRICK_STRIDE)).buffer);
+  let wet = 0; for (const cs of sn.pages.values()) for (let l = 0; l < 512; l++) if (phi[BRICK_STRIDE * cs + l]! < 0) wet++;
+  return { cols, wet, fail: [h[H.FAIL]!, h[H.FAIL_INFO]!] };
+};
+
+test("calm columns (GPU): the certificate demotes the 1x lake's slabs (y5 over DEEP y4) and a drop promotes only its reach and ring", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const { brickLiveDrop } = await import("./brick-source");
+  const { DEEP_LAKE_DROP_RADIUS_M } = await import("../../core/deep-lake-scene");
+  await withUniformDevice("calm certificate", async device => {
+    const definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
+    const boot = (scene.fluid as { initialLiquidVolumes: { center_m: { y: number } }[] }).initialLiquidVolumes[0]!;
+    (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+    const { s, create } = calmScene(scene, definition);
+    const ref = await create(device, false, "calm-cert-ref"), e = await create(device, true, "calm-cert");
+    try {
+      const STEPS = 150, DX = 1, DZ = 1;
+      ref.advance(STEPS); e.advance(STEPS);
+      const before = await hfColumns(e);
+      assert.deepEqual(before.fail, [0, 0]);
+      const npx = s.lattice[0] / 32, npz = s.lattice[2] / 32;
+      // the lake's interior: every base on y5 (the expensive y4 placement refused), most page columns demoted
+      for (const y of before.cols.values()) assert.equal(y, 5, "a slab based off y5");
+      // (measured 2026-11-30: all 64 of the box's interior columns at step 120)
+      assert.ok(before.cols.size >= 48, `${before.cols.size} of ${npx * npz} page columns demoted`);
+      const refBefore = await hfColumns(ref);
+      assert.ok(Math.abs(before.wet - refBefore.wet) <= 5e-4 * refBefore.wet, `the demoted lake's wet tile vertices: ${before.wet}, full ${refBefore.wet}`);
+      // a drop over page column (DX, DZ)'s middle, the boot drop's height, in both
+      const page_m = 32 * s.h_m, c = { x: s.origin_m[0] + (DX + 0.5) * page_m, y: boot.center_m.y, z: s.origin_m[2] + (DZ + 0.5) * page_m };
+      for (const x of [ref, e]) x.queueDrop(brickLiveDrop({ centre_m: c, radius_m: DEEP_LAKE_DROP_RADIUS_M }, x.nextDropTime(), { lattice: s.lattice, ...(s.box ? { box: s.box } : {}), h_m: s.h_m, origin_m: s.origin_m }));
+      // per step for 10 steps (a ripple's 0.6 m, under a page column): the promoted columns lie within the drop's
+      // reach (its own column and the 8 the ball overlaps) plus the ring; every column 3 or more from it stays HF
+      const far = [...before.cols.keys()].filter(k => Math.max(Math.abs((k % 1024) - DX), Math.abs((k >> 10) - DZ)) >= 3);
+      assert.ok(far.length >= 16, `${far.length} distant page columns`);
+      let promotedMost = 0;
+      for (let k = 0; k < 10; k++) {
+        ref.advance(1); e.advance(1);
+        const o = await hfColumns(e);
+        assert.deepEqual(o.fail, [0, 0]);
+        if (k === 0) assert.ok(!o.cols.has(DX + 1024 * DZ), "the drop's own column not promoted at once");
+        let promoted = 0;
+        for (const key of before.cols.keys()) if (!o.cols.has(key)) {
+          promoted++;
+          const d = Math.max(Math.abs((key % 1024) - DX), Math.abs((key >> 10) - DZ));
+          assert.ok(d <= 2, `drop +${k + 1}: page column ${key % 1024},${key >> 10} promoted, ${d} from the drop`);
+        }
+        promotedMost = Math.max(promotedMost, promoted);
+        for (const key of far) assert.ok(o.cols.has(key), `drop +${k + 1}: distant page column ${key % 1024},${key >> 10} promoted`);
+      }
+      assert.ok(promotedMost > 0, "the drop promoted nothing");
+      // to 100 steps after the drop (the splash settled; a ripple's 6 m, four page columns) the promoted columns stay
+      // within the drop's 2 (measured 2026-11-30: the 16 of the corner's 5 x 5 from +30 on)
+      let wa = 0, wb = 0;
+      for (const [at, n] of [[30, 20], [60, 30], [100, 40]] as const) {
+        ref.advance(n); e.advance(n);
+        const o = await hfColumns(e);
+        assert.deepEqual(o.fail, [0, 0]);
+        for (const key of before.cols.keys()) if (!o.cols.has(key))
+          assert.ok(Math.max(Math.abs((key % 1024) - DX), Math.abs((key >> 10) - DZ)) <= 2, `drop +${at}: page column ${key % 1024},${key >> 10} promoted`);
+        wa = (await hfColumns(ref)).wet; wb = o.wet;
+      }
+      // the splash's volume at +100: the calm engine's wet tile vertices within 0.05% of the full engine's (measured
+      // 2026-11-30: +34 of 196 517; the crown's count differs between the two runs by +260, -50, +78 at +10, +30, +60,
+      // the full engine's own count moving 217 over the same steps)
+      assert.ok(Math.abs(wb - wa) <= 5e-4 * wa, `wet tile vertices: calm ${wb}, full ${wa}`);
+      console.log(`calm certificate: ${before.cols.size} of ${npx * npz} page columns demoted at step ${STEPS}; the drop promoted at most ${promotedMost} (${far.length} distant stay HF); wet ${wb} vs ${wa}`);
+      await ref.assertHealthy(); await e.assertHealthy();
+    } finally { ref.destroy(); e.destroy(); }
+  });
+});
+
+test("calm columns (GPU): the seep's reservoir demotes, and no slab lies within a page column of the wall (throat, right chamber never HF)", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const { createReservoirSeepScene } = await import("../../core/reservoir-seep-scene");
+  const { solidOccupancyMaskVoxel } = await import("../../core/solid-occupancy-mask");
+  await withUniformDevice("calm seep", async device => {
+    const { s, create } = calmScene(createReservoirSeepScene());
+    assert.ok(s.staticMask, "the seep's wall is a static mask");
+    const box = s.box ?? s.lattice, words = s.staticMask.words;
+    // the wall's low face (the fill spans the scene's every y and z but the throat's; the lattice pads above it)
+    let wall = 0; while (wall < box[0] && !solidOccupancyMaskVoxel(words, wall, 0, 0)) wall++;
+    assert.ok(wall < box[0], "no wall");
+    const e = await create(device, true, "calm-seep");
+    try {
+      const ever = new Map<number, number>();
+      for (let k = 0; k < 120; k += 10) {
+        e.advance(10);
+        const o = await hfColumns(e);
+        assert.deepEqual(o.fail, [0, 0], `step ${k + 10}`);
+        for (const [key, y] of o.cols) ever.set(key, y);
+      }
+      // no mask voxel in the slab span (base and upper page) of an HF column or its ring columns, and no HF column
+      // over or past the wall
+      for (const [key, y] of ever) {
+        const px = key % 1024, pz = key >> 10;
+        assert.ok(32 * (px + 2) <= wall, `HF page column ${px},${pz} within a page column of the wall (x ${wall})`);
+        for (let z = Math.max(0, 32 * (pz - 1)); z < Math.min(box[2], 32 * (pz + 2)); z++)
+          for (let yy = 32 * y; yy < Math.min(box[1], 32 * (y + 2)); yy++)
+            for (let x = Math.max(0, 32 * (px - 1)); x < Math.min(box[0], 32 * (px + 2)); x++)
+              assert.ok(!solidOccupancyMaskVoxel(words, x, yy, z), `HF page column ${px},${pz}: a static voxel ${x},${yy},${z} in its slab span`);
+      }
+      assert.ok(ever.size > 0, "the reservoir never demoted");
+      console.log(`calm seep: ${ever.size} page columns ever HF, wall at x ${wall}`);
+      await e.assertHealthy();
     } finally { e.destroy(); }
   });
 });

@@ -41,13 +41,45 @@
  *   boundary columns against 5% inside), its own from the advected PHI1 (PHI still holds the step's opening φ until
  *   lcCouple: a step's lag).
  * - hfPromoteClear: the promoted pages' records and HF bits cleared (after hfPromote, so no halo read races a clear).
+ * - hfCertTest, hfCertRing (H4, on a layout with calm true; CALM_CERT): the certificate, in the head after the
+ *   census's tiers (brick-region-heat.wgsl.ts's head), its requests run there by hfPromote, hfPromoteClear and
+ *   hfDemote. Its test refuses every case the latches above catch, so a real step never fires one.
  */
-import { BOX_TOKEN, BrickLayout, CALM_WORDS, NONE, brickAbiWGSL, resolveBox } from "./brick-abi";
+import { ARGS, BOX_TOKEN, BrickLayout, CALM_WORDS, LIST, NONE, brickAbiWGSL, resolveBox } from "./brick-abi";
+import { CENSUS, RG } from "./brick-census.wgsl";
+import { BRICK_SOURCE_BINDING, BRICK_SOURCE_WGSL } from "./brick-source.wgsl";
 import { CFG, type BrickBinding, type BrickKernel, declareBindings } from "./brick-kernel";
 import { CALM_PROMOTE_PASSES } from "./calm-column-model";
+import { nbfMomentumWGSL, nbfVolumeWGSL } from "./velocity-formulas.wgsl";
+import { levelSetFillWGSL } from "../../core/level-set-fill.wgsl";
+import { geometricPlaneBoxWGSL } from "../../core/geometric-plane-box.wgsl";
 
 /** Calm record words (a C slot, CALM_WORDS). */
-export const CALM = { ETA: 0, NEW: 64, KIND: 128, LINK: 129, REQ: 130, DWELL: 131 } as const;
+export const CALM = { ETA: 0, NEW: 64, KIND: 128, LINK: 129, REQ: 130, DWELL: 131, TEST: 132 } as const;
+/** The certificate (H4, hfCertTest and hfCertRing): a page column demotes after DWELL heads whose test and whose
+ * 1-page-column ring's tests pass, and promotes at the first head either fails. The test, on the 4h tier's state that
+ * a slab and a C column both keep (the C φ and U), so it reads the same whichever the column is: every vertex line
+ * of the page column crosses zero once over the slab and the two pages above, the crossing at least LO tiles above
+ * the slab's base and HI under its top (the step's SPAN latch's 0.5 and 1 plus REACH: a step moves η under REACH
+ * tiles); to enter, every crossing under LO tiles into the base's upper page (the surface's own page is the base);
+ * the slope between neighbouring lines at most SLOPE; the slab's faces under REACH 4h tiles a step; every slab tile
+ * open (and with static tiles, neither closed nor inexact) and 4h; no F child and no region of heat 1 or more (RG_HEAT:
+ * a source's, particles' or the certificate's detail trigger, which want the column finer; not the tier, whose 2 is
+ * also the census's bookkeeping: an entering page's claims, held hot frames) in the page column's slab rows and the two
+ * above; no rigid body present (RING.BODY_COUNT 0). The slab has no solid handling: a static cut lives in an F brick
+ * (the brick rule's h, and with static tiles an inexact tile's), so the F child test and the ring keep it a column
+ * away, and a closed or inexact tile fails its column's tile test, so none lies in the slab span of the column or its
+ * ring columns (only a column past the box's wall passes unseen, the box's wall being the slab's own closed face).
+ * A ring column that is no base (a C column, DEEP below it or not, a slab's upper page) passes with no hazard at the
+ * base's row (TEST 2: no F child, heat, source region, closed or inexact tile, entering or leaving): it is the slab's
+ * side boundary, and failing it would chain promotions along the slabs' edge a page column a head (a promoted column
+ * with no DEEP page under it failing its neighbours'). The ring is the margin (a drop's reach, its claims' pages, an F
+ * child's column): a test over the 3 x 3 columns as well would be two columns of margin, and a drop would promote the
+ * slabs four page columns from its own. A base is a page over a DEEP page, not
+ * itself DEEP or STILL, with the page above it (the slab's upper page) resident: the slab is the surface's page and the
+ * page over it where the surface lies low in its page (the lake's), so the air band lies in the slab and the page
+ * below keeps its 16h hold. */
+export const CALM_CERT = { dwell: 30, lo: 1, hi: 1.5, slope: 0.25, reach: 0.5 } as const;
 export const CALM_KIND = { NONE: 0, BASE1: 1, BASE2: 2, UPPER: 3 } as const;
 export const CALM_REQ = { NONE: 0, DEMOTE1: 1, DEMOTE2: 2, PROMOTE: 3 } as const;
 /** FAIL_INFO words of the calm column's UNSUPPORTED latches. */
@@ -57,8 +89,9 @@ export const CALM_FAIL = {
   /** An unknown record KIND or REQ, or a two-page slab with no upper page. */ KIND: 0x48460004,
   /** A promote's C neighbour column has no crossing in the slab's span. */ HALO: 0x48460005,
   /** A step's η left the slab's span (under half a tile, or within a tile of its top); H4 promotes instead. */ SPAN: 0x48460006,
+  /** A slab face's trace did not end (a NaN dt or velocity: nbfMomentumTrace's fatal case). */ TRACE: 0x48460007,
 } as const;
-if (CALM.DWELL >= CALM_WORDS) throw new Error("calm record overflows CALM_WORDS");
+if (CALM.TEST >= CALM_WORDS) throw new Error("calm record overflows CALM_WORDS");
 
 const setRW: BrickBinding = { name: "set", kind: "rw", type: "array<atomic<u32>>" };
 const dirRW: BrickBinding = { name: "dir", kind: "rw", type: "array<atomic<u32>>" };
@@ -72,7 +105,7 @@ const CALM_WGSL = /* wgsl */`
 // lcCouple publishes it), an HF page's copy of its opening φ (hfEta), PHI on a STILL or DEEP page (held: its PHI1 is
 // stale).
 var<private> hfAdvected:bool=false;
-const HF_ETA:u32=${u(CALM.ETA)};const HF_NEW:u32=${u(CALM.NEW)};const HF_FAIL_SPAN:u32=${u(CALM_FAIL.SPAN)};const HF_KIND:u32=${u(CALM.KIND)};const HF_LINK:u32=${u(CALM.LINK)};const HF_REQ:u32=${u(CALM.REQ)};
+const HF_ETA:u32=${u(CALM.ETA)};const HF_NEW:u32=${u(CALM.NEW)};const HF_FAIL_SPAN:u32=${u(CALM_FAIL.SPAN)};const HF_FAIL_TRACE:u32=${u(CALM_FAIL.TRACE)};const HF_KIND:u32=${u(CALM.KIND)};const HF_LINK:u32=${u(CALM.LINK)};const HF_REQ:u32=${u(CALM.REQ)};
 const HF_BASE1:u32=${u(CALM_KIND.BASE1)};const HF_BASE2:u32=${u(CALM_KIND.BASE2)};const HF_UPPER:u32=${u(CALM_KIND.UPPER)};
 const HF_DEMOTE1:u32=${u(CALM_REQ.DEMOTE1)};const HF_DEMOTE2:u32=${u(CALM_REQ.DEMOTE2)};const HF_PROMOTE:u32=${u(CALM_REQ.PROMOTE)};
 const HF_FAIL_NOT_CALM:u32=${u(CALM_FAIL.NOT_CALM)};const HF_FAIL_CHILD:u32=${u(CALM_FAIL.CHILD)};const HF_FAIL_KIND:u32=${u(CALM_FAIL.KIND)};const HF_FAIL_HALO:u32=${u(CALM_FAIL.HALO)};
@@ -166,11 +199,42 @@ fn hfColumnEtaOr(cx0:i32,cz0:i32,y0:i32,n:i32,src:u32)->f32{
 }
 `;
 
-const kernel = (L: BrickLayout, label: string, body: string, vel = false): BrickKernel => {
-  const bindings = vel ? [CFG, setRW, dirRW, phiRW, velRO] : [CFG, setRW, dirRW, phiRW];
+const censusRO: BrickBinding = { name: "census", kind: "ro", type: "array<u32>" };
+const kernel = (L: BrickLayout, label: string, body: string, vel = false, cert = false): BrickKernel => {
+  const bindings = [CFG, setRW, dirRW, phiRW, ...(vel ? [velRO] : []), ...(cert ? [censusRO, BRICK_SOURCE_BINDING] : [])];
   const code = [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: true } }), declareBindings(bindings), CALM_WGSL, body].join("\n");
   return { label, entry: label, code: resolveBox(L, code), bindings };
 };
+
+/** The slab velocity's shared helpers (brickCalmVelocityKernels). */
+const HV_WGSL = /* wgsl */`
+fn hvDt()->f32{return nbRingF(cfg.x,NB_RING_DT);}
+fn hvH()->f32{return nbRingF(cfg.x,NB_RING_H);}
+fn hvBoxTiles()->vec3i{return ${BOX_TOKEN}/4;}
+fn hvInBox(T:vec3i)->bool{return all(T>=vec3i(0))&&all(T<hvBoxTiles());}
+fn hvUnit(a:u32)->vec3i{var e=vec3i(0);e[a]=1;return e;}
+fn hvAt(base:u32,cs:u32,a:u32,j:u32)->u32{return base+NB_STRIDE*(cs+a*NB_CCAP)+j;}
+// face (T, a)'s channel word; a face no box page holds (past the walls, or absent) is 0
+fn hvFace(base:u32,T:vec3i,a:u32)->f32{let q=hfSlot(T>>vec3u(3u));if(q==NB_NONE||any(T<vec3i(0))){return 0.0;}return vel[hvAt(base,q,a,nbLocal(T))];}
+// fgFaceOpen at a tile's lower face: inside the box, off its walls
+fn hvOpen(T:vec3i,a:u32)->bool{var t=T;t[a]=0;return hvInBox(t)&&T[a]>0&&T[a]<hvBoxTiles()[a];}
+// tile T's corner k (h): the C vertex (foCVertex's: PHI, far past the lattice, air where no page holds it)
+fn hvCorner(T:vec3i,k:u32)->f32{
+  let v=T+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u));
+  if(any(v<vec3i(0))||any(4*v>NB_LATTICE)){return NB_PHI_FAR;}
+  let q=nbCSlotOfPage(v>>vec3u(3u));if(q==NB_NONE){return NB_PHI_AIR_C;}
+  return bitcast<f32>(phi[NB_PHI_C_PHI+NB_STRIDE*q+nbLocal(v)]);
+}
+fn hvCentre(T:vec3i)->f32{var m=0.0;for(var k=0u;k<8u;k++){m+=hvCorner(T,k);}return 0.125*m;}
+// vLive4: in the lattice, a corner (or so the centre) under 0
+fn hvLive(T:vec3i)->bool{
+  if(any(T<vec3i(0))||any(4*T>=NB_LATTICE)){return false;}
+  var m=hvCorner(T,0u);for(var k=1u;k<8u;k++){m=min(m,hvCorner(T,k));}
+  return m<0.0;
+}
+// vOcc4: nbfOccupancy of the 4h centre at width 4
+fn hvOcc(T:vec3i)->f32{return clamp(0.5-hvCentre(T)/16.0,0.0,1.0);}
+`;
 
 /** The calm column's handoff kernels (dispatch: C_ALL's G1). Throws on a layout without `calm`. */
 export function brickCalmKernels(L: BrickLayout) {
@@ -297,7 +361,249 @@ fn hfFlux(t:vec2i,y0:i32,n:i32,e:f32,a:u32)->f32{
   atomicAnd(&dir[NB_D_CREC+32u*s+NB_REC_CLASS],~NB_CLASS_HF);
   if(up!=NB_NONE){for(var k=0u;k<NB_CALM_WORDS;k++){hfPut(up,k,0u);}atomicAnd(&dir[NB_D_CREC+32u*up+NB_REC_CLASS],~NB_CLASS_HF);}
 }`);
-  return { hfDemote, hfPromote, hfPromoteClear, hfEta, hfPhi };
+  // The certificate (CALM_CERT), a workgroup a C_ALL page. hfCertTest: a base's test into TEST (1 pass, 0 fail; on
+  // any other page 2 with no hazard at its row, else 0, and a C page's DWELL restarts); hfCertRing: a base's own TEST 1
+  // and its 8 neighbours' 1 or 2 (at its row; a page column past the box's wall passes, a non-resident one inside
+  // fails), the dwell and the request.
+  const CERT = /* wgsl */`
+const HF_TEST:u32=${u(CALM.TEST)};const HF_DWELL:u32=${u(CALM.DWELL)};
+// A page's slab pages if it is a certificate base (an HF base's KIND; a C page over a DEEP page, neither DEEP nor
+// STILL, its two pages above resident: two), else 0.
+fn hfCertPages(s:u32)->u32{
+  let cls=nbCRec(s,NB_REC_CLASS);
+  if((cls&NB_CLASS_HF)!=0u){let k=hfWord(s,HF_KIND);return select(select(0u,1u,k==HF_BASE1),2u,k==HF_BASE2);}
+  if((cls&(NB_CLASS_DEEP|NB_CLASS_STILL|NB_CLASS_ENTERING|NB_CLASS_LEAVING))!=0u){return 0u;}
+  let P=nbKeyCoord(nbCRec(s,NB_REC_KEY));
+  let b=hfSlot(P-vec3i(0,1,0));
+  if(b==NB_NONE||(nbCRec(b,NB_REC_CLASS)&NB_CLASS_DEEP)==0u){return 0u;}
+  if(hfSlot(P+vec3i(0,1,0))==NB_NONE){return 0u;}
+  return 2u;
+}
+// A page column inside the box (its 4h columns' range)
+fn hfInBox(P:vec3i)->bool{return all(vec2i(P.x,P.z)>=vec2i(0))&&all(8*vec2i(P.x,P.z)<hfTiles());}
+`;
+  const hfCertTest = kernel(L, "hfCertTest", BRICK_SOURCE_WGSL + CERT + /* wgsl */`
+var<workgroup> wGo:u32;var<workgroup> wY:array<f32,81>;var<workgroup> wBad:atomic<u32>;var<workgroup> wU:atomic<u32>;
+@compute @workgroup_size(64) fn hfCertTest(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);
+  var s=NB_NONE;
+  if(lid==0u){wGo=0u;atomicStore(&wBad,0u);atomicStore(&wU,0u);
+    if(g<nbListCount(NB_LIST_C_ALL)){s=nbListSlot(NB_LIST_C_ALL,g);wGo=hfCertPages(s)|0x100u;
+      if((wGo&0xffu)==0u&&(nbCRec(s,NB_REC_CLASS)&NB_CLASS_HF)==0u){hfPut(s,HF_DWELL,0u);}}}
+  let go=workgroupUniformLoad(&wGo);let pages=go&0xffu;
+  if(go==0u){return;}
+  s=nbListSlot(NB_LIST_C_ALL,g);
+  let P=nbKeyCoord(nbCRec(s,NB_REC_KEY));let y0=8*P.y;let n=8*i32(pages);
+  let hf=(nbCRec(s,NB_REC_CLASS)&NB_CLASS_HF)!=0u;
+  // not a base: TEST 2 with no hazard at its row for a neighbour's ring (the base's rows: the page, the one above and
+  // the two over them; no F child, region of heat 1 or more, source region${L.staticTiles ? ", closed or inexact tile" : ""}; not entering or
+  // leaving), else 0. A C column beside a slab is its side boundary, not a reason to promote it.
+  if(pages==0u){
+    if(lid==0u&&(nbCRec(s,NB_REC_CLASS)&(NB_CLASS_ENTERING|NB_CLASS_LEAVING))!=0u){atomicStore(&wBad,1u);}
+    if(lid<4u){
+      let Q=P+vec3i(0,i32(lid),0);
+      for(var r=0u;r<8u;r++){if(nbSourceRegion(2*Q+vec3i(i32(r&1u),i32((r>>1u)&1u),i32(r>>2u)))){atomicStore(&wBad,1u);}}
+      let q=hfSlot(Q);
+      if(q!=NB_NONE){
+        if(nbCRec(q,NB_REC_C_CHILDREN)!=0u){atomicStore(&wBad,1u);}
+        if((nbCRec(q,NB_REC_CLASS)&NB_CLASS_HF)==0u){
+          for(var r=0u;r<8u;r++){if(census[${u(CENSUS.STRIDE)}*q+${u(CENSUS.REG)}+${u(RG.WORDS)}*r+${u(RG.HEAT)}]>=0x3f800000u){atomicStore(&wBad,1u);}}
+        }
+      }
+    }${L.staticTiles ? `
+    for(var pg=0;pg<2;pg++){
+      for(var j=0u;j<8u;j++){let t=8*(P+vec3i(0,pg,0))+nbLocalCoord(lid+64u*j);if(all(t<NB_TILES)&&(nbTileClosed(t)||nbTileInexact(t))){atomicStore(&wBad,1u);}}
+    }` : ""}
+    workgroupBarrier();
+    if(lid==0u){hfPut(s,HF_TEST,select(0u,2u,atomicLoad(&wBad)==0u));}
+    return;
+  }
+  // the 9 x 9 vertex lines (a line past the box's high wall is the one inside it), over the slab and two pages above
+  for(var i=lid;i<81u;i+=64u){
+    let lx=i32(i%9u);let lz=i32(i/9u);var q=vec2i(8*P.x+lx,8*P.z+lz);
+    if(lx==8&&hfLineOut(vec3i(q.x,y0,q.y))){q.x-=1;}
+    if(lz==8&&hfLineOut(vec3i(q.x,y0,q.y))){q.y-=1;}
+    let y=hfLineCross(q.x,q.y,y0,n+16);
+    if(!(y>=${CALM_CERT.lo.toFixed(1)}&&y<=f32(n)-${CALM_CERT.hi.toFixed(1)})){atomicStore(&wBad,1u);}
+    // entering: the crossings start in the base page (under LO into the page above), so of the two placements over a
+    // DEEP page only the surface's own page is a base; a slab keeps its placement while the span rule holds
+    if(!hf&&!(y<${(8 + CALM_CERT.lo).toFixed(1)})){atomicStore(&wBad,1u);}
+    wY[i]=y;
+  }
+  // the slab's tiles: open${L.staticTiles ? ", neither closed nor inexact" : ""}, 4h; the fastest face
+  for(var pg=0u;pg<pages;pg++){
+    let q=hfSlot(P+vec3i(0,i32(pg),0));
+    for(var j=0u;j<8u;j++){
+      let l=lid+64u*j;
+      if((phi[NB_PHI_C_FLAGS+NB_STRIDE*q+l]&NB_FLAG_OPEN)==0u||nbTileH(q,l)){atomicStore(&wBad,1u);}${L.staticTiles ? `
+      {let t=8*(P+vec3i(0,i32(pg),0))+nbLocalCoord(l);if(nbTileClosed(t)||nbTileInexact(t)){atomicStore(&wBad,1u);}}` : ""}
+      for(var a=0u;a<3u;a++){
+        let v=abs(bitcast<f32>(vel[NB_VEL_C_U0+a*(NB_VEL_C_U1-NB_VEL_C_U0)+NB_STRIDE*q+l]));
+        atomicMax(&wU,select(0x7f800000u,bitcast<u32>(v),v<3.0e38));
+      }
+    }
+  }
+  // no F child, no region of heat 1 or more (RG_HEAT) and no region a source reaches this step (a live drop: the head's claim) in
+  // the page column's slab rows and the two above (an HF page's regions are the census's held words: its own test is
+  // the lines'). The column's own: hfCertRing's ring is the one page column of margin about it.
+  if(lid<pages+2u){
+    let Q=P+vec3i(0,i32(lid),0);
+    for(var r=0u;r<8u;r++){if(nbSourceRegion(2*Q+vec3i(i32(r&1u),i32((r>>1u)&1u),i32(r>>2u)))){atomicStore(&wBad,1u);}}
+    let q=hfSlot(Q);
+    if(q!=NB_NONE){
+      if(nbCRec(q,NB_REC_C_CHILDREN)!=0u){atomicStore(&wBad,1u);}
+      if((nbCRec(q,NB_REC_CLASS)&NB_CLASS_HF)==0u){
+        for(var r=0u;r<8u;r++){if(census[${u(CENSUS.STRIDE)}*q+${u(CENSUS.REG)}+${u(RG.WORDS)}*r+${u(RG.HEAT)}]>=0x3f800000u){atomicStore(&wBad,1u);}}
+      }
+    }
+  }
+  workgroupBarrier();
+  // the slope between neighbouring lines (a lane a column: its low line's to the +x and +z lines)
+  {let i=(lid&7u)+9u*(lid>>3u);
+   if(!(abs(wY[i+1u]-wY[i])<=${CALM_CERT.slope}&&abs(wY[i+9u]-wY[i])<=${CALM_CERT.slope})){atomicStore(&wBad,1u);}}
+  workgroupBarrier();
+  if(lid==0u){
+    let reach=bitcast<f32>(atomicLoad(&wU))*nbRingF(cfg.x,NB_RING_DT)/(4.0*nbRingF(cfg.x,NB_RING_H));
+    // no rigid body in the scene: the slab has no solid handling, and a body's stamp is not a tile test
+    let bodies=nbRing(cfg.x,NB_RING_BODY_COUNT)!=0u;
+    hfPut(s,HF_TEST,select(0u,1u,atomicLoad(&wBad)==0u&&reach<=${CALM_CERT.reach}&&!bodies));
+  }
+}`, true, true);
+  const hfCertRing = kernel(L, "hfCertRing", CERT + /* wgsl */`
+@compute @workgroup_size(64) fn hfCertRing(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);if(g>=nbListCount(NB_LIST_C_ALL)||lid!=0u){return;}
+  let s=nbListSlot(NB_LIST_C_ALL,g);let pages=hfCertPages(s);if(pages==0u){return;}
+  let P=nbKeyCoord(nbCRec(s,NB_REC_KEY));
+  var ok=hfWord(s,HF_TEST)==1u;
+  for(var k=0u;k<9u&&ok;k++){
+    if(k==4u){continue;}
+    let Q=P+vec3i(i32(k%3u)-1,0,i32(k/3u)-1);
+    if(!hfInBox(Q)){continue;}
+    let q=hfSlot(Q);
+    ok=q!=NB_NONE&&(hfWord(q,HF_TEST)==1u||hfWord(q,HF_TEST)==2u);
+  }
+  if((nbCRec(s,NB_REC_CLASS)&NB_CLASS_HF)!=0u){if(!ok){hfPut(s,HF_REQ,HF_PROMOTE);}return;}
+  let dwell=select(0u,hfWord(s,HF_DWELL)+1u,ok);
+  if(dwell>=${CALM_CERT.dwell}u){hfPut(s,HF_DWELL,0u);hfPut(s,HF_REQ,select(HF_DEMOTE1,HF_DEMOTE2,pages==2u));}
+  else{hfPut(s,HF_DWELL,dwell);}
+}`);
+  return { hfDemote, hfPromote, hfPromoteClear, hfEta, hfPhi, hfCertTest, hfCertRing };
+}
+
+/** The slab's lean velocity (S §5; lane H2's cost directive): an HF page leaves C_VEL (uAdvect, uTransfer, uExt4Seed)
+ * and uExt4, and takes the C engine's 4h rules at its own tier from three passes over C_HF, a workgroup a page:
+ * - hfAdvect (velocity-advect): UP of each of the page's faces is nbfMomentumTrace's departure (the same midpoint
+ *   segments) in tile units through US, sampled trilinearly on the 4h faces (a tangential tap held at the box's last
+ *   tile, a normal one at its walls' zero), where the face is open and a tile beside it live (vLive4); else 0. The
+ *   certificate's reach (under REACH tiles a step) makes it one segment.
+ * - hfTransfer (velocity-transfer): vcTransferPage's rules with no record to resolve (no F child within the
+ *   certificate's ring, so no particle reaches a slab face): UP kept, gravity on a face where either tile's
+ *   occupancy (vOcc4) or, failing both, coarse mass (vCoarseMass) holds, US = U = the value, the KICK bits.
+ * - hfExtend (tail-extend, before uExt4; a workgroup a base, a lane a 4h column and axis): a face whose either tile
+ *   is a liquid owner (its 4h centre under -0.001) or that is closed is its own seed (x4SeedCoarse's); the air faces
+ *   over it take the last such face's pair up the column (the per-column constant extrapolation), so US is the
+ *   value and UP its delta (ufxPublish4's), and fext4's seeds and state hold the pair as sources for a C neighbour's
+ *   sweep (uExt4 reads its window's seeds) and the h finish. */
+export function brickCalmVelocityKernels(L: BrickLayout) {
+  if (!L.calm) throw new Error("Brick engine: the slab's velocity needs a layout with calm columns (BrickLayoutOptions.calm)");
+  const velRW: BrickBinding = { name: "vel", kind: "rw", type: "array<f32>" };
+  const fext4: BrickBinding = { name: "fext4", kind: "rw", type: "array<f32>" };
+  const vk = (label: string, body: string, ext = false): BrickKernel => {
+    const bindings = [CFG, setRW, dirRW, phiRW, velRW, ...(ext ? [fext4] : [])];
+    const code = [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: true } }), declareBindings(bindings), CALM_WGSL, HV_WGSL, body].join("\n");
+    return { label, entry: label, code: resolveBox(L, code), bindings };
+  };
+  const hfAdvect = vk("hfAdvect", nbfMomentumWGSL + /* wgsl */`
+// US along a at the tile-unit point q (trilinear on the 4h faces)
+fn hvSample(q:vec3f,a:u32)->f32{
+  let nt=hvBoxTiles();
+  var g=q-vec3f(0.5);g[a]=q[a];
+  var hi=vec3f(nt-vec3i(1));hi[a]=f32(nt[a]);
+  g=clamp(g,vec3f(0.0),hi);
+  let b=min(vec3i(floor(g)),max(vec3i(hi)-vec3i(1),vec3i(0)));let f=g-vec3f(b);
+  var v=0.0;
+  for(var k=0u;k<8u;k++){
+    let o=vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u));
+    let w=select(1.0-f.x,f.x,o.x==1)*select(1.0-f.y,f.y,o.y==1)*select(1.0-f.z,f.z,o.z==1);
+    if(w>0.0){v+=w*hvFace(NB_VEL_C_US0,b+o,a);}
+  }
+  return v;
+}
+fn nbxMomentumSample(q:vec3f,a0:u32,a1:u32)->vec3f{var v=vec3f(0.0);for(var a=a0;a<a1;a++){v[a]=hvSample(q,a);}return v;}
+fn nbxMomentumHeld(q:vec3f)->vec3f{return clamp(q,vec3f(0.0),vec3f(hvBoxTiles()));}
+fn nbxTraceCapped(){}
+fn nbxTraceFatal(){nbFail(NB_FAIL_UNSUPPORTED,HF_FAIL_TRACE);}
+@compute @workgroup_size(256) fn hfAdvect(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);if(g>=nbListCount(NB_LIST_C_HF)){return;}
+  let s=nbListSlot(NB_LIST_C_HF,g);let O=nbCOrigin(s)>>vec3u(2u);
+  let dt=hvDt();let h4=vec3f(4.0*hvH());
+  for(var r=0u;r<2u;r++){
+    let j=lid+256u*r;let T=O+nbLocalCoord(j);let live=hvLive(T);
+    for(var a=0u;a<3u;a++){
+      var u=0.0;
+      if(hvOpen(T,a)&&(live||hvLive(T-hvUnit(a)))){var q=vec3f(T)+vec3f(0.5);q[a]=f32(T[a]);u=nbfMomentumTrace(q,a,dt,h4);}
+      vel[hvAt(NB_VEL_C_UP0,s,a,j)]=u;
+    }
+  }
+}`);
+  const hfTransfer = vk("hfTransfer", levelSetFillWGSL + geometricPlaneBoxWGSL + nbfVolumeWGSL + /* wgsl */`
+fn hvCoarseMass(T:vec3i)->bool{
+  if(!hvInBox(T)){return false;}
+  var v:array<f32,8>;var negative=0u;
+  for(var k=0u;k<8u;k++){v[k]=hvCorner(T,k);negative+=select(0u,1u,v[k]<0.0);}
+  if(negative==0u){return false;}
+  return select(nbfCellFill(v),1.0,negative==8u)*64.0>0.05;
+}
+@compute @workgroup_size(256) fn hfTransfer(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);if(g>=nbListCount(NB_LIST_C_HF)){return;}
+  let s=nbListSlot(NB_LIST_C_HF,g);let O=nbCOrigin(s)>>vec3u(2u);
+  let dt=hvDt();let gravity=vec3f(nbRingF(cfg.x,NB_RING_GRAVITY),nbRingF(cfg.x,NB_RING_GRAVITY+1u),nbRingF(cfg.x,NB_RING_GRAVITY+2u));
+  for(var r=0u;r<2u;r++){
+    let j=lid+256u*r;let T=O+nbLocalCoord(j);let occ=hvOcc(T);var kick=0u;
+    for(var a=0u;a<3u;a++){
+      let iu=hvAt(NB_VEL_C_UP0,s,a,j);
+      if(!hvOpen(T,a)){vel[iu]=0.0;vel[hvAt(NB_VEL_C_U0,s,a,j)]=0.0;vel[hvAt(NB_VEL_C_US0,s,a,j)]=0.0;continue;}
+      let B=T-hvUnit(a);let occB=hvOcc(B);var value=vel[iu];
+      if(occB>1e-5||occ>1e-5||hvCoarseMass(B)||hvCoarseMass(T)){value+=dt*gravity[a];kick|=NB_FLAG_KICK0<<a;}
+      vel[hvAt(NB_VEL_C_US0,s,a,j)]=value;vel[hvAt(NB_VEL_C_U0,s,a,j)]=value;
+    }
+    let fw=NB_PHI_C_FLAGS+NB_STRIDE*s+j;phi[fw]=(phi[fw]&~(7u*NB_FLAG_KICK0))|kick;
+  }
+}`);
+  const hfExtend = vk("hfExtend", /* wgsl */`
+fn hvX4(cs:u32,j:u32,a:u32,v:vec3f){for(var region=0u;region<2u;region++){let i=cs*${2 * 512 * 3 * 3}u+region*4608u+9u*j+3u*a;fext4[i]=v.x;fext4[i+1u]=v.y;fext4[i+2u]=v.z;}}
+fn hvOwner(T:vec3i)->bool{return hvInBox(T)&&hvCentre(T)< -0.001;}
+@compute @workgroup_size(192) fn hfExtend(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);
+  var s=NB_NONE;var pages=0u;
+  if(g<nbListCount(NB_LIST_C_HF)){s=nbListSlot(NB_LIST_C_HF,g);pages=hfKindPages(s);}
+  if(pages==0u){return;}
+  let P=nbKeyCoord(nbCRec(s,NB_REC_KEY));let up=hfWord(s,HF_LINK);
+  let a=lid/64u;let c=lid&63u;let x=8*P.x+i32(c&7u);let z=8*P.z+i32(c>>3u);
+  var last=vec3f(0.0,0.0,-1.0);
+  for(var k=0;k<8*i32(pages);k++){
+    let T=vec3i(x,8*P.y+k,z);let cs=select(s,up,k>=8);let j=nbLocal(T);
+    let B=T-hvUnit(a);
+    var seed=vec3f(0.0,0.0,-1.0);
+    let pair=vec2f(vel[hvAt(NB_VEL_C_U0,cs,a,j)],vel[hvAt(NB_VEL_C_UP0,cs,a,j)]);
+    if(!hvInBox(B)){seed=vec3f(0.0,0.0,-1.0);}
+    else if(!hvOpen(T,a)){seed=vec3f(pair,-1.0);}
+    else if(hvOwner(B)||hvOwner(T)){seed=vec3f(pair,0.0);last=seed;}
+    else if(last.z>=0.0){seed=last;}
+    vel[hvAt(NB_VEL_C_US0,cs,a,j)]=seed.x;vel[hvAt(NB_VEL_C_UP0,cs,a,j)]=seed.x-seed.y;
+    hvX4(cs,j,a,seed);
+  }
+}`, true);
+  return { hfAdvect, hfTransfer, hfExtend };
+}
+
+/** The certificate's head placements (brick-region-heat.wgsl.ts brickRegionHeatSchedule's head, after regionStill:
+ * the census's tiers are final for the head, and the census passes after it skip the HF pages): the test, the ring
+ * and its requests, then the promotes (their halos read the records before the clear) and the demotes (whose lines
+ * on a promoted neighbour's faces read its new φ). A workgroup a C_ALL page. */
+export function brickCalmCertSchedule(L: BrickLayout) {
+  const k = brickCalmKernels(L), g1 = { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 };
+  return [k.hfCertTest, k.hfCertRing, k.hfPromote, k.hfPromoteClear, k.hfDemote].map(kernel => ({ kernel, dispatch: g1 }));
 }
 
 /** The NONE word, for readers of LINK. */

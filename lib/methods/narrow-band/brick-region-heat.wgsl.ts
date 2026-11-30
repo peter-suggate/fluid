@@ -49,6 +49,7 @@
  */
 import { BRICK_SOURCE_BINDING, BRICK_SOURCE_WGSL } from "./brick-source.wgsl";
 import { ARGS, BrickLayout, LIST } from "./brick-abi";
+import { brickCalmCertSchedule } from "./brick-calm.wgsl";
 import { CFG, type BrickBinding, type BrickKernel } from "./brick-kernel";
 import { CENSUS, CENSUS_FORMULAS, CENSUS_HOOKS, CENSUS_OWNER, CENSUS_REGION, censusKernel, censusPlanWGSL } from "./brick-census.wgsl";
 import { uniformTileFineDefectWGSL, uniformTileSurfaceRateWGSL } from "../uniform/uniform-tile-update-error";
@@ -644,6 +645,8 @@ export function brickRegionHeatSchedule(L: BrickLayout, opt: RegionHeatOptions =
       { kernel: h.regionHeat, dispatch: x8(LIST.C_ALL) },
       { kernel: h.regionSpread, dispatch: { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G8 } },
       ...(BRICK_STILL ? [{ kernel: h.regionStill, dispatch: { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 } }] : []),
+      // Calm columns (H4): the certificate's test, ring, promotes and demotes, on the census's final tiers.
+      ...(L.calmCert ? brickCalmCertSchedule(L) : []),
     ],
     cert: [
       { kernel: h.certCoarse, dispatch: x8(LIST.C_ALL) },

@@ -542,7 +542,7 @@ fn bootAt(v:vec3i,nBoxes:u32)->f32{
         // An HF page holding an F child fails explicitly (the certificate promotes a column before one is claimed).
         let hf=(cls&NB_CLASS_HF)!=0u;
         if(hf&&children!=0u){nbFail(NB_FAIL_UNSUPPORTED,0x48460003u);}
-        if(!still){nbAppend(NB_LIST_C_ACT,i);if(hf){nbAppend(NB_LIST_C_HF,i);nbAppend(NB_LIST_C_VEL,i);}else if(!deep){nbAppend(NB_LIST_C_LS,i);nbAppend(NB_LIST_C_VEL,i);}else{nbAppend(NB_LIST_C_DEEP,i);}}` : `if(!still){nbAppend(NB_LIST_C_ACT,i);if(!deep){nbAppend(NB_LIST_C_LS,i);}else{nbAppend(NB_LIST_C_DEEP,i);}}`}
+        if(!still){nbAppend(NB_LIST_C_ACT,i);if(hf){nbAppend(NB_LIST_C_HF,i);}else if(!deep){nbAppend(NB_LIST_C_LS,i);nbAppend(NB_LIST_C_VEL,i);}else{nbAppend(NB_LIST_C_DEEP,i);}}` : `if(!still){nbAppend(NB_LIST_C_ACT,i);if(!deep){nbAppend(NB_LIST_C_LS,i);}else{nbAppend(NB_LIST_C_DEEP,i);}}`}
         if(children!=0u){nbAppend(NB_LIST_C_SEAM,i);}
         if(atomicLoad(&dir[r+NB_REC_C_LIQUID_TILES])!=0u){nbAppend(NB_LIST_C_LIQ,i);}
       }
