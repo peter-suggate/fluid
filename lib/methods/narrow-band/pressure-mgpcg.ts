@@ -96,7 +96,10 @@ const P_WALL0 = P_FLAG.WALL0, WALL_F = P_WALL_C.F.toFixed(1), WALL_C = P_WALL_C.
 
 export const MG_GATE = { F: ARGS.LANE_P, C: ARGS.LANE_P + 3, ONE: ARGS.LANE_P + 6, WF: ARGS.LANE_P + 9, WC: ARGS.LANE_P + 12, S: ARGS.LANE_P + 15, FC: ARGS.LANE_P + 18,
   /** The live lists' indirect arguments (pmgListArgs, from pressureRowsList's counts): HB, HP, ZL (pmgF HBL, HPL, ZLL). */
-  HB: ARGS.LANE_P + 21, HP: ARGS.LANE_P + 24, ZL: ARGS.LANE_P + 27 } as const;
+  HB: ARGS.LANE_P + 21, HP: ARGS.LANE_P + 24, ZL: ARGS.LANE_P + 27,
+  /** The wide top's gates (MGPCGOptions.topWide), TW + 3 j: j 0 pmgTopL4's (L5 rows / 8), j = l - 4 the L(l) passes'
+   * (L(l + 1) rows / 8: a workgroup an eight parents' blocks), 0 when the slot is closed. */
+  TW: ARGS.LANE_P + 30 } as const;
 /** P's header words (set 128..191). */
 export const MG_HEADER = {
   OPEN: 128, RMAX: 129, RZ: 130, ALPHA: 131, ITERATIONS: 132, CAPPED: 133, RMAX0: 134, TOTAL: 135,
@@ -139,6 +142,8 @@ export const MG_TOLERANCE = 0.05;
 export const MG_WALL_DECISIONS = 1, MG_WALL_LOOSE = Infinity;
 /** L0's Schwarz passes by default (MGPCGOptions.fineOrder). */
 export const MG_FINE_ORDER: "BS" | "BSB" = FINE_ORDER;
+/** The wide top by default (MGPCGOptions.topWide); NB_TOP_WIDE=0 keeps the one-workgroup pmgTopCycle (the A/B). */
+export const MG_TOP_WIDE = !(typeof process !== "undefined" && process.env?.NB_TOP_WIDE === "0");
 /** The eight-level top's row caps (L6, L7), and the dense level's at every top: Gauss-Jordan in one workgroup. */
 export const MG_ROWS6 = 512, MG_ROWS7 = 64;
 /**
@@ -270,6 +275,14 @@ export interface MGPCGOptions {
   /** DEEP16 (lane L6, M3c; pressure-deep16.wgsl.ts): a DEEP page's 16h rows, carried by L0 to L3 and its L4 rows.
    * Only with the 16h velocity (velocity-kernels.wgsl.ts deepVelocity16), which the engine's context says. */
   readonly deep16?: boolean;
+  /**
+   * The top's V-cycle (L5 .. LT, then L4's post-smoothing) across many workgroups instead of pmgTopCycle's one: each
+   * smoothed level's red-black passes are block-local (a row's pre-smoothing sees only its parent's other children,
+   * its post-smoothing a frozen halo), so a 64-lane workgroup runs eight parents' blocks in workgroup memory, a level a
+   * launch down (its right side from its children's residuals) and a launch up; the dense level one workgroup, and
+   * L4's post-smoothing eight pages a workgroup. The sums are pmgTopCycle's, term for term. Default MG_TOP_WIDE.
+   */
+  readonly topWide?: boolean;
   /** Encoded slots (PCG iterations) at most a step; brick-abi.md §6.1 says 8. */
   readonly slots?: number;
   /** Divergence tolerance, 1/s. */
@@ -392,6 +405,9 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
   const M = mgLayout(L), T = M.top, TOP = mgTop(L.lattice), TL = TOP.top, deepTop = TL > 7;
   const D16 = deep16CoreWGSL(options.deep16 === true);
   const u = (n: number) => `${n >>> 0}u`;
+  const wide = options.topWide ?? MG_TOP_WIDE;
+  // Level l's row count in the slot (L5 the pages with rows; L6 .. L7 the header's, L8 .. pmgTop's N words).
+  const topCount = (l: number) => l === 5 ? "min(atomicLoad(&nbSet[PH_N5]),NB_CCAP)" : `min(${l <= 7 ? `atomicLoad(&nbSet[PH_N${l}])` : `pmgTop[T_N${l}]`},P_ROWS${l})`;
   const live = options.live ?? mgLive(L);
   const bodies = options.bodies;
   if (bodies && !cuts) throw new Error("Pool MGPCG: the monolithic rigid coupling needs the cuts (a body brick's K slot)");
@@ -565,7 +581,10 @@ fn pMax512(lid:u32,v:f32)->f32{
   var r=0.0;if(lid==0u){r=bitcast<f32>(atomicLoad(&wMaxA));}return r;
 }
 `;
-  const GATE = /* wgsl */`
+  const GATE = /* wgsl */`${wide ? `
+// The wide top's gates (MG_GATE.TW): j 0 L4's (L5 rows / 8), j = l - 4 level l's (L(l + 1) rows / 8).
+fn pTopGate(j:u32,n:u32,open:bool){let g=(n+7u)/8u;args[P_GATE_TW+3u*j]=select(0u,g,open&&g>0u);args[P_GATE_TW+3u*j+1u]=1u;args[P_GATE_TW+3u*j+2u]=1u;}
+fn pTopGates(open:bool){${Array.from({ length: TL - 4 }, (_, j) => `pTopGate(${u(j)},${topCount(j === 0 ? 5 : j + 5)},open);`).join("")}}` : ""}
 // The F gate runs the row bricks (pmgTop RB, RBN of them) under the fold rule.
 fn pGate(open:bool){
   let c=NB_ARGS_PER_LIST*NB_LIST_C_ALL+NB_ARGS_G1;let n=min(pmgTop[T_RBN],NB_FCAP);
@@ -574,7 +593,7 @@ fn pGate(open:bool){
   let m=min(pmgTop[T_SBN],4u*NB_FCAP);let fc=n+nbListCount(NB_LIST_C_ALL);
   args[P_GATE_FC]=select(0u,min(fc,NB_FOLD),open&&fc>0u);args[P_GATE_FC+1u]=max(1u,(fc+NB_FOLD-1u)/NB_FOLD);args[P_GATE_FC+2u]=1u;
   args[P_GATE_S]=select(0u,min(m,NB_FOLD),open&&m>0u);args[P_GATE_S+1u]=max(1u,(m+NB_FOLD-1u)/NB_FOLD);args[P_GATE_S+2u]=1u;
-  args[P_GATE_ONE]=select(0u,1u,open);args[P_GATE_ONE+1u]=1u;args[P_GATE_ONE+2u]=1u;
+  args[P_GATE_ONE]=select(0u,1u,open);args[P_GATE_ONE+1u]=1u;args[P_GATE_ONE+2u]=1u;${wide ? "pTopGates(open);" : ""}
   atomicStore(&nbSet[PH_OPEN],select(0u,1u,open));
 }
 fn pTolR()->f32{let h=nbRingF(cfg.x,NB_RING_H);return bitcast<f32>(cfg.w)*h*h;}
@@ -1989,6 +2008,132 @@ ${l4Cached ? /* wgsl */`
 `}
 }`));
 
+  // The wide top (MGPCGOptions.topWide): pmgTopCycle's V-cycle a level a launch. A workgroup of 64 lanes is eight
+  // L(l + 1) rows' blocks, a lane each child (its CH word k): level l's pre-smoothing reads only same-parent neighbours
+  // and its post-smoothing a frozen halo (P + the parent level's E across), so each block's passes run in workgroup
+  // memory with no other block's. Down l: the right side (L5: L4's residual parts, CH4R; above: the children's
+  // residuals, read from their final E), the pre-passes, E = P. Dense: the children's residuals and the product with
+  // the inverse. Up l: E = P + the parent's E, the post-passes. L4: the post-smoothing, eight pages a workgroup.
+  const topWideKernels = (() => {
+    if (!wide) return undefined;
+    if (TOP.caps.at(-1) !== 64) throw new Error(`pmgTop wide: the dense level's ${TOP.caps.at(-1)} rows are not a 64-lane workgroup`);
+    const smoothed = [5, ...sparseLevels];
+    const head = TOPCOMMON + /* wgsl */`
+var<workgroup> wI:array<u32,64>;var<workgroup> wE:array<f32,64>;
+fn par5(i:u32)->u32{return pPar(tPage(pmgTop[T_SLOT5+i]));}
+${sparseLevels.map(l => `fn par${l}(r:u32)->u32{return pPar(nbKeyCoord(pmgTop[T_KEY${l}+r]));}`).join("\n")}
+${smoothed.map(l => `// L${l} row c's residual from its final E (pmgTopCycle's topResidual, term for term).
+fn tR${l}(c:u32)->f32{let e=tF(T_E${l}+c);var r=tF(T_B${l}+c)-tF(T_D${l}+c)*e;for(var f=0u;f<6u;f++){let j=pmgTop[T_NBR${l}+6u*c+f];if(j!=NB_NONE){r+=tF(T_C${l}+6u*c+f)*tF(T_E${l}+j);}}return r;}`).join("\n")}
+`;
+    const block = (l: number) => /* wgsl */`
+  let g=8u*wid.x+(t>>3u);let base=t&~7u;var i=NB_NONE;
+  if(g<${topCount(l + 1)}){i=pmgTop[T_CH${l + 1}+8u*g+(t&7u)];}
+  wI[t]=i;`;
+    // The row's links: same-parent neighbours by lane (sm), the others (hm) with their halo value hv when post.
+    const links = (l: number, post: boolean) => /* wgsl */`
+  var D=0.0;var col=2u;var jj=array<u32,6>(NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE);var w=array<f32,6>();${post ? "var hv=array<f32,6>();var hm=0u;" : ""}
+  if(i!=NB_NONE){
+    D=tF(T_D${l}+i);col=par${l}(i);let pi=pmgTop[T_PAR${l}+i];
+    for(var f=0u;f<6u;f++){
+      let j=pmgTop[T_NBR${l}+6u*i+f];if(j==NB_NONE){continue;}
+      let pj=pmgTop[T_PAR${l}+j];
+      if(pj==pi){w[f]=tF(T_C${l}+6u*i+f);for(var m=0u;m<8u;m++){if(wI[base+m]==j){jj[f]=base+m;}}}${post ? `
+      else{w[f]=tF(T_C${l}+6u*i+f);hv[f]=tF(T_P${l}+j)+tF(T_E${l + 1}+pj);hm|=1u<<f;}` : ""}
+    }
+  }`;
+    const passes = (post: boolean) => /* wgsl */`
+  for(var ps=0u;ps<P_CS2;ps++){
+    let colour=${post ? "1u-(ps&1u)" : "ps&1u"};
+    if(D>0.0&&col==colour){
+      var s=b;
+      for(var f=0u;f<6u;f++){let m=jj[f];if(m!=NB_NONE){s+=w[f]*wE[m];}${post ? "else if((hm&(1u<<f))!=0u){s+=w[f]*hv[f];}" : ""}}
+      wE[t]=s/D;
+    }
+    workgroupBarrier();
+  }`;
+    const rhs = (l: number) => l === 5 ? /* wgsl */`
+    // L4's residual into the L5 row: the page's own part and its face neighbours' (pmgDown3's CH4R).
+    let cs=pmgTop[T_SLOT5+i];b=pmgC[pL4(CH4R,cs,0u)];
+    for(var a=0u;a<3u;a++){
+      let st=select(select(9u,3u,a==1u),1u,a==0u);
+      for(var sd=0u;sd<2u;sd++){
+        let v=pmgC[P_QSTG+27u*cs+select(13u-st,13u+st,sd==1u)];
+        if(v>=0.0){let q=u32(v);if(pmgTop[T_IDX5+q]!=NB_NONE){b+=pmgC[pL4(CH4R,q,2u+2u*a-sd)];}}
+      }
+    }` : `
+    for(var k=0u;k<8u;k++){let c=pmgTop[T_CH${l}+8u*i+k];if(c!=NB_NONE){b+=tR${l - 1}(c);}}`;
+    const B = [CFG, setRW, dirRO, cRW, topRW];
+    const down = smoothed.map(l => kernel(`pmgTopDown${l}`, B, [], head + /* wgsl */`
+@compute @workgroup_size(64) fn pmgTopDown${l}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) t:u32){${block(l)}
+  var b=0.0;
+  if(i!=NB_NONE){${rhs(l)}
+    tS(T_B${l}+i,b);
+  }
+  wE[t]=0.0;
+  workgroupBarrier();${links(l, false)}${passes(false)}
+  if(i!=NB_NONE){let e=wE[t];tS(T_E${l}+i,e);tS(T_P${l}+i,e);}
+}`));
+    const dense = kernel("pmgTopDense", B, [], head + /* wgsl */`
+var<workgroup> wB:array<f32,64>;
+@compute @workgroup_size(64) fn pmgTopDense(@builtin(local_invocation_index) t:u32){
+  let n=${topCount(TL)};var b=0.0;
+  if(t<n){for(var k=0u;k<8u;k++){let c=pmgTop[T_CH${TL}+8u*t+k];if(c!=NB_NONE){b+=tR${TL - 1}(c);}}tS(T_B${TL}+t,b);}
+  wB[t]=b;
+  workgroupBarrier();
+  if(t<n){var s=0.0;for(var j=0u;j<n;j++){s+=tF(T_INV+t*P_ROWS${TL}+j)*wB[j];}tS(T_E${TL}+t,s);}
+}`);
+    const up = smoothed.map(l => kernel(`pmgTopUp${l}`, B, [], head + /* wgsl */`
+@compute @workgroup_size(64) fn pmgTopUp${l}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) t:u32){${block(l)}
+  workgroupBarrier();${links(l, true)}
+  var b=0.0;var e=0.0;
+  if(i!=NB_NONE){b=tF(T_B${l}+i);e=tF(T_P${l}+i)+tF(T_E${l + 1}+pmgTop[T_PAR${l}+i]);}
+  wE[t]=e;
+  workgroupBarrier();${passes(true)}
+  if(i!=NB_NONE){tS(T_E${l}+i,wE[t]);}
+}`));
+    const l4 = kernel("pmgTopL4", B, [], head + /* wgsl */`
+fn l4Nbr(cs:u32,k:u32,a:u32,up:bool)->vec2u{
+  let c=pC4(k);var d=c;if(up){d[a]+=1;}else{d[a]-=1;}
+  if(d[a]>=0&&d[a]<=1){return vec2u(cs,pI4(d));}
+  let st=select(select(9u,3u,a==1u),1u,a==0u);let v=pmgC[P_QSTG+27u*cs+select(13u-st,13u+st,up)];
+  return vec2u(select(u32(v),NB_NONE,v<0.0),pI4(d));
+}
+@compute @workgroup_size(64) fn pmgTopL4(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) t:u32){
+  // L4 post-smoothing, a page eight lanes (pmgTopCycle's, term for term): the entry is EPRE + the page's L5 value, the
+  // frozen halo EPRE + the page across's.
+  let i=8u*wid.x+(t>>3u);let k=t&7u;
+  var cD=0.0;var cB=0.0;var cw=array<f32,6>();var cv=array<f32,6>();var cj=array<u32,6>(NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE,NB_NONE);
+  var cs=0u;var e=0.0;let live=i<${topCount(5)};
+  if(live){
+    cs=pmgTop[T_SLOT5+i];let e5=tF(T_E5+i);
+    if(k==0u){pmgC[pL5(CH_EPOST,cs)]=e5;}
+    e=pmgC[pL4(CH_EPRE,cs,k)]+e5;cD=pmgC[pL4(CH_D,cs,k)];cB=pmgC[pL4(CH_B,cs,k)];
+    for(var a=0u;a<3u;a++){
+      for(var up=0u;up<2u;up++){
+        let f=2u*a+up;let n=l4Nbr(cs,k,a,up==1u);if(n.x==NB_NONE){continue;}
+        var w4=0.0;if(up==1u){w4=pmgC[pL4(CH_K+a,n.x,n.y)];}else{w4=pmgC[pL4(CH_K+a,cs,k)];}
+        if(w4==0.0){continue;}
+        cw[f]=w4;
+        if(n.x==cs){cj[f]=(t&~7u)+n.y;}else{let jn=pmgTop[T_IDX5+n.x];if(jn!=NB_NONE){cv[f]=pmgC[pL4(CH_EPRE,n.x,n.y)]+tF(T_E5+jn);}}
+      }
+    }
+  }
+  wE[t]=e;
+  workgroupBarrier();
+  for(var ps=0u;ps<P_CS2;ps++){
+    let colour=1u-(ps&1u);
+    if(cD>0.0&&pPar(pC4(k))==colour){
+      var s=cB;
+      for(var f=0u;f<6u;f++){if(cw[f]==0.0){continue;}var v=cv[f];if(cj[f]!=NB_NONE){v=wE[cj[f]];}s+=cw[f]*v;}
+      wE[t]=s/cD;
+    }
+    workgroupBarrier();
+  }
+  if(live){pmgC[pL4(CH_EPOST,cs,k)]=wE[t];}
+}`);
+    return { down, dense, up, l4, levels: smoothed };
+  })();
+
   // U3 (a page): L3 post-smoothing, 16h blocks; the frozen halo is EPRE + the parent's L4 EPOST.
   const up3 = kernel("pmgUp3", CB, ["cstage"], V3 + V4 + /* wgsl */`
 var<workgroup> wE:array<f32,64>;
@@ -2595,7 +2740,12 @@ fn pKnown(par:u32,cs:u32,step:u32)->bool{
     setup: lv ? [...lv.args, ...lv.rows, ...core.setup] : core.setup,
     slot: (k: number) => [
       gS(preS, k), ...(bsb ? [gF(preU, k)] : []), gC(nativePre0, k), gF(down0, k), gC(nativePre1, k), gF(down1, k), gC(down1C, k), gC(down2, k), cCap(down3, k),
-      { kernel: top, dispatch: { direct: [1, 1, 1] }, z: k },
+      ...(topWideKernels ? [
+        ...topWideKernels.down.map((kernel, j) => ({ kernel, dispatch: { indirect: MG_GATE.TW + 3 * (j + 1) }, z: k })),
+        { kernel: topWideKernels.dense, dispatch: { indirect: MG_GATE.ONE }, z: k },
+        ...topWideKernels.up.map((kernel, j) => ({ kernel, dispatch: { indirect: MG_GATE.TW + 3 * (j + 1) }, z: k })).reverse(),
+        { kernel: topWideKernels.l4, dispatch: { indirect: MG_GATE.TW }, z: k },
+      ] as BrickPlacement[] : [{ kernel: top, dispatch: { direct: [1, 1, 1] }, z: k } as BrickPlacement]),
       cCap(up3, k), gC(up2, k), gC(nativePost1, k), gF(up1, k), gC(nativePost0, k), ...(bsb ? [gF(postU, k)] : []), gS(postS, k), gF(postZ, k),
       ...(bodyZ && bodyFold ? [{ kernel: bodyZ, dispatch: list(LIST.F_BODY), z: k }, { kernel: bodyFold, dispatch: { direct: [NB, 1, 1] as [number, number, number] }, z: k }] : []),
       gFC(direction, k), gFC(update, k),
