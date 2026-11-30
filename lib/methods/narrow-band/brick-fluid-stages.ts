@@ -123,7 +123,7 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => Object.ass
   // slab's pages take hfAdvect and hfTransfer). Else C_ACT's (FCA2_G1).
   const velocityPages: BrickDispatch = tiered ? { indirect: v.deep16 ? ARGS.FCL2_G1 : ARGS.FCA2_G1 } : all, pagesDeep = list(LIST.C_DEEP, "G1");
   const velocity = runs([[T.velocityAdvect, [at(v.uAdvect, velocityPages), ...(v.uDeep16 ? [at(v.uDeep16, pagesDeep)] : []), ...(hv ? [at(hv.hfAdvect, pagesHF)] : [])]], [T.velocityDeposit, [at(v.pDeposit, all)]],
-    [T.velocityViscous, v.viscous ? [at(v.uViscous, bothAct)] : []], [T.velocityTransfer, [at(v.uTransfer, velocityPages), ...(v.uDeep16Kick ? [at(v.uDeep16Kick, pagesDeep)] : []), ...(hv ? [at(hv.hfTransfer, pagesHF)] : [])]]]);
+    [T.velocityViscous, v.viscous ? [at(v.uViscous, bothAct)] : []], [T.velocityTransfer, [...(v.uCapillary ? [at(v.uCapillary, velocityPages)] : []), at(v.uTransfer, velocityPages), ...(v.uDeep16Kick ? [at(v.uDeep16Kick, pagesDeep)] : []), ...(hv ? [at(hv.hfTransfer, pagesHF)] : [])]]]);
   const tail = runs([[T.tailExtend, [...ext4, at(v.uExtend, all)]], [T.tailParticles, [args(0, 1), at(p.pJoin, records), at(p.pDelta, records)]]]);
   const stages: BrickStages = {
     label: tiered ? "lane F (NB-FLIP tiered)" : "lane F (NB-FLIP all-h)", bringUp: false, tiered, ...(v.deep16 ? { deep16: true } : {}),

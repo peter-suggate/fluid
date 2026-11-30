@@ -148,6 +148,13 @@ fn vLiquidOwner(c:vec3i)->bool{
  * - vOcc (umOccupancy at the owner's width): an h cell's centre φ over two cells, a 4h cell's tile centre φ over
  *   eight.
  * - vcFace: a C face F writes, a lattice face whose tiles beside are both 4h-owned (a wall face of a 4h tile too). */
+/** The force faces: the faces whose forces uTransfer writes, an owned open F face (outside a ring brick) and an open C
+ * face of a C page (vcFace). uCapillary leaves its kick on exactly these and uTransfer adds it on exactly these, so
+ * no face takes a U0 the step did not write (brick-capillary.test.ts poisons U0 to hold it). */
+const V_FORCE_FACE_WGSL = /* wgsl */`
+fn vForceFace(c:vec3i,a:u32)->bool{return fgFaceOwned(c,a)&&fgFaceOpen(c,a);}
+fn vcForceFace(T:vec3i,a:u32)->bool{return vcFace(T,a)&&fgFaceOpen(4*T,a);}
+`;
 const V_CADDR_WGSL = /* wgsl */`
 fn vcTile(slot:u32,j:u32)->vec3i{return (nbCOrigin(slot)>>vec3u(2u))+vec3i(i32(j&7u),i32((j>>3u)&7u),i32(j>>6u));}
 fn vcAt(base:u32,slot:u32,a:u32,j:u32)->u32{return base+NB_STRIDE*(slot+a*NB_CCAP)+j;}
@@ -687,7 +694,15 @@ fn pdLiquidAt(c:vec3i)->bool{
     ["if(nbInflowOn()){value=nbInflowForced(n,a,value);}", "if(nbInflowOn()){value=nbInflowForced(n,a,value);}\n   value=nbDetailForced(n,a,value);"],
     ...(F.tiered ? [["if(nbInflowOn()){value=vcInflowForced(T,a,value);}", "if(nbInflowOn()){value=vcInflowForced(T,a,value);}\n   value=nbDetailForced4(T,a,value);"]] : []),
   ].reduce((c, [from, to]) => strictSub(c, from!, to!), code) + brickDetailWGSL(L);
-  const uTransfer = k("uTransfer", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRW, FB.fcell, FB.fdepPlain, ...(F.tiered ? [FB.partsRO] : []), ...(L.detail ? [FB.src] : [])], vDetail(windowBase + FG_RING_WGSL(10, null, false) + V_CENTRE_WGSL + fill + nbfVolumeWGSL + V_COARSE_WGSL + BRICK_SOURCE_RING_WGSL + (F.tiered ? [FG_RUN_WGSL, FG_DEPTH_WGSL, nbfParticleRecordFor(L), L.apic ? V_TRANSFER4_APIC_WGSL : V_TRANSFER4_WGSL].join("\n") : "fn vcTransferPage(slot:u32,lid:u32,sub:u32){}") + /* wgsl */`
+  // With a surface tension the capillary kick is uCapillary's (below): uTransfer adds the kick it left in U0 on each
+  // force face (V_FORCE_FACE_WGSL, the one rule both kernels test) in place of calling nbfCapillary. Without one its
+  // text is unchanged (V_TENSION is false: the call is dead).
+  const vTension = (code: string) => sigma > 0 ? [
+    [nbfTensionWGSL + V_TENSION_WGSL, V_FORCE_FACE_WGSL],
+    ["if(V_TENSION){value+=nbfCapillary(n,c,a,occn,occ,h.y,dt,V_SIGMA,V_RHO);}", "if(V_TENSION&&vForceFace(c,a)){value+=vel[vAt(NB_VEL_F_U0,slot,a,l)];}"],
+    ...(F.tiered ? [["if(V_TENSION){value+=nbfCapillary(4*O,4*T,a,occO,occ,h.y,dt,V_SIGMA,V_RHO);}", "if(V_TENSION&&vcForceFace(T,a)){value+=vel[vcAt(NB_VEL_C_U0,slot,a,j)];}"]] : []),
+  ].reduce((c, [from, to]) => strictSub(c, from!, to!), code) : code;
+  const uTransfer = k("uTransfer", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRW, FB.fcell, FB.fdepPlain, ...(F.tiered ? [FB.partsRO] : []), ...(L.detail ? [FB.src] : [])], vTension(vDetail(windowBase + FG_RING_WGSL(10, null, false) + V_CENTRE_WGSL + fill + nbfVolumeWGSL + V_COARSE_WGSL + BRICK_SOURCE_RING_WGSL + (F.tiered ? [FG_RUN_WGSL, FG_DEPTH_WGSL, nbfParticleRecordFor(L), L.apic ? V_TRANSFER4_APIC_WGSL : V_TRANSFER4_WGSL].join("\n") : "fn vcTransferPage(slot:u32,lid:u32,sub:u32){}") + /* wgsl */`
 var<workgroup> wHeat:array<f32,125>;
 var<workgroup> wHot:array<f32,125>;
 var<workgroup> wDepth:array<f32,729>;
@@ -796,7 +811,7 @@ ${stagedHead("vcTransferPage", -1, 256, "", 2, pageList)}
    vel[vAt(NB_VEL_F_US0,slot,a,l)]=value;vel[vAt(NB_VEL_F_U0,slot,a,l)]=value;
   }
  }
-}`));
+}`)));
 
   // uKick: the boot's projected half kick's force (UniformMixedFrame.kick, webgpu-uniform-reference.ts kickMixedFrame:
   // an advance of lead dt/2 with gravity alone, no transport, viscosity, capillarity or volume term). Per open face:
@@ -1453,5 +1468,53 @@ var<workgroup> sGo:u32;
   let fw=NB_PHI_C_FLAGS+NB_STRIDE*slot+j;phi[fw]=(phi[fw]&~(7u*NB_FLAG_KICK0))|kick;
  }
 }`) : undefined;
-  return { uAdvect, pDeposit, uViscous, uTransfer, uKick, uExtend, uExt4Seed, uExt4, uCache, uCache4, vGauge, viscous, uDeep16, uDeep16Kick, deep16 };
+  // uCapillary (surface tension, umCapillary; sigma > 0 only): each open face's capillary kick, which uTransfer adds
+  // to its forces. Inlined into uTransfer (a call a face of its unrolled face loops, or one lane-strided loop on each
+  // of the F and C paths) the Metal compiler took minutes and gigabytes on it and ran out of memory (catalog scenes
+  // with a surface tension could not start); a kernel of its own, with one call of nbfCapillary for the F and C faces
+  // alike, compiles in seconds (water-box-tank-fill: 3.4 s, 0.2 GB; uTransfer without it 7 s, 0.5 GB). It runs
+  // directly before uTransfer over the same groups (C pages first, a page over two workgroups, then F_ALL's bricks)
+  // and leaves each kick in U0 of a force face (V_FORCE_FACE_WGSL: an open C face of a C page's vcFace, an owned open
+  // F face of an F brick that is not a ring brick), the faces where uTransfer adds it. U0 is dead there: uTransfer
+  // reads that word back alone and then writes it.
+  // It reads φ and the flags only; its occupancies are uTransfer's vOcc (the 4h owner where fgCellCoarse, the seam
+  // stage's bit 0; else the h centre, the centre stage's fgCentrePhi), read through the same window and ring.
+  const uCapillary = sigma > 0 ? k("uCapillary", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRO, FB.fcell], windowBase + FG_RING_WGSL(10, null, false) + fill + nbfVolumeWGSL + V_COARSE_WGSL + nbfMomentumWGSL.slice(nbfMomentumWGSL.indexOf("// A cell's occupancy")) + nbfTensionWGSL + V_TENSION_WGSL + V_RING_WGSL + V_FORCE_FACE_WGSL + /* wgsl */`
+var<workgroup> sSplit:u32;
+fn vCapOcc(c:vec3i,hy:f32)->f32{
+ if(fgCellCoarse(c)){return vOcc4(c>>vec3u(2u),hy);}
+ return nbfOccupancy(select(0.0,fgCentrePhi(c),nbInWallBox(c))*hy,hy,select(0u,1u,nbInWallBox(c)));
+}
+@compute @workgroup_size(256) fn uCapillary(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+ if(lid==0u){sSplit=select(0u,2u*nbListCount(NB_LIST_${pageList}),FG_TIERED);}
+ let pages=workgroupUniformLoad(&sSplit);let g0=nbGroup(wid);
+ if(lid==0u){sSplit=nbListCount(NB_LIST_F_ALL);}
+ let split=workgroupUniformLoad(&sSplit);
+ let coarse=g0<pages;let g=g0-pages;if(!coarse&&g>=split){return;}
+ var slot=0u;var o=vec3i(0);
+ if(coarse){slot=nbListSlot(NB_LIST_${pageList},g0/2u);}
+ else{
+  slot=nbListSlot(NB_LIST_F_ALL,g);o=nbFOrigin(slot);
+  fgWindowStage(o>>vec3u(3u),lid,256u);workgroupBarrier();
+  fgRingStage(o+vec3i(-1),lid,256u);workgroupBarrier();
+  vRingMark(o,lid,true);workgroupBarrier();
+  if(lid==0u){sRing=select(0u,1u,vRingOf(true));}
+  if(workgroupUniformLoad(&sRing)!=0u){return;}
+ }
+ let dt=vDt();let h=vH();
+ // A C page: lane j's tile's three lower faces (k = a). An F brick: the lane's two cells' three lower faces (k = r +
+ // 2 a). The one call below takes either.
+ for(var f=lid;f<select(1536u,768u,coarse);f+=256u){
+  let k=f/256u;var n=vec3i(0);var c=vec3i(0);var a=0u;var at=NB_NONE;var occn=0.0;var occc=0.0;
+  if(coarse){
+   a=k;let j=lid+256u*(g0%2u);let T=vcTile(slot,j);
+   if(vcForceFace(T,a)){let O=T-fgUnit(a);n=4*O;c=4*T;occn=vOcc4(O,h.y);occc=vOcc4(T,h.y);at=vcAt(NB_VEL_C_U0,slot,a,j);}
+  }else{
+   let r=k&1u;a=k>>1u;let l=lid+256u*r;c=o+nbLocalCoord(l);
+   if(vForceFace(c,a)){n=c-fgUnit(a);occn=vCapOcc(n,h.y);occc=vCapOcc(c,h.y);at=vAt(NB_VEL_F_U0,slot,a,l);}
+  }
+  if(at!=NB_NONE){vel[at]=nbfCapillary(n,c,a,occn,occc,h.y,dt,V_SIGMA,V_RHO);}
+ }
+}`) : undefined;
+  return { uAdvect, pDeposit, uViscous, uCapillary, uTransfer, uKick, uExtend, uExt4Seed, uExt4, uCache, uCache4, vGauge, viscous, uDeep16, uDeep16Kick, deep16 };
 }
