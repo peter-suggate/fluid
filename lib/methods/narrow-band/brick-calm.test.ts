@@ -87,6 +87,26 @@ test("calm columns: HF, C_HF and the calm records only on a layout with calm; se
   assert.deepEqual(head(on).slice(head(on).indexOf("regionStill")), ["regionStill", "hfCertTest", "hfCertRing", "hfPromote", "hfPromoteClear", "hfDemote"]);
   assert.equal(head(manual).some(l => l.startsWith("hf")), false);
   assert.equal(head(off).some(l => l.startsWith("hf")), false);
+  // The default (BrickEngineOptions.calm unset): on where the stage factory is tiered, which the factory states.
+  assert.equal(fluidStagesAt(true).tiered, true);
+  assert.equal(fluidStagesAt(false).tiered, false);
+});
+
+test("calm columns (GPU): calm is on by default for a tiered stage set; calm false and NB_BRICK_CALM=0 leave it off", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
+  await withUniformDevice("calm default", async device => {
+    const { create } = calmScene(scene, definition);
+    const was = process.env.NB_BRICK_CALM;
+    const layoutOf = async (calm: boolean | undefined, env: string | undefined) => {
+      if (env === undefined) delete process.env.NB_BRICK_CALM; else process.env.NB_BRICK_CALM = env;
+      try { const e = await create(device, calm, "calm-default"); try { return [e.layout.calm, e.layout.calmCert]; } finally { e.destroy(); } }
+      finally { if (was === undefined) delete process.env.NB_BRICK_CALM; else process.env.NB_BRICK_CALM = was; }
+    };
+    assert.deepEqual(await layoutOf(undefined, undefined), [true, true]);
+    assert.deepEqual(await layoutOf(false, undefined), [false, false]);
+    assert.deepEqual(await layoutOf(undefined, "0"), [false, false]);
+  });
 });
 
 test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and promote back within 0.05 h; save/restore; explicit failures", GPU, async () => {
@@ -277,13 +297,13 @@ const calmScene = (scene: ReturnType<typeof sceneDocument>, profileOf?: ReturnTy
   const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
   const { setup: s, gaps } = brickSceneSetup(scene, values);
   assert.ok(s, gaps.join("; "));
-  const create = (device: GPUDevice, calm: boolean, label: string) => BrickEngine.create(device, {
+  const create = (device: GPUDevice, calm: boolean | undefined, label: string) => BrickEngine.create(device, {
     lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), ...(s.openSides ? { openSides: true } : {}), farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2,
     capacities: s.capacities, liquid: s.liquid, initial: s.initial, ...(s.initialVelocity ? { initialVelocity: s.initialVelocity } : {}), ...(s.sources ? { sources: s.sources } : {}), liveDrops: true,
     solver: compositeMGPCG(), stages: fluidStagesAt(true), values: values as Record<string, unknown>, label, particles: { bandDepth: s.particleBandDepth },
     fluid: { density_kg_m3: s.density_kg_m3, viscosity_Pa_s: s.viscosity_Pa_s, surfaceTension_N_m: s.surfaceTension_N_m },
     ...(s.staticMask ? { staticMask: s.staticMask } : {}), ...(s.staticsDeferred ? { staticsDeferred: true } : {}), ...(s.terrain ? { terrain: s.terrain } : {}), ...(s.boundary ? { boundary: s.boundary } : {}),
-    ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}), calm,
+    ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}), ...(calm === undefined ? {} : { calm }),
   });
   return { s, create };
 };

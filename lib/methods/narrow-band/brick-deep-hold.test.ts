@@ -159,14 +159,18 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
         for (const [key, cs] of after.s.pages) {
           const P = pageOf(key), was = before.s.pages.get(key) === cs && (classOf(before, cs) & F_CLASS.DEEP) !== 0, deep = (classOf(after, cs) & F_CLASS.DEEP) !== 0;
           const children = after.s.dir[L.dir.crec + 32 * cs + REC.C_CHILDREN]!;
-          // C_LS is C_ACT less DEEP.
-          assert.equal(ls.has(key), act.has(key) && !deep, `page ${P}: C_LS ${ls.has(key)}, C_ACT ${act.has(key)}, DEEP ${deep}`);
+          // C_LS is C_ACT less DEEP, and on a calm layout (calm on by default for the tiered stages) less HF.
+          const hf = (classOf(after, cs) & F_CLASS.HF) !== 0;
+          assert.equal(ls.has(key), act.has(key) && !deep && !hf, `page ${P}: C_LS ${ls.has(key)}, C_ACT ${act.has(key)}, DEEP ${deep}, HF ${hf}`);
           if (near(P) || before.s.pages.get(key) !== cs) { tally.churn++; continue; }
           const d0 = dwellOf(before, cs), d1 = dwellOf(after, cs);
           let want = false, dwell = 0;
           const r = ratio(before, P);
           // The reach (M3b): the fastest 4h face under DEEP_HOLD.reachCells h a step, else structurally out.
-          if (!hollow(after, P) && r.speed * dt <= DEEP_HOLD.reachCells * h) {
+          // Calm columns: a page HF at the head's regionStill (before the step's certificate) is the slab's, never DEEP,
+          // its dwell 0.
+          const hfHead = before.s.pages.get(key) === cs && (classOf(before, cs) & F_CLASS.HF) !== 0;
+          if (!hfHead && !hollow(after, P) && r.speed * dt <= DEEP_HOLD.reachCells * h) {
             const x = r.ratio;
             if (Math.abs(x - 1) < 1e-3 || Math.abs(x - DEEP_HOLD.leave) < 2e-3) { tally.borderline++; continue; }
             if (was) { want = x < DEEP_HOLD.leave; dwell = want ? d0 : 0; }

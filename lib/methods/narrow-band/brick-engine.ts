@@ -96,7 +96,8 @@ export interface BrickEngineOptions {
    * (resDetail, a workgroup an active tile a residency pass) and the mask's turns (detailRefresh, the step's head). Absent: none. */
   readonly detail?: BrickDetailLayout;
   /** Calm columns (lane H; BrickLayoutOptions.calm; brick-calm.wgsl.ts): the calm records, C_HF, setLists' HF branch
-   * and the slab's step (hfEta, hfPhi). Off by default. */
+   * and the slab's step (hfEta, hfPhi). Unset, on where the stage factory is tiered (BrickStagesFactory.tiered) and
+   * off elsewhere; false (or NB_BRICK_CALM=0, the A/B gates) leaves it off. */
   readonly calm?: boolean | "manual";
   /** With detail: encodes the parent's state into `src` before the boot is queued (brick-detail.ts's exchange), so the
    * boot's residency claims the shell the parent's liquid reaches. */
@@ -617,8 +618,11 @@ export class BrickEngine {
     const mask = brickStaticBinding(options), deferred = mask !== undefined && options.staticsDeferred === true;
     // The wall view (BrickLayout.wallView): terrain or a procedural boundary, which a deferred (empty) mask has not.
     const wallView = mask !== undefined && !deferred && (mask.walls.terrain !== undefined || mask.walls.boundary !== undefined);
-    // NB_BRICK_CALM=1: the certificate on where the caller left calm unset (the calm-on A/B gates; H5 sets it per scene)
-    const calm = options.calm ?? (brickEnv("NB_BRICK_CALM") === "1" ? true : undefined);
+    // Calm columns where the caller left calm unset: on for a tiered stage set (the certificate runs in the tiered
+    // census's head; lane H2's catalog batch, 2026-12-01), off for an all-h one. NB_BRICK_CALM=0 turns the default off
+    // and NB_BRICK_CALM=1 forces it on (the A/B gates).
+    const calmEnv = brickEnv("NB_BRICK_CALM");
+    const calm = options.calm ?? (calmEnv === "1" || (calmEnv !== "0" && options.stages.tiered === true) ? true : undefined);
     const layout = new BrickLayout({ lattice: options.lattice, farPhi: options.farPhi, ...(options.box ? { box: options.box } : {}), ...(options.openTop ? { openTop: true } : {}), ...(options.openSides ? { openSides: true } : {}), ...options.capacities, apic: options.apic ?? nbfParticleApic(options.values ?? {}), ...(staticTiles ? { staticTiles: true } : {}), ...(wallView ? { wallView: true } : {}), ...(options.detail ? { detail: options.detail } : {}), ...(calm ? { calm } : {}) });
     if (options.detail && (options.sources || options.liveDrops)) throw new Error("Brick engine: a detail engine has no sources (its liquid enters through the coupled shell)");
     const kPlain = layout.cap.k > 0 && (!deferred || options.bodies !== undefined);

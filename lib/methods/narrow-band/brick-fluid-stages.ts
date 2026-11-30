@@ -31,7 +31,7 @@
 import { brickCalmKernels, brickCalmVelocityKernels } from "./brick-calm.wgsl";
 import { ARGS, LIST } from "./brick-abi";
 import type { BrickDispatch, BrickKernel, BrickPlacement } from "./brick-kernel";
-import type { BrickStages, BrickStagesFactory } from "./brick-stages";
+import type { BrickStageContext, BrickStages, BrickStagesFactory } from "./brick-stages";
 import { fluidLayout } from "./fluid-grid.wgsl";
 import { LC_GROUPS, LC_RETIRE_ARGS, levelSetCoarseKernels } from "./levelset-coarse.wgsl";
 import { levelSetKernels } from "./levelset-kernels.wgsl";
@@ -43,7 +43,7 @@ import { BRICK_PHASE as T, type BrickPhase, type BrickStageSeam } from "./brick-
 
 /** The stage set at a tier mode: all h (tiered false), or reading through the tier owners and writing only owned
  * storage (tiered: the engine then runs the census and the transfer, brick-abi.md §2.5). */
-export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context => {
+export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => Object.assign((context: BrickStageContext): BrickStages => {
   const L = context.layout, F = fluidLayout(L, { tiered });
   nbfParticleSupported(context.values);
   // The records the layout holds are the transfer's (BrickEngine derives BrickLayoutOptions.apic from the values).
@@ -143,7 +143,7 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => context =>
     buffers: { fcell: F.fcell.words, fdep: F.fdep.words, fpart: F.fpart.words, fmoved: F.fmoved.words, [P_ENERGY_BUFFER]: L.cap.particles, ...(tiered ? { fext4: F.fext4.words } : {}) },
   };
   return stages;
-};
+}, { tiered });
 
 /** The all-h stage set. */
 export const fluidStages: BrickStagesFactory = fluidStagesAt(false);

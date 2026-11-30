@@ -115,7 +115,10 @@ export interface BrickStageContext {
   readonly staticWalls?: BrickStaticWalls;
 }
 
-export type BrickStagesFactory = (context: BrickStageContext) => BrickStages;
+/** A stage set's factory. `tiered`: the set it builds is tiered (fluidStagesAt(true)), which the engine knows before it
+ * builds the layout: calm columns are on by default on a tiered set (BrickEngineOptions.calm). A wrapped factory that
+ * leaves it unset builds without calm unless the caller asks. */
+export type BrickStagesFactory = ((context: BrickStageContext) => BrickStages) & { readonly tiered?: boolean };
 
 const stageLists = (s: BrickStages) => [...s.move, ...s.rebin, ...s.levelSet, ...s.velocity, ...s.tail, ...s.boot, ...(s.stamp ?? []), ...(s.kick?.force ?? []), ...(s.kick?.after ?? []), ...(s.kick?.seed ?? [])];
 
