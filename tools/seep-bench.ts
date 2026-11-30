@@ -2,7 +2,7 @@
  * (docs/plans/seep-rewrite-2026-11-14.md §3, §5).
  *
  * node --import tsx tools/seep-bench.ts --method=nbflip|seep [--steps=1200] [--every=60]
- *   [--out=artifacts/seep-rewrite/runs] [--name=NAME] [--mode=fenced|pipelined] [--from=13] [--nb-stats]
+ *   [--out=artifacts/seep-rewrite/runs] [--name=NAME] [--mode=app|fenced|pipelined] [--from=13] [--nb-stats]
  *   [--slot=check|timing]   (the fluid-gpu-run.sh mode; seep-compare takes speed from timing runs only)
  *   [--engine=auto|brick|uniform]   (nbflip only: the engine option; the default is the app's, auto)
  *   [--prof=FROM:COUNT]   (attribution only: the kernel timer, tools/gpu-kernel-timer.ts, over steps FROM..FROM+COUNT-1;
@@ -26,6 +26,10 @@
  * --nb-stats also reads NB-FLIP's own volume (readStats) at each sample; that
  * asks the next step for NB-FLIP's diagnostic volume pass, which lands in the
  * excluded step after the sample.
+ * app (the default, 2026-12-01): the app's loop (tools/bench-app-cadence.ts appCadence): a 60 Hz clock, at most
+ * two steps with their presentations in flight, frame time = the interval between retirements (frame_ms; steps
+ * before --from excluded); the presentation's own GPU time apart (present_ms, timestamp writes on its passes).
+ * Observed at 0 and at the end only. seep-compare's observables read fenced runs: pass --mode=fenced for them.
  * pipelined: every step is submitted as soon as the solver admits it (the
  * app's loop; a full receipt ring yields to Dawn's event loop and retries),
  * one fence at the end; throughput = total wall / steps. Observed at 0 and at
@@ -50,6 +54,7 @@ import { requiredFluidDeviceLimits } from "../lib/core/webgpu-device-limits";
 import { createProcessRetainedDawnGPU, paceDawnEventPolling } from "../lib/harness/node-dawn-provider";
 import type { SeepObservationSource } from "../lib/methods/seep/seep-observation";
 import { GPUMemoryProfile } from "./gpu-memory-profile";
+import { appCadence, gpuContention, PresentTimer, spread, type AppFrame } from "./bench-app-cadence";
 import { gpuKernelTimer } from "./gpu-kernel-timer";
 import { seepGeometry, seepObservation, type SeepObservation } from "./seep-observables";
 import { createNBFlipZoneObserver, type ZoneObserver } from "./seep-observe-nbflip";
@@ -66,8 +71,8 @@ for (const a of args) assert.ok(/^(--(?:method|steps|every|out|name|mode|from|sl
 const option = (key: string) => args.find(a => a.startsWith(`--${key}=`))?.slice(key.length + 3);
 const methodKey = option("method") as keyof typeof SEEP_BENCH_METHODS | undefined;
 assert.ok(methodKey && methodKey in SEEP_BENCH_METHODS, "--method=nbflip|seep");
-const mode = option("mode") ?? "fenced";
-assert.ok(mode === "fenced" || mode === "pipelined", "--mode=fenced|pipelined");
+const mode = option("mode") ?? "app";
+assert.ok(mode === "app" || mode === "fenced" || mode === "pipelined", "--mode=app|fenced|pipelined");
 const steps = Number(option("steps") ?? 1200), every = Number(option("every") ?? 60), from = Number(option("from") ?? 13);
 assert.ok(Number.isInteger(steps) && steps > 0 && steps <= 1200, "--steps in 1..1200 (the scene's 20 s take)");
 assert.ok(Number.isInteger(every) && every > 0 && Number.isInteger(from) && from >= 1);
@@ -106,14 +111,14 @@ const geometry = seepGeometry(scene);
 let commit = "unknown"; try { commit = execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim(); } catch { /* not a checkout */ }
 let dirty = false; try { dirty = execSync("git status --porcelain -- lib tools", { encoding: "utf8" }).trim().length > 0; } catch { /* not a checkout */ }
 log({ kind: "meta", name, method: methodId, methodKey, mode, slot, steps, every, from, nbStats, prof: profWindow, scene: SCENE_ID, quality, dt, values, geometry,
-  date: new Date().toISOString(), host: { cpu: cpus()[0]?.model, platform: platform(), release: release(), node: process.version, commit, dirtyLibOrTools: dirty } });
+  date: new Date().toISOString(), gpu: gpuContention(), host: { cpu: cpus()[0]?.model, platform: platform(), release: release(), node: process.version, commit, dirtyLibOrTools: dirty } });
 
 paceDawnEventPolling();
 const dawn = await import(pathToFileURL(process.env.WEBGPU_NODE_MODULE ?? resolve("node_modules/webgpu/index.js")).href);
 Object.assign(globalThis, dawn.globals);
-const adapter = await createProcessRetainedDawnGPU(dawn, ["backend=metal"]).requestAdapter();
+const adapter = await createProcessRetainedDawnGPU(dawn, ["backend=metal", "disable-dawn-features=timestamp_quantization"]).requestAdapter();
 assert.ok(adapter, "No WebGPU adapter");
-const raw = await adapter.requestDevice({ requiredFeatures: (["subgroups", "float32-filterable", ...(profWindow ? ["timestamp-query"] as const : [])] as const).filter(f => adapter.features.has(f)), requiredLimits: requiredFluidDeviceLimits(adapter.limits) });
+const raw = await adapter.requestDevice({ requiredFeatures: (["subgroups", "float32-filterable", "timestamp-query"] as const).filter(f => adapter.features.has(f)), requiredLimits: requiredFluidDeviceLimits(adapter.limits) });
 const memory = new GPUMemoryProfile(raw);
 assert.ok(!profWindow || raw.features.has("timestamp-query"), "--prof needs the adapter's timestamp-query feature");
 const timer = profWindow ? gpuKernelTimer(memory.device) : undefined;
@@ -121,13 +126,14 @@ const device = managedGPUDevice(timer?.device ?? memory.device, { requireWorkerR
 const errors: string[] = [];
 device.addEventListener("uncapturederror", e => { e.preventDefault(); errors.push(e.error.message); console.error(e.error.message); });
 
+// The presentation's own GPU time (not under --prof: the kernel timer owns the passes' timestamps then).
+const presentTimer = !profWindow && PresentTimer.supported(device) ? new PresentTimer(device) : undefined;
 const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length ? s.length % 2 ? s[s.length >> 1]! : (s[s.length / 2 - 1]! + s[s.length / 2]!) / 2 : null; };
-const quantile = (v: number[], p: number) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.ceil(s.length * p) - 1)]! : null; };
 const mean = (v: number[]) => v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 
 let solver: GPUSolverInstance | undefined, observer: ZoneObserver | undefined, cellDump: CellDump | undefined, failure: string | undefined;
 const walls: { step: number; ms: number; kind: "timed" | "warmup" | "sample" | "afterSample" }[] = [];
-let construction: Record<string, number> = {}, pipelined: Record<string, number> | undefined, stepReached = 0;
+let construction: Record<string, number> = {}, pipelined: Record<string, number> | undefined, stepReached = 0, appFrames: AppFrame[] = [], app_total_ms: number | undefined;
 const samples: SeepObservation[] = [];
 try {
   const began = performance.now();
@@ -190,6 +196,12 @@ try {
       if (isSample) await sample(step);
       if (errors.length) throw new Error(`GPU error: ${errors[0]}`);
     }
+  } else if (mode === "app") {
+    const r = await appCadence(device, steps, async step => { stepReached = step; await admit(step); }, () => s.info.simulationPipelineError ? String(s.info.simulationPipelineError) : errors[0]);
+    appFrames = r.frames; app_total_ms = r.total_ms;
+    await fence();
+    if (s.info.simulationPipelineError) throw new Error(String(s.info.simulationPipelineError));
+    await sample(steps);
   } else {
     const start = performance.now();
     for (let step = 1; step <= steps; step++) { stepReached = step; await admit(step); }
@@ -206,22 +218,27 @@ try {
   console.error(`failed at step ${stepReached}: ${failure}`);
 }
 const timed = walls.filter(w => w.kind === "timed").map(w => w.ms);
+const presentMs = presentTimer && !failure ? await presentTimer.read().catch(() => undefined) : undefined;
 const apart = (kind: string) => { const v = walls.filter(w => w.kind === kind).map(w => w.ms); return { n: v.length, median: median(v), mean: mean(v), max: v.length ? Math.max(...v) : null }; };
 const thirds = [0, 1, 2].map(i => mean(timed.slice(Math.floor(i * timed.length / 3), Math.floor((i + 1) * timed.length / 3))));
 const summary = {
   kind: "summary", name, method: methodId, mode, steps: stepReached, requestedSteps: steps, failure,
   construction, peakGPUBytes: memory.snapshot().peakBytes,
-  step_ms: mode === "fenced" ? { n: timed.length, median: median(timed), p95: quantile(timed, 0.95), mean: mean(timed), max: timed.length ? Math.max(...timed) : null, thirds,
+  gpu: { ...gpuContention() },
+  step_ms: mode === "fenced" ? { ...spread(timed), thirds,
     warmup: apart("warmup"), sample: apart("sample"), afterSample: apart("afterSample") } : undefined,
   pipelined,
+  frame_ms: mode === "app" ? { ...spread(appFrames.filter(f => f.step >= from && f.frame_ms !== null).map(f => f.frame_ms!)), total_ms: app_total_ms, depth2: appFrames.filter(f => f.queued > 0).length } : undefined,
+  // The presentation's GPU ms a step (its passes' summed spans; the brick engine's copy, details and skin), steps from --from.
+  present_ms: presentMs?.length ? spread(presentMs.slice(Math.max(0, from - 1))) : undefined,
   // The band solve's cap record (NB-FLIP: frames that ran the cycle cap above target, a reported state).
   pressureCap: solver?.info.uniformPressureCappedFrames === undefined ? undefined : { capped: solver.info.uniformPressureCappedFrames, short: solver.info.uniformPressureShortFrames,
     worstCapped: solver.info.uniformPressureWorstCappedResidual, lastCappedFrame: solver.info.uniformPressureLastCappedFrame },
   final: samples.at(-1),
 };
 log(summary);
-writeFileSync(`${out}/${name}-summary.json`, JSON.stringify({ ...summary, walls }, null, 1) + "\n");
-observer?.destroy(); cellDump?.destroy(); solver?.destroy();
+writeFileSync(`${out}/${name}-summary.json`, JSON.stringify({ ...summary, walls, appFrames, presentMs }, null, 1) + "\n");
+presentTimer?.destroy(); observer?.destroy(); cellDump?.destroy(); solver?.destroy();
 await device.queue.onSubmittedWorkDone().catch(() => {});
 raw.destroy();
 process.exit(failure ? 1 : 0);

@@ -17,6 +17,15 @@
 #   3. GPU memory: the system's "In use system memory" (IOAccelerator) at start
 #      and its peak over the run, reported on stderr. It's machine-wide, so it
 #      includes other slots' processes.
+#   4. Contention (2026-12-01): the GPU's "Device Utilization %" (AGXAccelerator
+#      PerformanceStatistics, no sudo), five samples over a second before the
+#      canary and again after the command, reported on stderr; the samples
+#      before go to the command as FLUID_GPU_UTIL_BEFORE ("max mean s1 ... s5"),
+#      which the benches record with every timing. Above FLUID_GPU_UTIL_WARN
+#      (default 5) % it warns, never refuses: another process is using the GPU
+#      (a browser tab running the app took 42% on 2026-12-01 and doubled the
+#      seep's part two), so the timings are contended. In a check slot the other
+#      slots' runs count too.
 # FLUID_GPU_GUARD=0 runs the command bare; FLUID_GPU_CANARY=0 skips only the canary;
 # FLUID_GPU_LOG replaces /usr/bin/log (tests of the rc 78 path).
 set -u
@@ -25,6 +34,25 @@ here=$(cd "$(dirname "$0")" && pwd)
 say() { echo "fluid-gpu-run: $*" >&2; }
 gpu_bytes() { ioreg -r -d 1 -c IOAccelerator 2>/dev/null | sed -n 's/.*"In use system memory"=\([0-9]*\).*/\1/p' | head -1; }
 gb() { awk -v b="${1:-0}" 'BEGIN{printf "%.2f GB", b/1073741824}'; }
+
+agx_util() { ioreg -r -d 1 -w 0 -c AGXAccelerator 2>/dev/null | sed -n 's/.*"Device Utilization %"=\([0-9]*\).*/\1/p' | head -1; }
+# "max mean s1 .. s5" over a second, or empty when the statistic is unavailable.
+util_samples() {
+  local v all="" i
+  for i in 1 2 3 4 5; do v=$(agx_util); [ -n "$v" ] && all="$all $v"; [ $i -lt 5 ] && sleep 0.2; done
+  [ -n "$all" ] && printf '%s\n' $all | awk '{s+=$1; if($1>m)m=$1; v=v" "$1} END{printf "%d %.1f%s", m, s/NR, v}'
+}
+util_report() { # util_report <when> <samples>
+  [ -n "$2" ] || { say "GPU utilization $1: unavailable (no AGXAccelerator Device Utilization %)"; return; }
+  set -- "$1" $2
+  local when=$1 max=$2 mean=$3; shift 3
+  say "GPU utilization $when: max ${max}%, mean ${mean}% (samples $*; mode ${FLUID_GPU_MODE:-unknown})"
+  [ "$max" -gt "${FLUID_GPU_UTIL_WARN:-5}" ] && say "warning: the GPU was ${max}% busy $when: another process is using it (a browser tab running the app, another slot's run): timings are contended"
+  return 0
+}
+util0=$(util_samples)
+util_report "before the command" "$util0"
+export FLUID_GPU_UTIL_BEFORE="$util0"
 
 if [ "${FLUID_GPU_CANARY:-1}" != 0 ] && ! node "$here/gpu-canary.mjs"; then
   say "GPU canary failed before the command ran: the GPU is not executing work (check /usr/bin/log for 'Execution of the command buffer was aborted'; a GPU reset may be needed)"
@@ -63,6 +91,7 @@ while read -r count pid; do
   if sort -u "$pids" | grep -qx "$pid"; then mine=$((mine+count)); else others=$((others+count)); fi
 done <<<"$aborts"
 say "GPU memory in use $(gb "$mem0") at start, peak $(gb "$peak"); $(sort -u "$pids" | wc -l | tr -d ' ') process(es) in the tree"
+util_report "after the command" "$(util_samples)"
 [ "$others" -gt 0 ] && say "warning: $others Metal command-buffer abort(s) in other processes during this run"
 if [ "$mine" -gt 0 ]; then
   say "$mine Metal command-buffer abort(s) in this run's processes: its results are invalid (command rc $rc)"

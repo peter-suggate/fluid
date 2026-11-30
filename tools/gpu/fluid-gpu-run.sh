@@ -25,6 +25,8 @@ CHECKWAIT=$D/fluid-gpu-check.waiting
 AGED=600
 GUARD=$(cd "$(dirname "$0")" && pwd)/fluid-gpu-guard.sh
 mode=${1:?check|timing}; shift
+# The guard reports the GPU's utilization before and after with the mode (fluid-gpu-guard.sh, 4).
+export FLUID_GPU_MODE=$mode
 # Metal shader cache, one directory per slot (lib/harness/metal-shader-cache.ts).
 # A process reads and writes only the lowest-numbered shard of its directory that
 # no other process holds, so harness processes compiling at once on the 3 slots
