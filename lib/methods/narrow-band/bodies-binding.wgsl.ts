@@ -2,6 +2,7 @@
  * ring's body header readers and gate, the shared pose queries, and setMark's body test (A2). No brick-set import, so
  * E's brick-set.wgsl.ts can take it (bodies-stage.wgsl.ts holds the stamp). */
 import type { GPUStageTimestampRecorder } from "../../core/performance-trace";
+import { BOX_TOKEN } from "./brick-abi";
 import type { BrickBinding } from "./brick-kernel";
 import { pbBodyShapesWGSL, type PbBodySource } from "./bodies-shapes.wgsl";
 
@@ -43,14 +44,19 @@ ${pbBodyShapesWGSL(pbBrickBodySource(frame))}`;
 }
 
 /** setMark's body test (A2, §4): whether any body may touch tile t (0-7, x fastest) of the brick at cell origin o
- * within the stamp horizon (pbBodyMarkTile). False when the ring's BODIES gate is off. */
+ * within the stamp horizon (pbBodyMarkTile). False when the ring's BODIES gate is off, and for a tile past the box.
+ * The module resolves the box token (resolveBox). */
 export const PB_BRICK_MARK_WGSL = /* wgsl */`
 fn pbBrickMarkTile(o:vec3i,t:u32)->bool{
  if(!pbBrickBodiesOn()){return false;}
  let c=o+4*vec3i(vec3u(t&1u,(t>>1u)&1u,t>>2u));
- // A tile past the lattice (a skirt brick's: the vertex row and the plane-N walls) is no body tile, as the old mark
- // takes live tiles only (umBodyMarkTile's umTileLive): it holds no rows, and a K slot there latches the solver.
- if(!nbInLattice(c)){return false;}
+ // A tile past the box (the container's walls; on a padded lattice the pages' padding past them, and the skirt brick's
+ // vertex row and plane-N walls) is no body tile, as the old mark takes live tiles only (umBodyMarkTile's umTileLive):
+ // it holds no rows, and a K slot there latches the solver. The box is the census's own tile domain (cdTile), so every
+ // tile marked here is one the body rule (cdBodyHeld) can hold h. With the lattice's test, dam-break-boxes' front box,
+ // pushed against the z wall (box 40 cells, lattice 64), marked the padding's 4h tiles, which no census decides, and
+ // latched 0xb3 at step 23 (2026-12-01).
+ if(!(all(c>=vec3i(0))&&all(c<${BOX_TOKEN}))){return false;}
  let low=pbWorldCell(c)-0.5*pbH();
  return pbBodyMarkTile(low,pbBrickHorizon());
 }`;
