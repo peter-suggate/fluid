@@ -14,8 +14,10 @@
 //   other C page's φ bit-equal;
 // - explicit failures: a one-page slab whose top is liquid (0x48460002), an unknown request (0x48460004);
 // - the step (H3): the demoted lake 120 steps, every slab page still HF, no failure, each column's η within 10% of the
-//   swell's amplitude of the full engine's crossings (the same lake undemoted), and the slab's φ crossings within 0.1 h
-//   of η (measured: 7.9% and 0.052 h).
+//   swell's amplitude of the full engine's crossings (the same lake undemoted), the boundary page columns (a side
+//   neighbour not calm) within 2 points of the interior ones, and the slab's φ crossings within 0.05 h of η (measured
+//   2026-11-30: interior 5.1%, boundary 6.0%, 0.017 h; before the shared lines were read as one value, 5.4% / 7.9% and
+//   0.052 h).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BRICK_STRIDE, BrickLayout, CALM_WORDS, F_CLASS, H, LIST, REC } from "./brick-abi";
@@ -155,10 +157,16 @@ test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and p
       // save and restore with HF pages
       const saved = await e.save();
       const setD = saved.buffers.get("set")!, dirD = saved.buffers.get("dir")!;
-      // promote, over slab and upper pages wiped to far air (so the round trip is promote's own writing)
+      // promote, over slab and upper pages wiped to far air (so the round trip is promote's own writing), all but their
+      // low-face vertex lines (local x or z 0): a C neighbour column's high lines, shared, which its halo η reads (at a
+      // real head hfPhi's φ of η, the one value either side reads)
       const touched = new Set<number>();
       for (const [px, pz, b, u] of cols) { touched.add(b); touched.add(u); touched.add(slot(px, BY + 2, pz)!); }
-      for (const cs of touched) e.write("phi", phiBase + stride * cs, new Float32Array(512).fill(16));
+      for (const cs of touched) {
+        const w = phi0.slice(stride * cs, stride * cs + 512);
+        for (let l = 0; l < 512; l++) if ((l & 7) !== 0 && ((l >> 6) & 7) !== 0) w[l] = 16;
+        e.write("phi", phiBase + stride * cs, w);
+      }
       for (const [, , b] of cols) e.write("set", L.set.calm + CALM_WORDS * b + CALM.REQ, new Uint32Array([CALM_REQ.PROMOTE]));
       await e.run([{ kernel: K.hfPromote, dispatch: allG1 }, { kernel: K.hfPromoteClear, dispatch: allG1 }]);
       assert.deepEqual(await fail(), [0, 0]);
@@ -200,21 +208,31 @@ test("calm columns (GPU): the lake's slabs demote (η the crossings' mean) and p
       e.advance(STEPS); await e.assertHealthy();
       const recN = await readCalm(), phiN = await readPhi(), snapN = await snapshot(e);
       let follow = 0, own = 0, dv = 0, v0 = 0;
+      const calmPC = new Set(cols.map(([px, pz]) => `${px},${pz}`)), npx = nt[0]! / 8, npz = nt[1]! / 8;
+      const sideCalm = (px: number, pz: number) => ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).every(([dx, dz]) => {
+        const qx = px + dx, qz = pz + dz; return qx < 0 || qz < 0 || qx >= npx || qz >= npz || calmPC.has(`${qx},${qz}`);
+      });
+      const by = { interior: 0, boundary: 0 };
       for (const [px, pz, b, u] of cols) {
         for (const cs of [b, u]) assert.ok(classOf(snapN.dir, cs) & F_CLASS.HF, "a slab page left HF");
         const eta = new Float32Array(recN.buffer, 4 * (CALM_WORDS * b), 64), eta0 = new Float32Array(rec.buffer, 4 * (CALM_WORDS * b), 64);
         for (let l = 0; l < 64; l++) {
           const x = 8 * px + (l & 7), z = 8 * pz + (l >> 3);
-          follow = Math.max(follow, Math.abs(eta[l]! - ref.get(x + 1024 * z)!));
+          const err = Math.abs(eta[l]! - ref.get(x + 1024 * z)!);
+          follow = Math.max(follow, err);
+          if (sideCalm(px, pz)) by.interior = Math.max(by.interior, err); else by.boundary = Math.max(by.boundary, err);
           own = Math.max(own, Math.abs(columnCross(phiN, x, z, 8 * BY, 16) - eta[l]!));
           dv += eta[l]! - eta0[l]!; v0 += eta0[l]!;
         }
       }
       const a = 0.25; // the swell's amplitude in tiles
-      console.log(`calm columns: ${STEPS} steps; η vs the full engine ${(100 * follow / a).toFixed(2)}% of a; φ crossings vs η ${(4 * own).toFixed(4)} h; slab volume change ${(dv / (64 * cols.length)).toExponential(2)} tiles a column`);
+      console.log(`calm columns: ${STEPS} steps; η vs the full engine ${(100 * follow / a).toFixed(2)}% of a (interior ${(100 * by.interior / a).toFixed(2)}%, boundary ${(100 * by.boundary / a).toFixed(2)}%); φ crossings vs η ${(4 * own).toFixed(4)} h; slab volume change ${(dv / (64 * cols.length)).toExponential(2)} tiles a column`);
       assert.ok(follow / a <= 0.1, `calm η vs the full engine: ${(100 * follow / a).toFixed(2)}% of a`);
-      // the slab's high-face vertex lines next to a C column are the C page's own φ (hfPhi writes the slab's lines): 0.1 h
-      assert.ok(4 * own <= 0.1, `the slab's φ crossings are ${4 * own} h off η`);
+      assert.ok(by.interior > 0 && by.boundary > 0, "both interior and boundary page columns");
+      assert.ok((by.boundary - by.interior) / a <= 0.02, `boundary columns ${(100 * (by.boundary - by.interior) / a).toFixed(2)} points past the interior`);
+      // the slab's high-face vertex lines next to a C column are the C page's own φ (hfPhi writes the slab's lines), and
+      // the promote's two Richardson passes leave a residual (the round trip above): 0.05 h
+      assert.ok(4 * own <= 0.05, `the slab's φ crossings are ${4 * own} h off η`);
     } finally { e.destroy(); }
   });
 });

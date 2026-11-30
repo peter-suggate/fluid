@@ -30,9 +30,16 @@
  *   capped at NB_PHI_AIR_C (the C tier's far air); η_v the vertex heights whose bilinear column means are η (the mean
  *   of a vertex's 4 columns sharpened by CALM_PROMOTE_PASSES Richardson passes, calmVertexEta). Its halo columns read
  *   their own column's η: an HF neighbour's record, or a C neighbour's crossings (0x48460005 where it has none in the
- *   span; a vertex line in an HF page, whose φ the slab does not keep, is the column's own, as at a wall); the box's
- *   walls mirror. The vertex lines on the slab's high faces are the neighbour pages': a C neighbour keeps its own φ
- *   there. U is untouched.
+ *   span), read from PHI (outside the step's levelAdvect every page's newest φ; hfPhi's PHI1 rule is the step's); the
+ *   box's walls mirror. The vertex lines on the slab's high
+ *   faces are the neighbour pages': a C neighbour keeps its own φ there. U is untouched.
+ * - The step (after lcAdvect): hfEta, η in flux form into NEW, and the slab pages' opening φ copied into PHI1; then
+ *   hfPhi, hfPromote's φ from NEW over the slab. The vertex lines a slab and a C column share are one value each: the
+ *   slab's low-face lines are the slab's (hfPhi writes them), its high-face lines the C page's (lcAdvect). A C halo
+ *   column reads all 4 of its lines, the slab's from the slab's opening copy in PHI1 (hfPhi rewrites PHI; reading the
+ *   line it does not hold as its own other line put that column's η half a column off, 7-9% of a on the 1x lake's
+ *   boundary columns against 5% inside), its own from the advected PHI1 (PHI still holds the step's opening φ until
+ *   lcCouple: a step's lag).
  * - hfPromoteClear: the promoted pages' records and HF bits cleared (after hfPromote, so no halo read races a clear).
  */
 import { BOX_TOKEN, BrickLayout, CALM_WORDS, NONE, brickAbiWGSL, resolveBox } from "./brick-abi";
@@ -60,6 +67,11 @@ const velRO: BrickBinding = { name: "vel", kind: "ro", type: "array<u32>" };
 
 const u = (n: number) => `${n >>> 0}u`;
 const CALM_WGSL = /* wgsl */`
+// The channel hfVertexPhi reads: PHI (hfEta, hfDemote, hfPromote: outside levelAdvect PHI is every page's newest φ) or,
+// with hfAdvected (hfPhi), PHI1 wherever it holds the step's newest φ: the advected φ of a C_LS page (lcAdvect, before
+// lcCouple publishes it), an HF page's copy of its opening φ (hfEta), PHI on a STILL or DEEP page (held: its PHI1 is
+// stale).
+var<private> hfAdvected:bool=false;
 const HF_ETA:u32=${u(CALM.ETA)};const HF_NEW:u32=${u(CALM.NEW)};const HF_FAIL_SPAN:u32=${u(CALM_FAIL.SPAN)};const HF_KIND:u32=${u(CALM.KIND)};const HF_LINK:u32=${u(CALM.LINK)};const HF_REQ:u32=${u(CALM.REQ)};
 const HF_BASE1:u32=${u(CALM_KIND.BASE1)};const HF_BASE2:u32=${u(CALM_KIND.BASE2)};const HF_UPPER:u32=${u(CALM_KIND.UPPER)};
 const HF_DEMOTE1:u32=${u(CALM_REQ.DEMOTE1)};const HF_DEMOTE2:u32=${u(CALM_REQ.DEMOTE2)};const HF_PROMOTE:u32=${u(CALM_REQ.PROMOTE)};
@@ -73,10 +85,11 @@ fn hfWord(s:u32,k:u32)->u32{return atomicLoad(&nbSet[hfAt(s,k)]);}
 fn hfPut(s:u32,k:u32,v:u32){atomicStore(&nbSet[hfAt(s,k)],v);}
 // The box's 4h columns an axis (x, z): the walls are at their ends.
 fn hfTiles()->vec2i{return vec2i(${BOX_TOKEN}.x/4,${BOX_TOKEN}.z/4);}
-// Vertex φ (h) at tile vertex t: its page's C PHI; a page no C slot holds is far air.
+// Vertex φ (h) at tile vertex t: its page's C PHI (PHI1 by hfAdvected's rule); a page no C slot holds is far air.
 fn hfVertexPhi(t:vec3i)->f32{
   let s=hfSlot(t>>vec3u(3u));
   if(s==NB_NONE){return NB_PHI_AIR_C;}
+  if(hfAdvected&&(nbCRec(s,NB_REC_CLASS)&(NB_CLASS_STILL|NB_CLASS_DEEP))==0u){return bitcast<f32>(phi[NB_PHI_C_PHI1+NB_STRIDE*s+nbLocal(t)]);}
   return bitcast<f32>(phi[NB_PHI_C_PHI+NB_STRIDE*s+nbLocal(t)]);
 }
 // A vertex line's crossing (tiles above y0) over vertices y0 .. y0 + n; -1 where it does not cross exactly once with
@@ -93,22 +106,19 @@ fn hfLineCross(x:i32,z:i32,y0:i32,n:i32)->f32{
   return y;
 }
 // A vertex line's x (or z) inside the box: the line on the high wall, when its page holds no slot, is the one inside.
-// With hf, a line in an HF page (its φ the slab's, not maintained) is the column's own too (a promote's C halo column).
-fn hfLineOut(t:vec3i,hf:bool)->bool{
-  let q=hfSlot(t>>vec3u(3u));
-  return q==NB_NONE||(hf&&(nbCRec(q,NB_REC_CLASS)&NB_CLASS_HF)!=0u);
-}
-fn hfLineIn(x:i32,z:i32,y0:i32,a:i32,b:i32,hf:bool)->vec2i{
+fn hfLineOut(t:vec3i)->bool{return hfSlot(t>>vec3u(3u))==NB_NONE;}
+fn hfLineIn(x:i32,z:i32,y0:i32,a:i32,b:i32)->vec2i{
   var q=vec2i(x+a,z+b);
-  if(a==1&&hfLineOut(vec3i(q.x,y0,z),hf)){q.x=x;}
-  if(b==1&&hfLineOut(vec3i(q.x,y0,q.y),hf)){q.y=z;}
+  if(a==1&&hfLineOut(vec3i(q.x,y0,z))){q.x=x;}
+  if(b==1&&hfLineOut(vec3i(q.x,y0,q.y))){q.y=z;}
   return q;
 }
 // A 4h column's η (tiles above y0) from its 4 vertex lines' crossings over y0 .. y0 + n; -1 where one does not cross once.
-fn hfColumnCross(x:i32,z:i32,y0:i32,n:i32,hf:bool)->f32{
+// A C column beside a slab reads its high lines in the slab's page (the slab's vertices: the shared line's one value).
+fn hfColumnCross(x:i32,z:i32,y0:i32,n:i32)->f32{
   var sum=0.0;
   for(var c=0;c<4;c++){
-    let q=hfLineIn(x,z,y0,c&1,c>>1u,hf);
+    let q=hfLineIn(x,z,y0,c&1,c>>1u);
     let y=hfLineCross(q.x,q.y,y0,n);
     if(y<0.0){return -1.0;}
     sum+=y;
@@ -131,6 +141,12 @@ fn hfKindPages(s:u32)->u32{
 // A column's η (tiles above y0) for a halo or a face: an HF record's bank src (ETA, or NEW in the step's hfPhi), a
 // neighbour slab's a page higher, or a C column's crossings over y0 .. y0 + n (0x48460005 where it has none).
 fn hfColumnEta(cx0:i32,cz0:i32,y0:i32,n:i32,src:u32)->f32{
+  let c=hfColumnEtaOr(cx0,cz0,y0,n,src);
+  if(c<0.0){nbFail(NB_FAIL_UNSUPPORTED,HF_FAIL_HALO);return 0.5*f32(n);}
+  return c;
+}
+// hfColumnEta's value, -1 where a C column has no single crossing (the certificate's test: no latch).
+fn hfColumnEtaOr(cx0:i32,cz0:i32,y0:i32,n:i32,src:u32)->f32{
   // the box's walls mirror the columns past them
   let nt=hfTiles();
   var cx=cx0;var cz=cz0;
@@ -146,9 +162,7 @@ fn hfColumnEta(cx0:i32,cz0:i32,y0:i32,n:i32,src:u32)->f32{
   // a neighbour slab based a page higher (its record frame 8 tiles up)
   let q1=hfSlot(vec3i(cx>>3u,(y0>>3u)+1,cz>>3u));
   if(q1!=NB_NONE){let k=hfWord(q1,HF_KIND);if(k==HF_BASE1||k==HF_BASE2){return bitcast<f32>(hfWord(q1,src+at))+8.0;}}
-  let c=hfColumnCross(cx,cz,y0,n,true);
-  if(c<0.0){nbFail(NB_FAIL_UNSUPPORTED,HF_FAIL_HALO);return 0.5*f32(n);}
-  return c;
+  return hfColumnCross(cx,cz,y0,n);
 }
 `;
 
@@ -171,7 +185,7 @@ export function brickCalmKernels(L: BrickLayout) {
   // a slab page holds no F child (the full engine owns that surface)
   if(nbCRec(s,NB_REC_C_CHILDREN)!=0u||(up!=NB_NONE&&nbCRec(up,NB_REC_C_CHILDREN)!=0u)){if(lid==0u){nbFail(NB_FAIL_UNSUPPORTED,HF_FAIL_CHILD);}return;}
   let x=8*P.x+i32(lid&7u);let z=8*P.z+i32(lid>>3u);
-  let eta=hfColumnCross(x,z,8*P.y,8*i32(pages),false);
+  let eta=hfColumnCross(x,z,8*P.y,8*i32(pages));
   if(eta<0.0){nbFail(NB_FAIL_UNSUPPORTED,HF_FAIL_NOT_CALM);}else{hfPut(s,HF_ETA+lid,bitcast<u32>(eta));}
   if(lid==0u){
     hfPut(s,HF_KIND,select(HF_BASE1,HF_BASE2,pages==2u));hfPut(s,HF_LINK,up);hfPut(s,HF_REQ,0u);
@@ -192,6 +206,7 @@ fn hfP(i:u32)->f32{return 0.25*(wR[i-17u]+wR[i-16u]+wR[i-1u]+wR[i]);} // a verte
 @compute @workgroup_size(64) fn ${step ? "hfPhi" : "hfPromote"}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let g=nbGroup(wid);
   var s=NB_NONE;var pages=0u;
+  hfAdvected=${step ? "true" : "false"};
   ${step ? `// the step: every slab's base page on C_HF (an upper page's base writes it)
   if(lid==0u){wGo=0u;if(g<nbListCount(NB_LIST_C_HF)){s=nbListSlot(NB_LIST_C_HF,g);wGo=hfKindPages(s);}}
   pages=workgroupUniformLoad(&wGo);
@@ -265,6 +280,12 @@ fn hfFlux(t:vec2i,y0:i32,n:i32,e:f32,a:u32)->f32{
   // the slab keeps liquid at its base and an air layer at its top (H4's certificate promotes before either fails)
   if(!(next>0.5&&next<f32(n)-1.0)){nbFail(NB_FAIL_UNSUPPORTED,HF_FAIL_SPAN);}
   hfPut(s,HF_NEW+lid,bitcast<u32>(next));
+  // the slab pages' opening φ into PHI1, the shared lines' value hfPhi's C halo columns read (hfPhi rewrites PHI; no
+  // pass of this one reads PHI1)
+  for(var pg=0u;pg<pages;pg++){
+    let q=select(s,hfWord(s,HF_LINK),pg==1u);
+    for(var j=0u;j<8u;j++){let i=NB_STRIDE*q+lid+64u*j;phi[NB_PHI_C_PHI1+i]=phi[NB_PHI_C_PHI+i];}
+  }
 }`, true);
 
   const hfPromoteClear = kernel(L, "hfPromoteClear", /* wgsl */`
