@@ -185,12 +185,21 @@ export const LIST = {
   /** The pages of the 4h velocity (lane H): C_LS's and C_HF's (C_ACT less C_DEEP), the pages-first list of uAdvect,
    * uTransfer and uExt4Seed where the 16h velocity takes the DEEP pages. Capacity 0 on a layout without `calm`. */
   C_VEL: 22,
+  /** The live pages (lane H2, the census cut): C_ALL less the HOLD pages (NB_CLASS_HOLD: DEEP, and HF on a calm
+   * layout), by the class setLists leaves. certCoarse and certError run over it: a HOLD page's certificate words stand,
+   * and its regions' deep pass is censusRun's (regionStill invalidates their replay stamp while it holds). */
+  C_LIVE: 23,
+  /** The census's pages (lane H2, the census cut): C_ALL less the HOLD pages at the head's end (after regionStill and
+   * the calm certificate, the last class changes before the census), built by censusRun at each tiered head with the
+   * real D. regionDeep, censusCoarse, censusCubes, censusImportance and censusDecide run over it: the pages they would
+   * run on over C_ALL (a HOLD page exits them at once), without a workgroup a HOLD page. */
+  C_RUN: 24,
 } as const;
 export const LIST_SLOTS = 32;
 export type ListName = keyof typeof LIST;
-const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k >= 18 && k <= 22 ? "C" : "F";
-/** The last list index with entries (C_HF); list slots above it have capacity 0, and C_HF too without `calm`. */
-const LAST_LIST = 22;
+const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k >= 18 && k <= 24 ? "C" : "F";
+/** The last list index with entries (C_RUN); list slots above it have capacity 0, and C_HF and C_VEL too without `calm`. */
+const LAST_LIST = 24;
 
 /** Indirect arguments: 12 words a list (G1, G8, G64, X8: eight workgroups an entry), then FC_* at 384 (F_ALL's bricks, then
  * C_ALL's pages), FA_* at 400 (F_ACT's bricks, then C_ALL's pages) and FCA_* at 412 (F_ALL's bricks, then C_ACT's

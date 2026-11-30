@@ -27,7 +27,7 @@
 //   no child that is not entering, HELD STILL now and the step before; C_ACT is C_ALL without the STILL pages.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BRICK_CELLS, BrickLayout, F_CLASS, H, LIST, NONE, REC } from "./brick-abi";
+import { ARGS, BRICK_CELLS, BrickLayout, F_CLASS, H, LIST, NONE, REC } from "./brick-abi";
 import { BrickEngine, type BrickEngineState } from "./brick-engine";
 import { CENSUS, REGION_H, RG, brickCensusSchedule } from "./brick-census.wgsl";
 import { BRICK_STILL, REGION_HEAT, RG_STILL_BIT, brickRegionHeatSchedule } from "./brick-region-heat.wgsl";
@@ -53,8 +53,21 @@ test("region heat: without P's PDELTA the heat binds no pmgC; the head and certi
   assert.deepEqual(s.cert.map(p => p.kernel.label), ["certCoarse", "certFine", "certError"]);
   assert.ok(!s.kernels.regionHeat.bindings.some(b => b.name === "pmgC"));
   const g1 = (k: number) => ({ indirect: k });
-  assert.deepEqual(brickCensusSchedule(L, g1, LIST.C_ALL, LIST.F_ALL, true, true, true).slice(0, 4).map(p => [p.kernel.label, p.w ?? 0]),
-    [["censusBegin", 0], ["regionDeep", 0], ["censusFine", 1], ["censusCoarse", 1]]);
+  // the census cut (lane H2): censusRun and censusRunArgs after the head (the engine splices it in after censusBegin),
+  // then the page passes over C_RUN
+  const head = brickCensusSchedule(L, g1, LIST.C_ALL, LIST.F_ALL, true, true, true);
+  assert.deepEqual(head.slice(0, 6).map(p => [p.kernel.label, p.w ?? 0]),
+    [["censusBegin", 0], ["censusRun", 0], ["censusRunArgs", 0], ["regionDeep", 0], ["censusFine", 1], ["censusCoarse", 1]]);
+  for (const label of ["regionDeep", "censusCoarse", "censusImportance", "censusDecide"])
+    assert.deepEqual(head.find(p => p.kernel.label === label)!.dispatch, { indirect: ARGS.PER_LIST * LIST.C_RUN + ARGS.X8 }, label);
+  assert.deepEqual(head.find(p => p.kernel.label === "censusCubes")!.dispatch, { indirect: ARGS.PER_LIST * LIST.C_RUN + ARGS.G1 });
+  // NB_BRICK_LIVE=0: over C_ALL, as before the cut
+  const was = process.env.NB_BRICK_LIVE;
+  process.env.NB_BRICK_LIVE = "0";
+  try {
+    assert.deepEqual(brickCensusSchedule(L, g1, LIST.C_ALL, LIST.F_ALL, true, true, true).slice(0, 4).map(p => [p.kernel.label, p.w ?? 0]),
+      [["censusBegin", 0], ["regionDeep", 0], ["censusFine", 1], ["censusCoarse", 1]]);
+  } finally { if (was === undefined) delete process.env.NB_BRICK_LIVE; else process.env.NB_BRICK_LIVE = was; }
   assert.ok(!brickCensusSchedule(L, g1, LIST.C_ALL, LIST.F_ALL, true, true, false).some(p => p.kernel.label === "regionDeep"));
   const withP = brickRegionHeatSchedule(L, { pdelta: 0 });
   assert.ok(withP.kernels.regionHeat.bindings.some(b => b.name === "pmgC"));

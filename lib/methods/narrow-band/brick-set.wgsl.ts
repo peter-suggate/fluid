@@ -28,7 +28,8 @@ const presRW: BrickBinding = { name: "pres", kind: "rw", type: "array<f32>" };
 const bootRO: BrickBinding = { name: "boot", kind: "ro", type: "array<f32>" };
 
 /** The lists setLists rebuilds every step (all but the churn lists setUpdate writes). */
-export const REBUILT_LISTS: readonly number[] = Object.values(LIST).filter(k => k !== LIST.F_ENTER && k !== LIST.F_LEAVE && k !== LIST.C_ENTER && k !== LIST.C_LEAVE);
+// C_RUN is the census's (censusBegin clears it, censusRun builds it): it stands to the step's end.
+export const REBUILT_LISTS: readonly number[] = Object.values(LIST).filter(k => k !== LIST.F_ENTER && k !== LIST.F_LEAVE && k !== LIST.C_ENTER && k !== LIST.C_LEAVE && k !== LIST.C_RUN);
 /** Workgroups of the grid-stride candidate and churn kernels: enough to fill the GPU, bounded by the pool. */
 /** setFlatCheck's workgroups (a grid-stride over the window's pages). */
 export const FLAT_CHECK_GROUPS = 256;
@@ -538,6 +539,8 @@ fn bootAt(v:vec3i,nBoxes:u32)->f32{
         let deep=(cls&NB_CLASS_DEEP)!=0u&&children==0u;
         atomicStore(&dir[r+NB_REC_CLASS],(cls&~(NB_CLASS_ENTERING|NB_CLASS_STILL|NB_CLASS_HELD|NB_CLASS_DEEP))|select(0u,NB_CLASS_STILL,still)|select(0u,NB_CLASS_HELD,held)|select(0u,NB_CLASS_DEEP,deep));
         nbAppend(NB_LIST_C_ALL,i);
+        // The census cut (lane H2): C_LIVE is C_ALL less the HOLD pages (DEEP as just left, HF), for the certificate.
+        if(!deep&&(cls&NB_CLASS_HOLD&~NB_CLASS_DEEP)==0u){nbAppend(NB_LIST_C_LIVE,i);}
         ${L.calm ? `// Calm columns (lane H, H2): an HF page is on C_ACT and C_HF, never C_LS or C_DEEP (its velocity is the slab's).
         // An HF page holding an F child fails explicitly (the certificate promotes a column before one is claimed).
         let hf=(cls&NB_CLASS_HF)!=0u;
@@ -562,7 +565,7 @@ fn count(k:u32)->u32{
 }
 fn triple(at:u32,n:u32){fold(at+NB_ARGS_G1,n);fold(at+NB_ARGS_G8,(n+7u)/8u);fold(at+NB_ARGS_G64,(n+63u)/64u);fold(at+NB_ARGS_X8,8u*n);}
 @compute @workgroup_size(64) fn setArgs(@builtin(local_invocation_index) lid:u32){
-  if(lid<=${L.calm ? "NB_LIST_C_VEL" : "NB_LIST_C_DEEP"}){triple(NB_ARGS_PER_LIST*lid,count(lid));}
+  if(lid<=NB_LIST_C_LIVE){triple(NB_ARGS_PER_LIST*lid,count(lid));}
   if(lid==NB_LIST_C_ACT+2u){let nA=count(NB_LIST_F_ACT)+count(NB_LIST_C_ALL);fold(NB_ARGS_FA_G1,nA);fold(NB_ARGS_FA_G8,(nA+7u)/8u);fold(NB_ARGS_FA_G64,(nA+63u)/64u);}
   // FCA: at least one workgroup, uAdvect's group 0 sets the volume control's rate (every page still, no F brick).
   if(lid==NB_LIST_C_ACT+3u){let nA=count(NB_LIST_F_ALL)+count(NB_LIST_C_ACT);fold(NB_ARGS_FCA_G1,max(nA,1u));fold(NB_ARGS_FCA_G8,(nA+7u)/8u);fold(NB_ARGS_FCA_G64,(nA+63u)/64u);

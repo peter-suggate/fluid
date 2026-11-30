@@ -24,6 +24,19 @@
 // once, and to 100 steps after it no column more than 2 page columns from it (its reach and the ring) promotes; the
 // splash's wet vertices within 0.05% of the full engine's at +100. The seep, 120 steps: the reservoir demotes, no failure,
 // and no static voxel in the slab span of an HF column or its ring columns (none over or past the wall).
+//
+// GPU, the body rule: a static box in the 1x lake refuses the page columns its swept bounds reach (slab span or ring)
+// and only those.
+//
+// GPU, the census cut (lane H2: certCoarse and certError over C_LIVE, the census's page passes over C_RUN): the 1x
+// lake's 150 steps and a drop's 100, the cut engine and a reference over C_ALL (NB_BRICK_LIVE=0) stepped from one
+// state each step: every page's DEEP and HF bits equal every step (each entry and leave on the same step), and the
+// census's band decisions, static bits and regions' tier, deep flag and replay mode equal a step in five and every
+// step of the splash.
+//
+// GPU, the presentation (H5): the slab draws through the parent's presentation (no surface of its own, so the water
+// mesh contract holds as the parent's): over the HF columns the presented crossing within 10% of the swell's amplitude
+// of the full engine's, the presented volume within 0.05% (measured 2026-11-30: 3.2%, 0.0001%).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BRICK_STRIDE, BrickLayout, CALM_WORDS, F_CLASS, H, LIST, REC } from "./brick-abi";
@@ -437,5 +450,144 @@ test("calm columns (GPU): a body refuses the columns whose slab span or ring its
       assert.equal(far, 39, `${far} of the 39 page columns 3 or more from the body HF at step 160`);
       console.log(`calm body: ${last.size} page columns HF at step 160, all 39 of those 3 or more from the body and none nearer (${ever.size} ever)`);
     } finally { solver.destroy(); }
+  });
+});
+
+test("calm columns (GPU): the census cut (certCoarse and certError over C_LIVE, the census's page passes over C_RUN) leaves every DEEP and HF page's entry and leave, and the census's decisions, on the step they take over C_ALL (step for step from one state)", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const { brickLiveDrop } = await import("./brick-source");
+  const { DEEP_LAKE_DROP_RADIUS_M } = await import("../../core/deep-lake-scene");
+  const { CENSUS, RG } = await import("./brick-census.wgsl");
+  await withUniformDevice("calm cut", async device => {
+    const definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
+    const boot = (scene.fluid as { initialLiquidVolumes: { center_m: { y: number } }[] }).initialLiquidVolumes[0]!;
+    (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+    const { s, create } = calmScene(scene, definition);
+    // the reference: the certificate over C_ALL (NB_BRICK_LIVE=0, read when the schedule is built)
+    const was = process.env.NB_BRICK_LIVE;
+    process.env.NB_BRICK_LIVE = "0";
+    let ref: BrickEngine;
+    try { ref = await create(device, true, "calm-cut-ref"); } finally { if (was === undefined) delete process.env.NB_BRICK_LIVE; else process.env.NB_BRICK_LIVE = was; }
+    const e = await create(device, true, "calm-cut");
+    try {
+      assert.ok(e.layout.calmCert && ref.layout.calmCert);
+      const hold = F_CLASS.DEEP | F_CLASS.HF;
+      const classes = async (x: BrickEngine) => { const sn = await snapshot(x), m = new Map<number, number>(); for (const [k, cs] of sn.pages) m.set(k, sn.dir[x.layout.dir.crec + 32 * cs + REC.CLASS]! & hold); return m; };
+      let last = new Map<number, number>();
+      const tally = { deepIn: 0, deepOut: 0, hfIn: 0, hfOut: 0 };
+      // step for step from one state: the two engines' runs part after a splash (the scatter's float atomics), so the
+      // reference restarts each step from the cut engine's state and both take the same step
+      const step = async (k: number, drop?: () => void) => {
+        await ref.restore(await e.save());
+        drop?.();
+        ref.advance(1); e.advance(1);
+        const a = await classes(ref), b = await classes(e);
+        assert.equal(b.size, a.size, `step ${k}: resident pages`);
+        for (const [key, c] of a) {
+          assert.equal(b.get(key), c, `step ${k}: page ${key & 1023},${(key >> 10) & 1023},${key >> 20} class ${b.get(key)} over C_LIVE, ${c} over C_ALL`);
+          const p = last.get(key) ?? 0;
+          if ((c & F_CLASS.DEEP) && !(p & F_CLASS.DEEP)) tally.deepIn++; if (!(c & F_CLASS.DEEP) && (p & F_CLASS.DEEP)) tally.deepOut++;
+          if ((c & F_CLASS.HF) && !(p & F_CLASS.HF)) tally.hfIn++; if (!(c & F_CLASS.HF) && (p & F_CLASS.HF)) tally.hfOut++;
+        }
+        last = a;
+        // the census's head products (from the one state, deterministic): every resident page's band decisions and
+        // static bits (DEC, STAT) and its regions' tier, deep flag and replay mode; a step in five, and each step of the
+        // splash (the leaves)
+        if (k % 5 === 0 || (k > 150 && k <= 170)) {
+          const ca = await ref.read("census"), cb = await e.read("census"), sa = await snapshot(ref);
+          for (const [key, cs] of sa.pages) {
+            const o = CENSUS.STRIDE * cs, at = `step ${k}: page ${key & 1023},${(key >> 10) & 1023},${key >> 20}`;
+            for (let w = 0; w < 32; w++) assert.equal(cb[o + CENSUS.DEC + w], ca[o + CENSUS.DEC + w], `${at} DEC/STAT word ${w}`);
+            for (let r = 0; r < 8; r++) for (const f of [RG.TIER, RG.DEEP, RG.MODE] as const)
+              assert.equal(cb[o + CENSUS.REG + 32 * r + f], ca[o + CENSUS.REG + 32 * r + f], `${at} region ${r} word ${f}`);
+          }
+          compared++;
+        }
+      };
+      let compared = 0;
+      for (let k = 1; k <= 150; k++) await step(k);
+      // a drop over page column (1, 1)'s middle (the certificate test's): its columns promote, the DEEP pages under
+      // the splash leave
+      const page_m = 32 * s.h_m, c = { x: s.origin_m[0] + 1.5 * page_m, y: boot.center_m.y, z: s.origin_m[2] + 1.5 * page_m };
+      const atDrop = { ...tally };
+      await step(151, () => { for (const x of [ref, e]) x.queueDrop(brickLiveDrop({ centre_m: c, radius_m: DEEP_LAKE_DROP_RADIUS_M }, x.nextDropTime(), { lattice: s.lattice, ...(s.box ? { box: s.box } : {}), h_m: s.h_m, origin_m: s.origin_m })); });
+      for (let k = 152; k <= 250; k++) await step(k);
+      const ha = await hfColumns(ref), hb = await hfColumns(e);
+      assert.deepEqual(hb.fail, [0, 0]); assert.deepEqual(ha.fail, [0, 0]);
+      console.log(`calm cut: 250 steps, every page's DEEP and HF the same each step, the census's decisions at ${compared} (entries ${tally.deepIn} DEEP, ${tally.hfIn} HF; leaves after the drop ${tally.deepOut - atDrop.deepOut} DEEP, ${tally.hfOut - atDrop.hfOut} HF); wet ${hb.wet} vs ${ha.wet}`);
+      assert.ok(tally.deepIn > 0 && tally.hfIn > 0, "pages entered DEEP and HF");
+      assert.ok(tally.hfOut - atDrop.hfOut > 0, "the drop made HF pages leave");
+      await ref.assertHealthy(); await e.assertHealthy();
+    } finally { ref.destroy(); e.destroy(); }
+  });
+});
+
+// The presentation (H5): the slab draws through the parent's presentation (hfPhi writes η into the C φ every reader
+// takes), so calm columns add no surface of their own and keep the water mesh contract (open at the floor and opaque
+// solids, caps on the glass walls alone) by construction; this pins that the drawn surface is η's: over every HF column
+// the presented vertex φ's crossing is the full engine's within 10% of the swell's amplitude, and the presented volume
+// the full engine's within 0.05%.
+test("calm columns (GPU): the presentation draws the slab's η: over the HF columns the presented surface is the full engine's", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const { BrickPresentation } = await import("./brick-present");
+  const { fluidLatticeFarPhi } = await import("../../core/initial-liquid-lattice");
+  await withUniformDevice("calm present", async device => {
+    const definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
+    (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+    const { s, create } = calmScene(scene, definition);
+    const ref = await create(device, false, "calm-present-ref"), e = await create(device, true, "calm-present");
+    const far = fluidLatticeFarPhi(scene), cells = s.presentCells ?? s.lattice;
+    const pa = await BrickPresentation.create(ref, far, cells), pb = await BrickPresentation.create(e, far, cells);
+    try {
+      ref.advance(150); e.advance(150);
+      const { cols } = await hfColumns(e);
+      assert.ok(cols.size >= 48, `${cols.size} HF page columns`);
+      const enc = device.createCommandEncoder(); pa.encode(enc); pb.encode(enc); device.queue.submit([enc.finish()]);
+      // the vertex φ (metres) along y at one lattice vertex column: its zero crossing in cells, from the top down
+      const V = pa.vertexPhi, w = V.width, hh = V.height, row = Math.ceil(4 * w / 256) * 256;
+      const slice = async (t: GPUTexture, z: number) => {
+        const buf = device.createBuffer({ size: row * hh, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const c = device.createCommandEncoder(); c.copyTextureToBuffer({ texture: t, origin: [0, 0, z] }, { buffer: buf, bytesPerRow: row, rowsPerImage: hh }, [w, hh, 1]);
+        device.queue.submit([c.finish()]); await buf.mapAsync(GPUMapMode.READ);
+        const f = new Float32Array(buf.getMappedRange().slice(0)); buf.unmap(); buf.destroy(); return f;
+      };
+      const cross = (f: Float32Array, x: number) => {
+        for (let y = hh - 2; y >= 0; y--) {
+          const a = f[(row / 4) * y + x]!, b = f[(row / 4) * (y + 1) + x]!;
+          if (a < 0 && b >= 0) return y + a / (a - b);
+        }
+        return -1;
+      };
+      // a vertex column a 4h tile (its middle), over every HF page column
+      const amplitude = 1; // the swell's 0.25 tiles, in cells
+      let worst = 0, n = 0;
+      for (let z = 2; z < cells[2]!; z += 4) {
+        const fa = await slice(pa.vertexPhi, z), fb = await slice(pb.vertexPhi, z);
+        for (let x = 2; x < cells[0]!; x += 4) {
+          if (!cols.has((x >> 5) + 1024 * (z >> 5))) continue;
+          const ya = cross(fa, x), yb = cross(fb, x);
+          assert.ok(ya >= 0 && yb >= 0, `vertex column ${x},${z}: no crossing (full ${ya}, calm ${yb})`);
+          worst = Math.max(worst, Math.abs(yb - ya)); n++;
+        }
+      }
+      // the presented volume (cells), the whole lake
+      const sum = async (t: GPUTexture) => {
+        let v = 0; const W = t.width, Hh = t.height, rw = Math.ceil(4 * W / 256) * 256;
+        for (let z = 0; z < t.depthOrArrayLayers; z++) {
+          const buf = device.createBuffer({ size: rw * Hh, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+          const c = device.createCommandEncoder(); c.copyTextureToBuffer({ texture: t, origin: [0, 0, z] }, { buffer: buf, bytesPerRow: rw, rowsPerImage: Hh }, [W, Hh, 1]);
+          device.queue.submit([c.finish()]); await buf.mapAsync(GPUMapMode.READ);
+          const f = new Float32Array(buf.getMappedRange()); for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) v += f[(rw / 4) * y + x]!;
+          buf.unmap(); buf.destroy();
+        }
+        return v;
+      };
+      const va = await sum(pa.volume), vb = await sum(pb.volume);
+      console.log(`calm present: ${cols.size} HF page columns, ${n} vertex columns: the presented crossing ${(100 * worst / amplitude).toFixed(2)}% of a off the full engine's; volume ${vb.toFixed(1)} vs ${va.toFixed(1)} cells (${(1e2 * (vb / va - 1)).toFixed(4)}%)`);
+      assert.ok(n >= 48 * 64, `${n} vertex columns`);
+      assert.ok(worst / amplitude <= 0.1, `the presented surface over the HF columns is ${(100 * worst / amplitude).toFixed(2)}% of a off the full engine's`);
+      assert.ok(Math.abs(vb - va) <= 5e-4 * va, `presented volume: calm ${vb}, full ${va}`);
+      await ref.assertHealthy(); await e.assertHealthy();
+    } finally { pa.destroy(); pb.destroy(); ref.destroy(); e.destroy(); }
   });
 });

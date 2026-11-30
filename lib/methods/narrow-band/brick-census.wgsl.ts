@@ -18,6 +18,12 @@
  * - censusDecide: decideTile (l.2839), then the residency clamp, WANT and TRIG, X8 as censusCoarse. A page's
  *   candidate bricks are listed once a page through its CAND_MASK words (set buffer, cleared by censusImportance).
  * - censusWant (after the head's claims), X8 as censusCoarse.
+ * - The census cut (lane H2), at a tiered head with the real D: censusRun (after the head's regionStill and calm
+ *   certificate, a lane a region of C_ALL) takes a HOLD page's deep pass and lists every other page in C_RUN, and
+ *   censusRunArgs writes C_RUN's triple; regionDeep, censusCoarse, censusCubes, censusImportance and censusDecide then
+ *   run over C_RUN, the pages they would run on over C_ALL (each exits a HOLD page at once), without a workgroup a
+ *   HOLD page (61 000 on the 16x lake's 7 600 pages). NB_BRICK_LIVE=0 keeps them on C_ALL (brick-calm.test.ts compares
+ *   the two step for step).
  * The C passes ran a workgroup a page, each lane 8 tiles in turn (about 90 workgroups on the tiered dam, 48 us a
  * page); the slabs are independent (no slab reads another's workgroup words, and every cross-slab result is an
  * integer atomic or a disjoint word), so the X8 split writes every word the G1 passes wrote, bit for bit
@@ -912,6 +918,7 @@ const dirRO: BrickBinding = { name: "dir", kind: "ro", type: "array<u32>" };
 const velRO: BrickBinding = { name: "vel", kind: "ro", type: "array<f32>" };
 const phiRO: BrickBinding = { name: "phi", kind: "ro", type: "array<u32>" };
 const censusRW: BrickBinding = { name: "census", kind: "rw", type: "array<u32>" };
+const ARGS_RW: BrickBinding = { name: "args", kind: "rw", type: "array<u32>" };
 const censusRO: BrickBinding = { name: "census", kind: "ro", type: "array<u32>" };
 
 const kernel = (L: BrickLayout, label: string, bindings: readonly BrickBinding[], body: string): BrickKernel => {
@@ -1270,16 +1277,21 @@ export interface BrickCensusHold { readonly lo: readonly [number, number, number
 
 /** `statics`: the static mask's walls (brick-static-need.wgsl.ts's need rule runs; tiered, a static K slot is the
  * rule's, not a latch). */
-export function brickCensusKernels(L: BrickLayout, opt: { readonly tiered?: boolean; readonly hold?: BrickCensusHold; readonly bodies?: BrickBodiesFrame; readonly statics?: BrickStaticWalls } = {}) {
+export function brickCensusKernels(L: BrickLayout, opt: { readonly tiered?: boolean; readonly hold?: BrickCensusHold; readonly bodies?: BrickBodiesFrame; readonly statics?: BrickStaticWalls; readonly run?: boolean } = {}) {
   const tiered = opt.tiered ?? true, hold = opt.hold, bodies = opt.bodies, statics = opt.statics !== undefined;
   if (hold && hold.lo.some((v, a) => !Number.isInteger(v) || !Number.isInteger(hold.hi[a]) || v < 0 || v >= hold.hi[a]! || hold.hi[a]! > L.lattice[a]! / 4)) throw new Error(`setCensus: the hold [${hold.lo.join(",")}] .. [${hold.hi.join(",")}] is not a non-empty box of whole tiles in the lattice`);
   if (L.lattice.some(n => n % 32 !== 0)) throw new Error(`setCensus: the lattice ${L.lattice.join("x")} is not whole pages (32 cells an axis)`);
   // BULK16 (B slots) is M3: a pool may be authored, but a live B slot fails on the GPU (censusBegin, LIVE_B).
   const k = (label: string, bindings: readonly BrickBinding[], body: string) => kernel(L, label, bindings, body);
+  // The census cut (lane H2): with opt.run (a tiered head with the real D), the five page passes take C_RUN (censusRun's
+  // non-HOLD pages), else C_ALL.
+  const RUN = opt.run ? "NB_LIST_C_RUN" : "NB_LIST_C_ALL";
 
   // censusBegin: one lane. The header words clear; a body or solid edit, or a B or K brick, fails.
   const censusBegin = k("censusBegin", [CFG, setRW], /* wgsl */`
 @compute @workgroup_size(1) fn censusBegin(){
+  // The census cut: C_RUN is this census's (censusRun builds it after the head).
+  atomicStore(&nbSet[NB_H_LIST_COUNT+NB_LIST_C_RUN],0u);
   for(var w=NB_H_CENSUS_CLAMPED;w<=NB_H_CENSUS_TRIGGERED;w++){atomicStore(&nbSet[w],0u);}
   for(var w=NB_H_CENSUS_CALM;w<=NB_H_REENTRY_FULL;w++){atomicStore(&nbSet[w],0u);}
   for(var w=NB_H_RES_RADIUS;w<=NB_H_RES_CLAIMED_C;w++){atomicStore(&nbSet[w],0u);}
@@ -1580,18 +1592,18 @@ fn cqBound(owner:u32,axis:u32,anchor:vec3i){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
   if(lane==0u){
-    wgFlag=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));atomicStore(&wgReach,0u);atomicStore(&wgCrossing,0u);
+    wgFlag=select(0u,1u,e<nbListCount(${RUN}));atomicStore(&wgReach,0u);atomicStore(&wgCrossing,0u);
     // Deep hold (M3a): a DEEP page keeps its stored words (regionStill folds its reach).
-    if(wgFlag!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgFlag=0u;}
+    if(wgFlag!=0u&&(nbCRec(nbListSlot(${RUN},e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgFlag=0u;}
     // A slab whose four regions all replay (regionDeep, cfg.w = 1) keeps its stored words.
     if(wgFlag!=0u&&cfg.w==1u){
-      let at=rgAt(nbListSlot(NB_LIST_C_ALL,e),4u*((r>>2u)&1u));var whole=true;
+      let at=rgAt(nbListSlot(${RUN},e),4u*((r>>2u)&1u));var whole=true;
       for(var q=0u;q<4u;q++){whole=whole&&census[at+RG_WORDS*q+RG_MODE]==1u;}
       if(whole){wgFlag=0u;}
     }
   }
   if(workgroupUniformLoad(&wgFlag)==0u){return;}
-  let cs=nbListSlot(NB_LIST_C_ALL,e);
+  let cs=nbListSlot(${RUN},e);
   {
     if(lane==0u){atomicStore(&cqErrors,0u);atomicStore(&cqDeeps,0u);atomicStore(&cqParts,0u);atomicStore(&cqVertices,0u);}
     if(lane<16u){atomicStore(&cqVertexSeen[lane],0u);}
@@ -1684,8 +1696,8 @@ var<workgroup> boundFours:array<u32,48>;
 fn ncIdentityKeys()->array<u32,6>{return array<u32,6>(0xffffffffu,0xffffffffu,0xffffffffu,0u,0u,0u);}
 var<workgroup> wgGo:u32;
 @compute @workgroup_size(64) fn censusCubes(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
-  let g=nbGroup(wid);if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_C_ALL));if(wgGo!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,g),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
-  let cs=nbListSlot(NB_LIST_C_ALL,g);let o=NC_S*cs;
+  let g=nbGroup(wid);if(lane==0u){wgGo=select(0u,1u,g<nbListCount(${RUN}));if(wgGo!=0u&&(nbCRec(nbListSlot(${RUN},g),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
+  let cs=nbListSlot(${RUN},g);let o=NC_S*cs;
   var keys=ncIdentityKeys();
   let c=vec3u(lane&3u,(lane>>2u)&3u,lane>>4u);
   for(var i=0u;i<8u;i++){
@@ -1745,8 +1757,8 @@ fn ciTile(cs:u32,i:u32,lane:u32){
 @compute @workgroup_size(64) fn censusImportance(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
-  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));if(wgGo!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
-  let cs=nbListSlot(NB_LIST_C_ALL,e);let o=NC_S*cs;
+  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(${RUN}));if(wgGo!=0u&&(nbCRec(nbListSlot(${RUN},e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
+  let cs=nbListSlot(${RUN},e);let o=NC_S*cs;
   if(lane<2u){atomicStore(&wgReq[lane],0u);atomicStore(&wgMov[lane],0u);}
   if(lane==0u){atomicStore(&wgRequired,0u);}
   if(r==0u&&lane<NB_CAND_MASK_WORDS){atomicStore(&nbSet[NB_S_CAND_MASK+NB_CAND_MASK_WORDS*cs+lane],0u);}
@@ -2016,8 +2028,8 @@ var<workgroup> wgGo:u32;
 @compute @workgroup_size(64) fn censusDecide(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
-  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));if(wgGo!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
-  let cs=nbListSlot(NB_LIST_C_ALL,e);
+  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(${RUN}));if(wgGo!=0u&&(nbCRec(nbListSlot(${RUN},e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
+  let cs=nbListSlot(${RUN},e);
   if(lane<2u){atomicStore(&wgWant[lane],0u);atomicStore(&wgDec[lane],0u);atomicStore(&wgStat[lane],0u);atomicStore(&wgCalm[lane],0u);}
   if(lane<4u){atomicStore(&wgCount[lane],0u);}
   workgroupBarrier();
@@ -2136,10 +2148,10 @@ fn rpMoved4(cs:u32,i:u32)->bool{
 @compute @workgroup_size(64) fn regionDeep(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
-  if(lane==0u){wgFlag=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));if(wgFlag!=0u&&(nbCRec(nbListSlot(NB_LIST_C_ALL,e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgFlag=3u;}}
+  if(lane==0u){wgFlag=select(0u,1u,e<nbListCount(${RUN}));if(wgFlag!=0u&&(nbCRec(nbListSlot(${RUN},e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgFlag=3u;}}
   let go=workgroupUniformLoad(&wgFlag);
   if(go==0u){return;}
-  let cs=nbListSlot(NB_LIST_C_ALL,e);let at=rgAt(cs,r);let i=rgTile(r,lane);let h=nbTileH(cs,i);
+  let cs=nbListSlot(${RUN},e);let at=rgAt(cs,r);let i=rgTile(r,lane);let h=nbTileH(cs,i);
   // Deep hold (M3a): a DEEP page's census words stand (no mode, no key check); its regions take the deep pass alone.
   if(go==3u){if(lane==0u&&rgInLattice(rgCoord(cs,r))){rgDeep(cs,r,true);}return;}
   if(lane<2u){atomicStore(&rpOwn[lane],0u);}
@@ -2202,7 +2214,33 @@ fn rpMoved4(cs:u32,i:u32)->bool{
   if(lane==0u){ncFlush();}
 }`);
 
-  return { censusBegin, regionDeep, censusFine, censusCoarse, censusCubes, censusImportance, censusDecide, censusWant, ...(opt.statics && tiered ? brickStaticNeedKernels(L, opt.statics) : {}) };
+  // censusRun (the census cut, lane H2): after the head's last class change (regionStill, the calm certificate), C_ALL's
+  // pages a lane a region (G8: eight pages a workgroup): a HOLD page's regions take the deep pass (regionDeep's HOLD
+  // path, moved: rgDeep reads the neighbours' tiers and writes the region's own deep words, so where it runs is free),
+  // every other page joins C_RUN. censusRunArgs writes C_RUN's triple (setArgs' fold).
+  const censusRun = k("censusRun", [CFG, setRW, dirRO, velRO, phiRO, censusRW], OWNER + HOOKS + CENSUS_FORMULAS + STORE + REGION + /* wgsl */`
+@compute @workgroup_size(64) fn censusRun(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let e=8u*nbGroup(wid)+(lid>>3u);if(e>=nbListCount(NB_LIST_C_ALL)){return;}
+  let cs=nbListSlot(NB_LIST_C_ALL,e);let r=lid&7u;
+  if((nbCRec(cs,NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){rgDeep(cs,r,true);return;}
+  if(r==0u){
+    let n=atomicAdd(&nbSet[NB_H_LIST_COUNT+NB_LIST_C_RUN],1u);
+    if(n<NB_S_LIST_CAP[NB_LIST_C_RUN]){atomicStore(&nbSet[NB_S_LIST[NB_LIST_C_RUN]+n],cs);}else{nbFail(NB_FAIL_LIST,NB_LIST_C_RUN);}
+  }
+}`);
+  const censusRunArgs = k("censusRunArgs", [CFG, setRW, ARGS_RW], /* wgsl */`
+fn fold(at:u32,n:u32){args[at]=min(n,NB_FOLD);args[at+1u]=max(1u,(n+NB_FOLD-1u)/NB_FOLD);args[at+2u]=1u;}
+@compute @workgroup_size(1) fn censusRunArgs(){
+  let n=min(atomicLoad(&nbSet[NB_H_LIST_COUNT+NB_LIST_C_RUN]),NB_S_LIST_CAP[NB_LIST_C_RUN]);let at=NB_ARGS_PER_LIST*NB_LIST_C_RUN;
+  fold(at+NB_ARGS_G1,n);fold(at+NB_ARGS_G8,(n+7u)/8u);fold(at+NB_ARGS_G64,(n+63u)/64u);fold(at+NB_ARGS_X8,8u*n);
+}`);
+  return { censusBegin, regionDeep, censusFine, censusCoarse, censusCubes, censusImportance, censusDecide, censusWant, censusRun, censusRunArgs, ...(opt.statics && tiered ? brickStaticNeedKernels(L, opt.statics) : {}) };
+}
+
+/** The census cut (lane H2): C_RUN at a tiered head with the real D; NB_BRICK_LIVE=0 runs the five page passes over
+ * C_ALL (the A/B and the regressions' reference). */
+export function brickCensusRun(): boolean {
+  return !(typeof process !== "undefined" && process.env?.NB_BRICK_LIVE === "0");
 }
 
 /** setCensus's placements, in order (lane E schedules them before setTransfer). */
@@ -2212,18 +2250,21 @@ fn rpMoved4(cs:u32,i:u32)->bool{
 /** `heat`: the real D runs (brick-region-heat.wgsl.ts's regionHeat and regionSpread before censusCoarse): the head's
  * deep pass and decide's deep keep and activity heat. Without it D = 0 (the census alone, as the frozen passes). */
 export function brickCensusSchedule(L: BrickLayout, list: (k: number, g: "G1") => { indirect: number }, cAll: number = LIST.C_ALL, fAll: number = LIST.F_ALL, tiered = true, keep = false, heat = false, hold?: BrickCensusHold, bodies?: BrickBodiesFrame, statics?: BrickStaticWalls) {
-  const c = brickCensusKernels(L, { tiered, ...(hold ? { hold } : {}), ...(bodies ? { bodies } : {}), ...(statics ? { statics } : {}) });
-  const slabs = censusListArgs(cAll, "X8"), replay = tiered && keep && heat;
+  const replay = tiered && keep && heat, run = replay && cAll === LIST.C_ALL && brickCensusRun();
+  const c = brickCensusKernels(L, { tiered, ...(hold ? { hold } : {}), ...(bodies ? { bodies } : {}), ...(statics ? { statics } : {}), ...(run ? { run } : {}) });
+  // The census cut (lane H2): at such a head the five page passes take C_RUN (censusRun, after the head's class changes).
+  const slabs = censusListArgs(cAll, "X8"), pages = run ? censusListArgs(LIST.C_RUN, "X8") : slabs;
   return [
     { kernel: c.censusBegin, dispatch: { direct: [1, 1, 1] as const } },
+    ...(run ? [{ kernel: c.censusRun, dispatch: { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G8 } }, { kernel: c.censusRunArgs, dispatch: { direct: [1, 1, 1] as const } }] : []),
     // A tiered step's head with the real D: the deep pass and the replay mode (regionDeep), and censusFine and
     // censusCoarse keep a replayed region's words (cfg.w = 1).
-    ...(replay ? [{ kernel: c.regionDeep, dispatch: slabs }] : []),
+    ...(replay ? [{ kernel: c.regionDeep, dispatch: pages }] : []),
     { kernel: c.censusFine, dispatch: censusListArgs(fAll, "X8"), w: replay ? 1 : 0 },
-    { kernel: c.censusCoarse, dispatch: slabs, w: replay ? 1 : 0 },
-    { kernel: c.censusCubes, dispatch: list(cAll, "G1") },
-    { kernel: c.censusImportance, dispatch: slabs },
-    { kernel: c.censusDecide, dispatch: slabs, z: tiered ? 1 : 0, w: keep ? (tiered && heat ? 3 : 1) : 0 },
+    { kernel: c.censusCoarse, dispatch: pages, w: replay ? 1 : 0 },
+    { kernel: c.censusCubes, dispatch: run ? censusListArgs(LIST.C_RUN, "G1") : list(cAll, "G1") },
+    { kernel: c.censusImportance, dispatch: pages },
+    { kernel: c.censusDecide, dispatch: pages, z: tiered ? 1 : 0, w: keep ? (tiered && heat ? 3 : 1) : 0 },
     // The static need rule (brick-static-need.wgsl.ts), after decide's frozen WANT: cut and active, then the promotion.
     ...(c.censusStaticActive && c.censusStaticPromote ? [
       { kernel: c.censusStaticActive, dispatch: slabs, z: 1 },

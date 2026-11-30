@@ -30,7 +30,7 @@ import { pressureOperatorKernels } from "./pressure-operator.wgsl";
 import { type BrickCensusHold, brickCensusBuffers, brickCensusKernels, brickCensusSchedule, brickTrigCensusSchedule, censusListArgs } from "./brick-census.wgsl";
 import { brickResidencyKernels } from "./brick-residency.wgsl";
 import { brickTransferSchedule } from "./brick-transfer.wgsl";
-import { brickRegionHeatSchedule } from "./brick-region-heat.wgsl";
+import { brickCertList, brickRegionHeatSchedule } from "./brick-region-heat.wgsl";
 import { mgLayout, pressureKickScaleGroups, pressureKickScaleKernel } from "./pressure-mgpcg";
 import { type BrickStages, type BrickStagesFactory, validateBrickStages } from "./brick-stages";
 import { levelSetReleaseSchedule } from "./levelset-release.wgsl";
@@ -537,7 +537,7 @@ export class BrickEngine {
     // where the tiered head runs the transfer and its certificate.
     const certificate: BrickPlacement[] = !tiered && censused ? (() => { const k = brickRegionHeatSchedule(layout).kernels; return [
       { kernel: k.certFine, dispatch: { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.X8 } },
-      { kernel: k.certError, dispatch: { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.X8 }, w: 1 },
+      { kernel: k.certError, dispatch: { indirect: ARGS.PER_LIST * brickCertList() + ARGS.X8 }, w: 1 },
     ]; })() : [];
     const headCensus = (): BrickPlacement[] => { const c = censused ? brickCensusSchedule(layout, g1, LIST.C_ALL, LIST.F_ALL, tiered, true, heat !== undefined, censusHold, frame, mask?.walls) : []; return heat ? [c[0]!, ...heat.head, ...c.slice(1)] : c; };
     const transfer = brickTransferSchedule(layout, g1, LIST.C_ALL).map(p => (heat && p.kernel.label === "setTransferList" ? { ...p, w: 1 } : p));

@@ -84,11 +84,20 @@ export interface RegionHeatOptions {
   readonly bodies?: BrickBodiesFrame;
 }
 
+/** The certificate's page list (the census cut, lane H2): C_LIVE, or C_ALL with NB_BRICK_LIVE=0 (read at each build,
+ * so one process can A/B it). */
+export function brickCertList(): number {
+  return typeof process !== "undefined" && process.env?.NB_BRICK_LIVE === "0" ? LIST.C_ALL : LIST.C_LIVE;
+}
+
 export function brickRegionHeatKernels(L: BrickLayout, opt: RegionHeatOptions = {}) {
   const base = [CFG, setRW, dirRO, velRO, phiRO, censusRW];
   const SHARED = CENSUS_OWNER + CENSUS_HOOKS + CENSUS_FORMULAS + censusPlanWGSL() + CENSUS_REGION;
   const k = (label: string, body: string, extra: readonly BrickBinding[] = []): BrickKernel => censusKernel(L, label, [...base, ...extra], SHARED + body);
 
+  // The census cut (lane H2): certCoarse and certError run over C_LIVE (C_ALL less the HOLD pages, whose words they
+  // hold); NB_BRICK_LIVE=0 (the A/B regressions) runs them over C_ALL as before.
+  const CERT_LIST = brickCertList() === LIST.C_LIVE ? "NB_LIST_C_LIVE" : "NB_LIST_C_ALL";
   // heat (l.1000): a workgroup a region, a lane a tile (the activity heat's max), lane 0 the region.
   const pd = opt.pdelta;
   const regionHeat = k("regionHeat", BRICK_SOURCE_WGSL + /* wgsl */`
@@ -370,6 +379,10 @@ fn rsLine16(o:vec3i,l:u32)->vec2f{
     ` : ""}census[d]=(census[d]&~0xff00u)|(dwell<<8u);
     if(deep){atomicOr(&dir[w],NB_CLASS_DEEP);atomicMax(&nbSet[NB_H_CENSUS_REACH],bitcast<u32>(bitcast<f32>(atomicLoad(&wgSpeed))*ncDt()/ncH()));}
     else if(was){atomicAnd(&dir[w],~NB_CLASS_DEEP);}` : ""}
+    // The census cut (lane H2): a HOLD page's regions take no certError deep pass (C_LIVE), so their deep epoch can
+    // miss a claim's warm tier: their replay stamp is invalid while they hold, and the first regionDeep after the page
+    // leaves recomputes (mode 2) rather than replay words the hold kept.
+    if((atomicLoad(&dir[w])&NB_CLASS_HOLD)!=0u){for(var r=0u;r<8u;r++){census[rgAt(cs,r)+RG_STAMP]=0u;}}
   }
 }`);
 
@@ -406,9 +419,10 @@ var<workgroup> wgGo:u32;
 @compute @workgroup_size(64) fn certCoarse(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
-  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));}
+  if(lane==0u){wgGo=select(0u,1u,e<nbListCount(${CERT_LIST}));}
   if(workgroupUniformLoad(&wgGo)==0u){return;}
-  // The claim of entering page e (C_ENTER is part of C_ALL, so its count is at most C_ALL's): rhPromote HOT of the
+  // The claim of entering page e (C_ENTER is part of C_LIVE, an entering page is never HOLD, so its count is at most
+  // C_LIVE's): rhPromote HOT of the
   // regions in the 27-region neighbourhood of each of its 8 (the 4^3 box from 2p - 1), workgroup r its 8 of them;
   // its own regions start as the old free region (no identity, no heat, no displacement, no holds) promoted HOT.
   if(e<nbListCount(NB_LIST_C_ENTER)){
@@ -426,7 +440,7 @@ var<workgroup> wgGo:u32;
       }
     }
   }
-  let cs=nbListSlot(NB_LIST_C_ALL,e);${BRICK_DEEP ? `
+  let cs=nbListSlot(${CERT_LIST},e);${BRICK_DEEP ? `
   // Deep hold: a DEEP page's certificate words stand (as a held page's).
   if((nbCRec(cs,NB_REC_CLASS)&NB_CLASS_DEEP)!=0u){return;}` : ""}${L.calm ? `
   // Calm columns: an HF page's certificate words stand (its surface is the slab's η; brick-calm.wgsl.ts).
@@ -535,12 +549,12 @@ fn ceMean(T:vec3i)->vec3f{
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
   if(lane==0u){
-    wgGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));
+    wgGo=select(0u,1u,e<nbListCount(${CERT_LIST}));
     atomicStore(&eErr,0u);atomicStore(&eRate,0u);atomicStore(&eAcc,0u);atomicStore(&eRel,0u);atomicStore(&eClass,0u);atomicStore(&eFine,0u);
   }
   if(lane<6u){atomicStore(&eVel[lane],0u);}
   if(workgroupUniformLoad(&wgGo)==0u){return;}
-  let cs=nbListSlot(NB_LIST_C_ALL,e);
+  let cs=nbListSlot(${CERT_LIST},e);
   // Still-tank A: the region's words read the tiles of its 10^3 box from 4R - 3 and their faces (to 4R + 7): the 2^3
   // pages about its octant's corner. Where all are held, every tile word it reads stands (certCoarse kept them), so
   // its words stand too; only the second deep pass runs (the claims may have promoted a neighbour).
@@ -652,9 +666,9 @@ export function brickRegionHeatSchedule(L: BrickLayout, opt: RegionHeatOptions =
       ...(L.calmCert ? brickCalmCertSchedule(L, opt.bodies) : []),
     ],
     cert: [
-      { kernel: h.certCoarse, dispatch: x8(LIST.C_ALL) },
+      { kernel: h.certCoarse, dispatch: x8(brickCertList()) },
       { kernel: h.certFine, dispatch: x8(LIST.F_ALL) },
-      { kernel: h.certError, dispatch: x8(LIST.C_ALL) },
+      { kernel: h.certError, dispatch: x8(brickCertList()) },
     ],
   };
 }
