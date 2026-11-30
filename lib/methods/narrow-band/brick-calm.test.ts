@@ -34,6 +34,12 @@
 // census's band decisions, static bits and regions' tier, deep flag and replay mode equal a step in five and every
 // step of the splash.
 //
+// GPU, the region passes' lean reads (lane H3: regionHeat's hood a vertex once, the page slots looked up once a page,
+// regionStill's plain dir): the 1x lake's 150 steps and a drop's 100, and the dam's 60, the lean engine and a reference
+// with the walks as before (NB_BRICK_REGION_LEAN=0) stepped from one state each step: every page's COLD, DEEP and HF bits
+// and its regions' heat, bits, holds, tier, deep flag, replay mode and hood words equal every step, including steps where
+// a page held DEEP or HF across the step has a neighbour whose class changed.
+//
 // GPU, the presentation (H5): the slab draws through the parent's presentation (no surface of its own, so the water
 // mesh contract holds as the parent's): over the HF columns the presented crossing within 10% of the swell's amplitude
 // of the full engine's, the presented volume within 0.05% (measured 2026-11-30: 3.2%, 0.0001%).
@@ -538,6 +544,104 @@ test("calm columns (GPU): the census cut (certCoarse and certError over C_LIVE, 
       assert.ok(tally.deepIn > 0 && tally.hfIn > 0, "pages entered DEEP and HF");
       assert.ok(tally.hfOut - atDrop.hfOut > 0, "the drop made HF pages leave");
       await ref.assertHealthy(); await e.assertHealthy();
+    } finally { ref.destroy(); e.destroy(); }
+  });
+});
+
+test("calm columns (GPU): the region passes' lean reads (NB_BRICK_REGION_LEAN) leave every page's class and its regions' head words as the walks do, step for step from one state, on the lake through a drop and on the dam", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const { brickLiveDrop } = await import("./brick-source");
+  const { DEEP_LAKE_DROP_RADIUS_M } = await import("../../core/deep-lake-scene");
+  const { CENSUS, RG } = await import("./brick-census.wgsl");
+  const { brickRegionLean } = await import("./brick-region-heat.wgsl");
+  assert.equal(brickRegionLean(), true, "the lean reads are the default");
+  const CLASS = F_CLASS.COLD | F_CLASS.DEEP | F_CLASS.HF, HOLD = F_CLASS.DEEP | F_CLASS.HF;
+  // The words the head's region passes write (regionHeat, regionSpread, regionStill, regionDeep), from the step's
+  // starting state alone.
+  const WORDS = [RG.HEAT, RG.DISP, RG.BITS, RG.HOLDS, RG.STILL, RG.TIER, RG.DEEP, RG.MODE, RG.HOOD] as const;
+  const pair = async (device: GPUDevice, name: string, scene: ReturnType<typeof sceneDocument>, definition?: ReturnType<typeof getSceneDefinition>) => {
+    const made = calmScene(scene, definition);
+    const was = process.env.NB_BRICK_REGION_LEAN;
+    process.env.NB_BRICK_REGION_LEAN = "0";
+    let ref: BrickEngine;
+    try { ref = await made.create(device, undefined, `${name}-walk`); } finally { if (was === undefined) delete process.env.NB_BRICK_REGION_LEAN; else process.env.NB_BRICK_REGION_LEAN = was; }
+    return { s: made.s, ref, e: await made.create(device, undefined, `${name}-lean`) };
+  };
+  const run = async (name: string, ref: BrickEngine, e: BrickEngine, steps: number, drop?: { at: number; queue: (x: BrickEngine) => void }) => {
+    const tally = { holdIn: 0, holdOut: 0, heldNeighbourFlip: 0, regions: 0, claimed: 0 };
+    const classes = async (x: BrickEngine) => { const sn = await snapshot(x), m = new Map<number, number>(); for (const [k, cs] of sn.pages) m.set(k, sn.dir[x.layout.dir.crec + 32 * cs + REC.CLASS]! & CLASS); return { m, pages: sn.pages }; };
+    let last = new Map<number, number>();
+    for (let k = 1; k <= steps; k++) {
+      await ref.restore(await e.save());
+      if (drop?.at === k) { drop.queue(ref); drop.queue(e); }
+      ref.advance(1); e.advance(1);
+      const a = await classes(ref), b = await classes(e);
+      assert.equal(b.m.size, a.m.size, `${name} step ${k}: resident pages`);
+      for (const [key, c] of a.m) {
+        assert.equal(b.m.get(key), c, `${name} step ${k}: page ${key & 1023},${(key >> 10) & 1023},${key >> 20} class ${b.m.get(key)} lean, ${c} walked`);
+        const p = last.get(key) ?? 0;
+        if ((c & HOLD) && !(p & HOLD)) tally.holdIn++;
+        if (!(c & HOLD) && (p & HOLD)) tally.holdOut++;
+        // a page held across the step with a neighbour whose class changed this step
+        if ((c & HOLD) && (p & HOLD)) {
+          const x = key & 1023, y = (key >> 10) & 1023, z = key >> 20;
+          let flip = false;
+          for (let n = 0; n < 27 && !flip; n++) {
+            if (n === 13) continue;
+            const q = (x + (n % 3) - 1) + ((y + Math.floor(n / 3) % 3 - 1) << 10) + ((z + Math.floor(n / 9) - 1) << 20);
+            if (a.m.has(q) && last.has(q) && a.m.get(q) !== last.get(q)) flip = true;
+          }
+          if (flip) tally.heldNeighbourFlip++;
+        }
+      }
+      last = a.m;
+      const ca = await ref.read("census"), cb = await e.read("census");
+      // The step's claims (certCoarse on C_ENTER, after the transfer) are not the head's: which pages enter follows the
+      // particles, whose scatter's float atomics part two runs of one state (the walks against themselves part on the
+      // dam's claims too). A region a claim reached (RG_PENDING 2 in either engine: tier, pending and an entering
+      // page's reset) and its neighbours (certError's deep pass reads the claimed tiers) are left out.
+      const rkey = (R: number[]) => R[0]! + 4096 * (R[1]! + 4096 * R[2]!);
+      const claimed = new Set<number>();
+      for (const [key, cs] of a.pages) for (let r = 0; r < 8; r++) {
+        const o = CENSUS.STRIDE * cs + CENSUS.REG + RG.WORDS * r;
+        if (ca[o + RG.PENDING] === 2 || cb[o + RG.PENDING] === 2) claimed.add(rkey([2 * (key & 1023) + (r & 1), 2 * ((key >> 10) & 1023) + ((r >> 1) & 1), 2 * (key >> 20) + (r >> 2)]));
+      }
+      for (const [key, cs] of a.pages) for (let r = 0; r < 8; r++) {
+        const R = [2 * (key & 1023) + (r & 1), 2 * ((key >> 10) & 1023) + ((r >> 1) & 1), 2 * (key >> 20) + (r >> 2)];
+        let near = false;
+        for (let n = 0; n < 27 && !near; n++) near = claimed.has(rkey([R[0]! + (n % 3) - 1, R[1]! + (Math.floor(n / 3) % 3) - 1, R[2]! + Math.floor(n / 9) - 1]));
+        if (near) { tally.claimed++; continue; }
+        const o = CENSUS.STRIDE * cs + CENSUS.REG + RG.WORDS * r;
+        for (const f of WORDS) assert.equal(cb[o + f], ca[o + f], `${name} step ${k}: page ${key & 1023},${(key >> 10) & 1023},${key >> 20} region ${r} word ${f}`);
+        tally.regions++;
+      }
+    }
+    await ref.assertHealthy(); await e.assertHealthy();
+    return tally;
+  };
+  await withUniformDevice("region lean lake", async device => {
+    const definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
+    const boot = (scene.fluid as { initialLiquidVolumes: { center_m: { y: number } }[] }).initialLiquidVolumes[0]!;
+    (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+    const { s, ref, e } = await pair(device, "lake", scene, definition);
+    try {
+      assert.ok(e.layout.calmCert && ref.layout.calmCert);
+      // the certificate test's drop over page column (1, 1)'s middle at step 151
+      const page_m = 32 * s.h_m, c = { x: s.origin_m[0] + 1.5 * page_m, y: boot.center_m.y, z: s.origin_m[2] + 1.5 * page_m };
+      const queue = (x: BrickEngine) => x.queueDrop(brickLiveDrop({ centre_m: c, radius_m: DEEP_LAKE_DROP_RADIUS_M }, x.nextDropTime(), { lattice: s.lattice, ...(s.box ? { box: s.box } : {}), h_m: s.h_m, origin_m: s.origin_m }));
+      const t = await run("lake", ref, e, 250, { at: 151, queue });
+      console.log(`region lean, lake: 250 steps equal (${t.regions} region compares, ${t.claimed} at a claim); DEEP/HF entries ${t.holdIn}, leaves ${t.holdOut}; held pages with a neighbour's class changing ${t.heldNeighbourFlip}`);
+      assert.ok(t.holdIn > 0 && t.holdOut > 0, "pages entered and left DEEP or HF");
+      assert.ok(t.heldNeighbourFlip > 0, "a held page saw a neighbour's class change");
+    } finally { ref.destroy(); e.destroy(); }
+  });
+  await withUniformDevice("region lean dam", async device => {
+    const definition = getSceneDefinition("high-resolution-dam-break"), scene = sceneDocument(definition);
+    const { ref, e } = await pair(device, "dam", scene, definition);
+    try {
+      const t = await run("dam", ref, e, 60);
+      assert.ok(t.regions > 10 * t.claimed, "the claims leave most regions compared");
+      console.log(`region lean, dam: 60 steps equal (${t.regions} region compares, ${t.claimed} at a claim); DEEP/HF entries ${t.holdIn}, leaves ${t.holdOut}`);
     } finally { ref.destroy(); e.destroy(); }
   });
 });

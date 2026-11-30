@@ -62,6 +62,9 @@ const phiRO: BrickBinding = { name: "phi", kind: "ro", type: "array<u32>" };
 const censusRW: BrickBinding = { name: "census", kind: "rw", type: "array<u32>" };
 const pmgRO: BrickBinding = { name: "pmgC", kind: "ro", type: "array<f32>" };
 const dirRW: BrickBinding = { name: "dir", kind: "rw", type: "array<atomic<u32>>" };
+// regionStill's dir with the lean reads: read-write but not atomic. Its only writes are each workgroup's own page's CLASS
+// word (lane 0), which no other workgroup of the pass reads, so every load (page words, records) takes the plain path.
+const dirPlainRW: BrickBinding = { name: "dir", kind: "rw", type: "array<u32>" };
 /** RG.BITS' still bit (still-tank A): regionHeat's, a region nothing triggered whose still test held. */
 export const RG_STILL_BIT = 32768;
 /** Still-tank A on (default). NB_BRICK_STILL=0 (the A/B gates) leaves regionStill out: no page is STILL, so C_ACT is
@@ -84,6 +87,14 @@ export interface RegionHeatOptions {
   readonly bodies?: BrickBodiesFrame;
 }
 
+/** The region passes' lean reads (lane H3), on by default. They compute the same words with fewer, independent reads:
+ * regionHeat's hood takes each of a region's 125 tile corners once (not each tile's eight: up to 512), regionSpread and
+ * regionStill look a page's slot up once for all its regions (not one walk a region), and regionStill reads dir plainly.
+ * NB_BRICK_REGION_LEAN=0 (the step-for-step regression's reference) builds the walks as before; read at each build. */
+export function brickRegionLean(): boolean {
+  return !(typeof process !== "undefined" && process.env?.NB_BRICK_REGION_LEAN === "0");
+}
+
 /** The certificate's page list (the census cut, lane H2): C_LIVE, or C_ALL with NB_BRICK_LIVE=0 (read at each build,
  * so one process can A/B it). */
 export function brickCertList(): number {
@@ -94,6 +105,7 @@ export function brickRegionHeatKernels(L: BrickLayout, opt: RegionHeatOptions = 
   const base = [CFG, setRW, dirRO, velRO, phiRO, censusRW];
   const SHARED = CENSUS_OWNER + CENSUS_HOOKS + CENSUS_FORMULAS + censusPlanWGSL() + CENSUS_REGION;
   const k = (label: string, body: string, extra: readonly BrickBinding[] = []): BrickKernel => censusKernel(L, label, [...base, ...extra], SHARED + body);
+  const lean = brickRegionLean();
 
   // The census cut (lane H2): certCoarse and certError run over C_LIVE (C_ALL less the HOLD pages, whose words they
   // hold); NB_BRICK_LIVE=0 (the A/B regressions) runs them over C_ALL as before.
@@ -124,13 +136,29 @@ var<workgroup> hLive:atomic<u32>;
 var<workgroup> hFine:atomic<u32>;${BRICK_DEEP ? `
 var<workgroup> hHollow:atomic<u32>;
 // Deep hold: tile i of slot cs is interior: 4h (no h bit, no F brick), open${L.staticTiles ? ", no static tile" : ""}, its eight C corners under 0.
-fn rhInterior(cs:u32,i:u32)->bool{
+// rhOpen is all but the corners.
+fn rhOpen(cs:u32,i:u32)->bool{
   let t=xTileOf(cs,i);
   if(nbTileH(cs,i)||nbFSlotOfBrick(t>>vec3u(1u))<NB_SEAM||(phi[NB_PHI_C_FLAGS+NB_STRIDE*cs+i]&NB_FLAG_OPEN)==0u){return false;}${L.staticTiles ? `
   if(nbTileClosed(t)||nbTileInexact(t)){return false;}` : ""}
+  return true;
+}${lean ? `
+var<workgroup> hStop:u32;
+// The region is hollow where one of its tiles is not interior: where a tile is not open, or where a corner of one of
+// its tiles is not under 0. Its tiles' corners are its 5^3 vertices (each tile's eight overlap), so each is read once:
+// vertex m (x fastest) of the region whose first tile is o and whose lattice tiles are o + [0, n), a corner of one of
+// them where it lies in o + [0, n] (true: no corner, nothing to test).
+fn rhCorner(o:vec3i,n:vec3i,m:u32)->bool{
+  let d=vec3i(i32(m%5u),i32((m/5u)%5u),i32(m/25u));
+  if(m>=125u||any(n<=vec3i(0))||any(d>n)){return true;}
+  return ncLoadCorner(4*(o+d))<0.0;
+}` : `
+fn rhInterior(cs:u32,i:u32)->bool{
+  if(!rhOpen(cs,i)){return false;}
+  let t=xTileOf(cs,i);
   for(var k=0u;k<8u;k++){if(!(ncLoadCorner(4*(t+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u))))<0.0)){return false;}}
   return true;
-}` : ""}
+}`}` : ""}
 @compute @workgroup_size(64) fn regionHeat(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   ncInit();
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
@@ -139,9 +167,17 @@ fn rhInterior(cs:u32,i:u32)->bool{
   let cs=nbListSlot(NB_LIST_C_ALL,e);
   {let i=rgTile(r,lane);if(nbTileInLattice(xTileOf(cs,i))){
     atomicMax(&hParticle,census[NC_S*cs+RG_HEAT4+i]);atomicAdd(&hLive,1u);if(nbTileH(cs,i)){atomicStore(&hFine,1u);}${BRICK_DEEP ? `
-    if(!rhInterior(cs,i)){atomicStore(&hHollow,1u);}` : ""}
+    if(!${lean ? "rhOpen" : "rhInterior"}(cs,i)){atomicStore(&hHollow,1u);}` : ""}
   }}
-  workgroupBarrier();
+  workgroupBarrier();${BRICK_DEEP && lean ? `
+  // The corners, the even vertices and then the odd, each half only while the region is not already hollow.
+  {let o=xTileOf(cs,rgTile(r,0u));let n=clamp((NB_LATTICE+vec3i(3))/4-o,vec3i(0),vec3i(4));
+   for(var b=0u;b<2u;b++){
+     if(lane==0u){hStop=atomicLoad(&hHollow);}
+     if(workgroupUniformLoad(&hStop)!=0u){break;}
+     if(!rhCorner(o,n,2u*lane+b)){atomicStore(&hHollow,1u);}
+     workgroupBarrier();
+   }}` : ""}
   if(lane!=0u||!rgInLattice(rgCoord(cs,r))){return;}
   let dt=ncDt();let hInverse=1.0/ncH();
   let gv=vec3f(nbRingF(cfg.x,NB_RING_GRAVITY),nbRingF(cfg.x,NB_RING_GRAVITY+1u),nbRingF(cfg.x,NB_RING_GRAVITY+2u));
@@ -242,10 +278,16 @@ fn rhLevel(at:u32)->f32{
   let bits=census[at+RG_BITS];
   let stillSurface=(bits&12288u)==4096u;
   if(stillSurface&&!(bitcast<f32>(atomicLoad(&nbSet[NB_H_STILL_TRAVEL]))<16.0)){level=max(level,0.5);}
-  let halo=(bits&4096u)!=0u&&(bits&8192u)==0u&&(bits&16384u)!=0u;
+  let halo=(bits&4096u)!=0u&&(bits&8192u)==0u&&(bits&16384u)!=0u;${lean ? `
+  // The 3^3 regions about c lie in the 2^3 pages from (c - 1) / 2: each page's slot looked up once (rgOf's walk).
+  let lo=(c-vec3i(1))>>vec3u(1u);var ps:array<u32,8>;
+  for(var j=0u;j<8u;j++){ps[j]=nbCSlotOfPage(lo+vec3i(i32(j&1u),i32((j>>1u)&1u),i32(j>>2u)));}` : ""}
   for(var k=0u;k<27u;k++){
-    if(k==13u){continue;}
-    let n=rgOf(c+vec3i(i32(k%3u),i32((k/3u)%3u),i32(k/9u))-vec3i(1));if(n==NB_NONE){continue;}
+    if(k==13u){continue;}${lean ? `
+    let R=c+vec3i(i32(k%3u),i32((k/3u)%3u),i32(k/9u))-vec3i(1);if(!rgInLattice(R)){continue;}
+    let J=(R>>vec3u(1u))-lo;let s=ps[u32(J.x)|(u32(J.y)<<1u)|(u32(J.z)<<2u)];if(s==NB_NONE){continue;}
+    let n=rgAt(s,u32(R.x&1)|(u32(R.y&1)<<1u)|(u32(R.z&1)<<2u));` : `
+    let n=rgOf(c+vec3i(i32(k%3u),i32((k/3u)%3u),i32(k/9u))-vec3i(1));if(n==NB_NONE){continue;}`}
     let nl=rhLevel(n);
     if(stillSurface&&nl>0.0){level=max(level,0.5);}
     if(nl>=1.0&&halo){level=max(level,0.5*nl);}
@@ -255,12 +297,16 @@ fn rhLevel(at:u32)->f32{
   if(tier==0u){atomicAdd(&nbSet[NB_H_HEAT_COLD],1u);}
 }`);
 
+  // regionStill's own CLASS word (w), plain with the lean reads.
+  const dirW = lean ? "dir[w]" : "atomicLoad(&dir[w])";
+  const dirOr = (b: string) => lean ? `dir[w]|=${b};` : `atomicOr(&dir[w],${b});`;
+  const dirAnd = (b: string) => lean ? `dir[w]&=~${b};` : `atomicAnd(&dir[w],~${b});`;
   // regionStill (still-tank A): a workgroup a page of C_ALL, after the spread. The page is still where every region
   // of the 3^3 pages about it (its own eight among them; an absent page or a region beyond the lattice holds none) is
   // COLD (RG_TIER 0) and still (RH_STILL: nothing triggered, the still test held) and none of those pages has an F
   // child: the C record's COLD class bit, which setLists turns into STILL (off C_ACT) on a page with no F child that
   // is not entering.
-  const regionStill = censusKernel(L, "regionStill", [CFG, setRW, dirRW, velRO, phiRO, censusRW], SHARED + /* wgsl */`
+  const regionStill = censusKernel(L, "regionStill", [CFG, setRW, lean ? dirPlainRW : dirRW, velRO, phiRO, censusRW], SHARED + /* wgsl */`
 var<workgroup> wgGo:u32;
 var<workgroup> wgWarm:atomic<u32>;${BRICK_DEEP ? `
 var<workgroup> wgHollow:atomic<u32>;
@@ -276,21 +322,23 @@ fn rsBeyond(R:vec3i)->u32{
   if(lo.x||hi.x||lo.z||hi.z){return 2u;}` : ""}
   return 1u;
 }
-// U along a at tile T's lower face (m/s); a face on the lattice's upper plane is the closed wall's, 0.
-fn rsFace(T:vec3i,a:u32)->f32{
+// U along a at tile T's lower face (m/s), cs the slot of T's page (nbCSlotOfPage(T / 8), the caller's lookup); a face
+// on the lattice's upper plane is the closed wall's, 0.
+fn rsFace(T:vec3i,a:u32,cs:u32)->f32{
   if(4*T[a]>=NB_LATTICE[a]){return 0.0;}
-  let cs=nbCSlotOfPage(T>>vec3u(3u));if(cs==NB_NONE){return 3.0e38;}
+  if(cs==NB_NONE){return 3.0e38;}
   let q=vec3u(T&vec3i(7));
   return vel[NB_VEL_C_U0+NB_STRIDE*(cs+a*NB_CCAP)+(q.x|(q.y<<3u)|(q.z<<6u))];
 }
 // The BULK16 test of region R's 4h faces along a (bulkScan): planes 1..3 against the line between the means of planes 0
 // and 4, as a fraction of 0.1 speed + 0.002 h / dt; x the ratio, y the largest |U| of its five planes.
-fn rsLinear(R:vec3i,a:u32)->vec2f{
+// s0 the slot of R's page, s4 that of its plane 4 (the next page along a where R is the upper octant along a).
+fn rsLinear(R:vec3i,a:u32,s0:u32,s4:u32)->vec2f{
   let o=4*R;let u=(a+1u)%3u;let v=(a+2u)%3u;
   var mean=vec2f(0.0);var speed=0.0;
   for(var j=0u;j<16u;j++){
     var T=o;T[u]+=i32(j&3u);T[v]+=i32(j>>2u);
-    let lo=rsFace(T,a);T[a]+=4;let hi=rsFace(T,a);
+    let lo=rsFace(T,a,s0);T[a]+=4;let hi=rsFace(T,a,s4);
     mean+=vec2f(lo,hi);speed=max(speed,max(abs(lo),abs(hi)));
   }
   mean/=16.0;
@@ -299,25 +347,26 @@ fn rsLinear(R:vec3i,a:u32)->vec2f{
     let line=mean.x+0.25*f32(k)*(mean.y-mean.x);
     for(var j=0u;j<16u;j++){
       var T=o;T[u]+=i32(j&3u);T[v]+=i32(j>>2u);T[a]+=k;
-      let x=rsFace(T,a);error=max(error,abs(x-line));speed=max(speed,abs(x));
+      let x=rsFace(T,a,s0);error=max(error,abs(x-line));speed=max(speed,abs(x));
     }
   }
   let ratio=error/(${DEEP_HOLD.relative}*speed+${DEEP_HOLD.floorH}*ncH()/ncDt());
   return vec2f(select(3.0e38,ratio,ratio>=0.0&&ratio<3.0e38),select(3.0e38,speed,speed<3.0e38));
 }
 // The 16h face mean (lane L5, M3b) over tile T along a (T the 16h face's low tangential corner): its 16 4h faces' mean.
-fn rsMean16(T:vec3i,a:u32)->f32{
+fn rsMean16(T:vec3i,a:u32,cs:u32)->f32{
   let u=(a+1u)%3u;let v=(a+2u)%3u;var s=0.0;
-  for(var j=0u;j<16u;j++){var X=T;X[u]+=i32(j&3u);X[v]+=i32(j>>2u);s+=rsFace(X,a);}
+  for(var j=0u;j<16u;j++){var X=T;X[u]+=i32(j&3u);X[v]+=i32(j>>2u);s+=rsFace(X,a,cs);}
   return s/16.0;
 }
 // The BULK16 test one level up (pBulkRows' leave test, tier-invariant: the 16h means are the 4h faces' restriction,
 // whether the page's faces are 4h or the 16h prolongation): line l (axis l / 4, its tangential 16h cell l & 3) of page P
 // at tile o, its middle mean (plane 4) against the mean of its outer two (planes 0 and 8); x the error, y the largest
 // |mean| of the three.
-fn rsLine16(o:vec3i,l:u32)->vec2f{
+// s0 the slot of the page at o, s8 that of the next page along a (plane 8).
+fn rsLine16(o:vec3i,l:u32,s0:u32,s8:u32)->vec2f{
   let a=l/4u;var T=o;T[(a+1u)%3u]+=4*i32(l&1u);T[(a+2u)%3u]+=4*i32((l>>1u)&1u);
-  let lo=rsMean16(T,a);T[a]+=4;let mid=rsMean16(T,a);T[a]+=4;let hi=rsMean16(T,a);
+  let lo=rsMean16(T,a,s0);T[a]+=4;let mid=rsMean16(T,a,s0);T[a]+=4;let hi=rsMean16(T,a,s8);
   let error=abs(mid-0.5*(lo+hi));let speed=max(abs(lo),max(abs(mid),abs(hi)));
   return vec2f(select(3.0e38,error,error>=0.0&&error<3.0e38),select(3.0e38,speed,speed<3.0e38));
 }` : ""}
@@ -333,7 +382,17 @@ fn rsLine16(o:vec3i,l:u32)->vec2f{
   if(lane<${n ** 3}u){let T=nbDtlTileOf(32*P)+vec3i(i32(lane%${n}u),i32((lane/${n}u)%${n}u),i32(lane/${n * n}u));
    if(nbDtlBit(0u,T)&&!nbDtlBit(2u,T)){atomicStore(&wgWarm,1u);}}`;
   })() : ""}
-  if(lane<27u){
+${lean ? `  if(lane<54u){
+    // Lane l: page l % 27 of the 27 (its slot looked up once), its regions 4 (l / 27) .. + 3.
+    let q=P+nbNeighbourOffset(lane%27u);let qs=nbCSlotOfPage(q);let half=lane/27u;
+    // A page with an F child (its h bricks, their particles and seams) in the 27 keeps the page live.
+    if(half==0u&&all(q>=vec3i(0))&&all(32*q<=NB_LATTICE)&&qs!=NB_NONE&&nbCRec(qs,NB_REC_C_CHILDREN)!=0u){atomicStore(&wgWarm,1u);}
+    for(var j=0u;j<4u;j++){
+      let r=4u*half+j;if(qs==NB_NONE||!rgInLattice(2*q+vec3i(i32(r&1u),i32((r>>1u)&1u),i32(r>>2u)))){continue;}
+      let at=rgAt(qs,r);
+      if(census[at+RG_TIER]!=0u||(census[at+RG_BITS]&${RG_STILL_BIT}u)==0u){atomicStore(&wgWarm,1u);}
+    }
+  }` : `  if(lane<27u){
     let q=P+nbNeighbourOffset(lane);
     // A page with an F child (its h bricks, their particles and seams) in the 27 keeps the page live.
     if(all(q>=vec3i(0))&&all(32*q<=NB_LATTICE)){let qs=nbCSlotOfPage(q);if(qs!=NB_NONE&&nbCRec(qs,NB_REC_C_CHILDREN)!=0u){atomicStore(&wgWarm,1u);}}
@@ -341,7 +400,7 @@ fn rsLine16(o:vec3i,l:u32)->vec2f{
       let at=rgOf(2*q+vec3i(i32(r&1u),i32((r>>1u)&1u),i32(r>>2u)));if(at==NB_NONE){continue;}
       if(census[at+RG_TIER]!=0u||(census[at+RG_BITS]&${RG_STILL_BIT}u)==0u){atomicStore(&wgWarm,1u);}
     }
-  }${BRICK_DEEP ? `
+  }`}${BRICK_DEEP ? `
   // Deep hold: the page's +-4-tile hood (its 4^3 regions from 2P - 1) is interior or past a closed wall, its own region 0
   // in the lattice, and its own regions hold no heat (their tiles' HEAT4 stand while it is DEEP).
   {let R=2*P-vec3i(1)+vec3i(i32(lane&3u),i32((lane>>2u)&3u),i32(lane>>4u));let beyond=rsBeyond(R);
@@ -351,15 +410,16 @@ fn rsLine16(o:vec3i,l:u32)->vec2f{
   workgroupBarrier();
   // Its eight regions' faces, a lane a region and axis.
   if(lane<24u&&atomicLoad(&wgHollow)==0u){
-    let R=2*P+vec3i(i32((lane/3u)&1u),i32(((lane/3u)>>1u)&1u),i32((lane/3u)>>2u));
-    if(rgInLattice(R)){let x=rsLinear(R,lane%3u);atomicMax(&wgRatio,bitcast<u32>(x.x));atomicMax(&wgSpeed,bitcast<u32>(x.y));}
+    let R=2*P+vec3i(i32((lane/3u)&1u),i32(((lane/3u)>>1u)&1u),i32((lane/3u)>>2u));let a=lane%3u;
+    var E=vec3i(0);E[a]=R[a]&1;
+    if(rgInLattice(R)){let x=rsLinear(R,a,nbCSlotOfPage(P),nbCSlotOfPage(P+E));atomicMax(&wgRatio,bitcast<u32>(x.x));atomicMax(&wgSpeed,bitcast<u32>(x.y));}
   }
   // Its twelve 16h lines (M3b's tier-invariant test), a lane a line.
-  if(lane>=32u&&lane<44u&&atomicLoad(&wgHollow)==0u){let x=rsLine16(8*P,lane-32u);atomicMax(&wgError16,bitcast<u32>(x.x));atomicMax(&wgSpeed16,bitcast<u32>(x.y));}` : ""}
+  if(lane>=32u&&lane<44u&&atomicLoad(&wgHollow)==0u){var E=vec3i(0);E[(lane-32u)/4u]=1;let x=rsLine16(8*P,lane-32u,nbCSlotOfPage(P),nbCSlotOfPage(P+E));atomicMax(&wgError16,bitcast<u32>(x.x));atomicMax(&wgSpeed16,bitcast<u32>(x.y));}` : ""}
   workgroupBarrier();
   if(lane==0u){
     let w=NB_D_CREC+32u*cs+NB_REC_CLASS;
-    if(atomicLoad(&wgWarm)==0u){atomicOr(&dir[w],NB_CLASS_COLD);}else{atomicAnd(&dir[w],~NB_CLASS_COLD);}${BRICK_DEEP ? `
+    if(atomicLoad(&wgWarm)==0u){${dirOr("NB_CLASS_COLD")}}else{${dirAnd("NB_CLASS_COLD")}}${BRICK_DEEP ? `
     // Deep hold: enter after ${DEEP_HOLD.dwell} heads under the threshold, stay under ${DEEP_HOLD.leave}x it, leave at once on a hood or
     // velocity failure (the dwell restarts). A DEEP page's census is skipped: its reach is this pass's (|U| dt / h).
     // The 16h velocity (M3b): the 4h ratio and the 16h lines' (0.1 x their speed plus the floor) both under the
@@ -367,7 +427,7 @@ fn rsLine16(o:vec3i,l:u32)->vec2f{
     // half a 16h cell) as a structural test.
     let floor16=${DEEP_HOLD.floorH}*ncH()/ncDt();
     let ratio16=bitcast<f32>(atomicLoad(&wgError16))/(${DEEP_HOLD.relative}*bitcast<f32>(atomicLoad(&wgSpeed16))+floor16);
-    let was=(atomicLoad(&dir[w])&NB_CLASS_DEEP)!=0u;
+    let was=(${dirW}&NB_CLASS_DEEP)!=0u;
     let hollow=atomicLoad(&wgHollow)!=0u||!(bitcast<f32>(atomicLoad(&wgSpeed))*ncDt()<=${DEEP_HOLD.reachCells}.0*ncH());
     let ratio=max(bitcast<f32>(atomicLoad(&wgRatio)),select(3.0e38,ratio16,ratio16>=0.0&&ratio16<3.0e38));let d=rgAt(cs,0u)+RG_HOOD;
     var dwell=(census[d]>>8u)&255u;var deep=false;
@@ -375,14 +435,14 @@ fn rsLine16(o:vec3i,l:u32)->vec2f{
     else if(was){deep=ratio<${DEEP_HOLD.leave}.0;if(!deep){dwell=0u;}}
     else{dwell=select(0u,min(dwell+1u,255u),ratio<1.0);deep=dwell>=${DEEP_HOLD.dwell}u;}
     ${L.calm ? `// Calm columns: an HF page is the slab's, never DEEP.
-    if((atomicLoad(&dir[w])&NB_CLASS_HF)!=0u){deep=false;dwell=0u;}
+    if((${dirW}&NB_CLASS_HF)!=0u){deep=false;dwell=0u;}
     ` : ""}census[d]=(census[d]&~0xff00u)|(dwell<<8u);
-    if(deep){atomicOr(&dir[w],NB_CLASS_DEEP);atomicMax(&nbSet[NB_H_CENSUS_REACH],bitcast<u32>(bitcast<f32>(atomicLoad(&wgSpeed))*ncDt()/ncH()));}
-    else if(was){atomicAnd(&dir[w],~NB_CLASS_DEEP);}` : ""}
+    if(deep){${dirOr("NB_CLASS_DEEP")}atomicMax(&nbSet[NB_H_CENSUS_REACH],bitcast<u32>(bitcast<f32>(atomicLoad(&wgSpeed))*ncDt()/ncH()));}
+    else if(was){${dirAnd("NB_CLASS_DEEP")}}` : ""}
     // The census cut (lane H2): a HOLD page's regions take no certError deep pass (C_LIVE), so their deep epoch can
     // miss a claim's warm tier: their replay stamp is invalid while they hold, and the first regionDeep after the page
     // leaves recomputes (mode 2) rather than replay words the hold kept.
-    if((atomicLoad(&dir[w])&NB_CLASS_HOLD)!=0u){for(var r=0u;r<8u;r++){census[rgAt(cs,r)+RG_STAMP]=0u;}}
+    if((${dirW}&NB_CLASS_HOLD)!=0u){for(var r=0u;r<8u;r++){census[rgAt(cs,r)+RG_STAMP]=0u;}}
   }
 }`);
 
