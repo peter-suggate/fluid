@@ -590,6 +590,11 @@ fn ncDepthAt(v:vec3i)->vec2u{
   if(ncCellKind(cell)>=2u){continue;}
   high+=bit;low+=vec3u(1u)-bit;
  }
+ // Past the box as past the lattice: a vertex with no incident cell in the box holds no liquid's depth, as an off-lattice
+ // one (ncWidePresent) holds none. A padded lattice's page past the box's high walls is resident, so its vertices there
+ // counted their φ and the high wall's tiles read thicker than the low wall's mirror tiles, which samples off the
+ // lattice skip: B16's low corner tile was thin and h at the second head, its mirror neither (2026-12-01).
+ if(all(low+high==vec3u(0u))){return vec2u(0u);}
  let wall=any((low==vec3u(0u))&(high!=vec3u(0u)))||any((high==vec3u(0u))&(low!=vec3u(0u)));
  let thickness=value*select(2.0,1.0,wall);
  return vec2u(ncOrderKey(-thickness),ncOrderKey(thickness));
