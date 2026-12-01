@@ -27,7 +27,8 @@ import type { SolidOccupancyMask } from "../../core/solid-occupancy-mask";
 import { bootParticleCount, brickInitialForm, brickInitialVelocity } from "./brick-initial";
 import { brickBoxBricks, brickSources, type BrickDrop, type BrickSources } from "./brick-source";
 import { integratedInflowVolume } from "../../core/inflow-boundary";
-import { BRICK_BOOT_BAND, bootPhiAt, bootTieredSet, type BrickEngineOptions } from "./brick-engine";
+import { BRICK_BOOT_BAND, bootPhiAt, bootTieredSet, type BootBodySphere, type BrickEngineOptions } from "./brick-engine";
+import { boundingRadius } from "../../core/rigid-body";
 
 /** The air an open top keeps above the container's pages, in cells: one page. */
 export const BRICK_OPEN_TOP_HEADROOM = 32;
@@ -167,7 +168,8 @@ export function brickSceneSetup(scene: SceneDescription, values: Readonly<Record
   // The boot's set (bootTieredSet), once: the engine takes it (BrickEngineOptions.bootSet) with these same options (its
   // box, sources and solids; the shape test reads the solids' presence), so a vast lake computes it once, not twice.
   const form = brickInitialForm(scene, { lattice: L, ...inBox, farPhi, h_m: hs[0]! });
-  const start = { ...form, ...bootTieredSet({ lattice: L, ...(box ? { box } : {}), farPhi, ...form, dt_s: dt!, h_m: hs[0]!, gravity_mps2: [g.x, g.y, g.z], ...(sources ? { sources } : {}), staticMask, staticsDeferred: staticMask.empty && !terrain && !boundary, terrain, boundary, bodies: (scene.rigidBodies?.length ?? 0) > 0 ? true : undefined }) };
+  const bodySpheres = brickBootBodySpheres(scene, origin_m, hs[0]!, dt!);
+  const start = { ...form, ...bootTieredSet({ lattice: L, ...(box ? { box } : {}), farPhi, ...form, dt_s: dt!, h_m: hs[0]!, gravity_mps2: [g.x, g.y, g.z], ...(sources ? { sources } : {}), staticMask, staticsDeferred: staticMask.empty && !terrain && !boundary, terrain, boundary, bodies: (scene.rigidBodies?.length ?? 0) > 0 ? true : undefined, ...(bodySpheres ? { bodySpheres } : {}) }) };
   // Pools: the scene's authored brickPools, else the sizing rule (brickPoolRule) from the boot. Either way they are fixed:
   // an overrun latches FAIL.POOL / PARTICLES and is never grown.
   const extent = brickSourcesExtent(brickInitialExtent({ lattice: L, ...inBox, farPhi, liquid: start.liquid, initial: start.initial }), sources, B ?? L);
@@ -192,6 +194,23 @@ export function brickSceneSetup(scene: SceneDescription, values: Readonly<Record
       staticMask, ...(staticMask.empty && !terrain && !boundary ? { staticsDeferred: true as const } : {}), ...(terrain ? { terrain } : {}), ...(boundary ? { boundary } : {}),
     },
   };
+}
+
+/**
+ * The scene's bodies at the boot as spheres in lattice cells (BootBodySphere; bootFitBricks frees the band they miss):
+ * each body's bounding sphere about its position, dilated by the stamp's reach over the first step (pbBrickCandidates:
+ * length(2h) of a cell's diagonal pair, one cell, and the swept |v| + |w| r times dt). None (the whole band) when there
+ * are no bodies or a body is a fluid domain's interior boundary (its solid lies outside its sphere: every brick is its
+ * candidate, pbBodyBoxCandidates).
+ */
+export function brickBootBodySpheres(scene: SceneDescription, origin_m: Vec3, h_m: number, dt_s: number): BootBodySphere[] | undefined {
+  const bodies = scene.rigidBodies ?? [];
+  if (!bodies.length || bodies.some(b => b.fluidBoundary !== undefined)) return undefined;
+  return bodies.map(b => {
+    const r = boundingRadius(b), v = b.linearVelocity_m_s, w = b.angularVelocity_rad_s, p = b.position_m;
+    const swept = (Math.hypot(v.x, v.y, v.z) + Math.hypot(w.x, w.y, w.z) * r) * dt_s;
+    return { centre: [(p.x - origin_m[0]) / h_m, (p.y - origin_m[1]) / h_m, (p.z - origin_m[2]) / h_m] as Vec3, radius: (r + swept) / h_m + 2 * Math.sqrt(3) + 1 };
+  });
 }
 
 /**

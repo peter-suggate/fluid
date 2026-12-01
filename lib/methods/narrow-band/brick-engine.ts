@@ -294,13 +294,21 @@ export function bootTieredSet(o: Pick<BrickEngineOptions, "lattice" | "box" | "f
  * within two bricks (the h ring) of a misfitting one or of one at the box's walls (a wet wall crossing keeps its tile
  * h), or in a scene with solids (whose contact the census reads from the stamp, not from φ: a voxel at the build,
  * BrickEngineOptions.staticsDeferred false, the ground, a boundary or a body), keeps its band.
+ * Bodies with their spheres (BootStatics.bodySpheres) are local solids: a band brick a sphere meets is a misfit, so
+ * it and its two-brick ring keep their band, and the shape test frees the rest. A body's contact is the census's body
+ * rule (cdBodyHeld: the stamp's sphere and reach), which reaches no brick the sphere misses, so the first head reads
+ * the shape test's φ alone there, as without the body. Without spheres (the engine's own boot, an inverted body) a
+ * body keeps the whole band.
  */
 export const BRICK_BOOT_FIT = 0.1;
 /** The solids a boot's shape test reads the presence of (BrickEngineOptions' own; a scene's setup passes its own). */
-export interface BootStatics { readonly staticMask?: unknown; readonly staticsDeferred?: boolean; readonly terrain?: unknown; readonly boundary?: unknown; readonly bodies?: unknown }
+export interface BootStatics { readonly staticMask?: unknown; readonly staticsDeferred?: boolean; readonly terrain?: unknown; readonly boundary?: unknown; readonly bodies?: unknown; readonly bodySpheres?: readonly BootBodySphere[] }
+/** A body at the boot, in lattice cells: its centre and its bounding radius plus the stamp's reach over the first step
+ * (pbBrickCandidates: length(2h), a cell and the swept |v| + |w| r per step), brickBootBodySpheres. */
+export interface BootBodySphere { readonly centre: Vec3; readonly radius: number }
 function bootFitBricks(o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" | "liquid" | "initial"> & BootStatics, near: ReadonlyMap<number, { lo: Vec3; hi: Vec3 } | undefined>): Set<number> {
   const fit = new Set<number>();
-  if (o.terrain || o.boundary || o.bodies || (o.staticMask && o.staticsDeferred !== true)) return fit;
+  if (o.terrain || o.boundary || (o.bodies && !o.bodySpheres) || (o.staticMask && o.staticsDeferred !== true)) return fit;
   const at = bootPhiAt(o), wall = o.box ?? o.lattice, phi = new Float64Array(729), coarse = new Float64Array(27);
   const keyOf = (k: number): Vec3 => [k & 1023, (k >>> 10) & 1023, (k >>> 20) & 1023];
   const misfit = new Set<number>();
@@ -336,6 +344,12 @@ function bootFitBricks(o: Pick<BrickEngineOptions, "lattice" | "box" | "farPhi" 
       if (!(len > 0) || at(v.map((c, a) => Math.round(c - 4 * g[a]! / len)) as unknown as Vec3) > -1) bad = true;
     }
     if (bad) misfit.add(k);
+  }
+  // A body's sphere meets the brick's box [8B, 8B + 8]: a misfit (its contact is the stamp's).
+  for (const { centre, radius } of o.bodySpheres ?? []) for (const [k, b] of near) {
+    if (!b || misfit.has(k)) continue;
+    const B = keyOf(k), d = Math.hypot(...[0, 1, 2].map(a => centre[a]! - Math.min(Math.max(centre[a]!, 8 * B[a]!), 8 * B[a]! + 8)));
+    if (d <= radius) misfit.add(k);
   }
   for (const [k, b] of near) {
     if (!b || misfit.has(k)) continue;

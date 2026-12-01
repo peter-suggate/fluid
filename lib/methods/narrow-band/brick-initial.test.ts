@@ -311,10 +311,44 @@ test("brick initial: the tiered boot claims h only where the 4h surface misfits,
   const free = t.whole.filter(k => key(k).every((v, a) => a === 1 ? v >= 3 : v >= 5 && v <= 11));
   assert.ok(free.length > 0 && free.every(k => !t.bricks.includes(k)), `the slab's interior band (${free.length}) is not claimed`);
   assert.ok(t.whole.filter(k => key(k).some((v, a) => a !== 1 && (v <= 2 || v >= 14))).every(k => t.bricks.includes(k)), "every band brick within two of a side wall's brick is claimed");
-  // A solid (a voxel at the build, a body, the ground, a boundary) keeps the whole band; a deferred mask does not.
+  // A solid (a voxel at the build, a body without its sphere, the ground, a boundary) keeps the whole band; a deferred
+  // mask does not.
   for (const statics of [{ staticMask: {}, staticsDeferred: false }, { bodies: {} }, { terrain: {} }, { boundary: {} }]) assert.deepEqual(bootTieredSet({ ...slab, ...statics }).bricks, t.whole);
   assert.deepEqual(bootTieredSet({ ...slab, staticMask: {}, staticsDeferred: true }).bricks, t.bricks);
+  // A body with its sphere is a local solid: the band it misses is freed as without it, and the band bricks it meets
+  // are claimed with their two-brick ring. A sphere far over the surface (brick y 12) frees the whole interior; a small one
+  // on the surface over brick (5, 5, 5) (cell 44, 44, 44) claims the bricks about it and frees the rest (bricks 10, 11).
+  assert.deepEqual(bootTieredSet({ ...slab, bodies: {}, bodySpheres: [{ centre: [64, 100, 64], radius: 8 }] }).bricks, t.bricks, "a body far from the band frees it as without it");
+  const near = bootTieredSet({ ...slab, bodies: {}, bodySpheres: [{ centre: [44, 44, 44], radius: 2 }] }).bricks;
+  assert.ok(t.bricks.every(k => near.includes(k)) && near.every(k => t.whole.includes(k)), "a body on the surface adds band bricks to the claim, and only band bricks");
+  const added = near.filter(k => !t.bricks.includes(k));
+  assert.ok(added.length > 0 && added.every(k => key(k).every((v, a) => a === 1 || Math.abs(8 * v + 4 - 44) <= 2 + 4 + 16 + 16)), `the added claim (${added.length}) lies within the sphere's bricks and two rings`);
+  assert.ok(free.some(k => !near.includes(k)), "the interior band away from the body stays free");
   // A thin sheet's 4h plane holds it exactly; the thickness test claims it anyway.
   const sheet = bootTieredSet({ ...base, liquid: [{ lo: [0, 0, 0] as Vec3, hi: [128, 2, 128] as Vec3 }] });
   assert.deepEqual(sheet.bricks, sheet.whole, "a 2 h sheet keeps its band");
+});
+
+test("brick initial: a body over the deep lake frees the band it misses, so the lake boots within its authored F pool", () => {
+  // The deep lake 1x authors its pools from its own peak (DEEP_LAKE_POOLS: F 3136). A static box 0.3 m over its still
+  // surface (lane H2's calm fixture) kept the whole band before the bodies' spheres (4587 F bricks, over the pool): the
+  // body is a local solid, so the lake boots its body-free claim and the body's neighbourhood.
+  const method = getMethod("uniform-narrow-band-flip"), definition = getSceneDefinition("deep-lake-1x"), profile = definition.methodProfile!;
+  const values = resolveMethodValues(method, profile.quality, { ...method.appDefaults, ...profile.overrides, engine: "brick" });
+  const boot = (bodies: unknown[]) => {
+    const scene = sceneDocument(definition) as { fluid: { initialLiquidVolumes?: unknown[] }; rigidBodies: unknown[] };
+    scene.fluid.initialLiquidVolumes = []; scene.rigidBodies = bodies;
+    const r = brickSceneSetup(scene as never, values);
+    assert.ok(r.setup, r.gaps.join("; "));
+    return r.setup;
+  };
+  const page_m = 1.6, at = (p: number) => -6.4 + (p + 0.5) * page_m;
+  const box = { id: "calm-body", name: "Hovering box", shape: "box", motion: "static", dimensions_m: { x: 0.4, y: 0.4, z: 0.4 }, density_kg_m3: 500, position_m: { x: at(5), y: 9.7, z: at(5) }, orientation: { w: 1, x: 0, y: 0, z: 0 }, linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 }, restitution: 0, friction: 0.5 };
+  const free = boot([]), body = boot([box]);
+  const f = body.capacities.f, n = body.bootBricks!.length, n0 = free.bootBricks!.length;
+  assert.ok(free.bootBricks!.every(k => body.bootBricks!.includes(k)), "the body-free claim is kept");
+  assert.ok(n > n0 && n <= f, `the body's boot claims ${n} F bricks (${n0} without it) within the authored pool ${f}`);
+  // The added claim lies about the body (page column 5, 5: bricks 20 .. 23 an axis, the rings two and two more).
+  const added = body.bootBricks!.filter(k => !free.bootBricks!.includes(k));
+  assert.ok(added.every(k => [k & 1023, (k >>> 20) & 1023].every(v => v >= 20 - 5 && v <= 23 + 5)), "the added claim lies about the body");
 });
