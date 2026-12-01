@@ -4,15 +4,14 @@
 // about the box's centre, while the 4h tiles and 8h bricks are. The liquid is a slab across the middle of x, cells
 // 8..16, full depth z, 12 cells tall: the scene is symmetric under x -> 24 - x, and it reaches both x walls by step 11.
 //
-// It is the cheap regression for the padded dam's step-13 demotion. In both scenes the census demotes a tile beside the
-// slab's left foot one step before its mirror (step 13 here: h tiles per tile column 4,3,4,4,4,4, calm 0,2,0,0,0,0).
-// That is the census certificate's own orientation, not the padding: a tile's canonical faces are its high faces
-// (umSignedFaceExtent), so a tile and its mirror read different faces, and the same slab unpadded (32^3, the region
-// grid symmetric) breaks the mirror too (step 14: h 13,16,13,16,16,8,16,16). An unpadded scene symmetric under
-// x -> 32 - x (two such slabs at x 4..12 and 20..28, each foot 4 cells from a lattice wall) is off by 6.0% at step 18,
-// its low-x foot reaching its wall first, as here. Past-box cells are in no census statistic
-// (rgInLattice, rhCorner, rsBeyond, rsFace, cdCornerPhi and hvCorner/hvLive all stop at the box: brick-deep-hold.test.ts),
-// so the residual mirror error is the lattice-oriented discretisation's. Here it peaks at 0.9% (step 16) against MIRROR.
+// It is the cheap regression for the padded dam's step-13 demotion. Until 2026-12-01 the census demoted a tile beside
+// the slab's left foot one step before its mirror (step 13 here: h tiles per tile column 4,3,4,4,4,4, calm 0,2,0,0,0,0),
+// and the mirror peaked at 0.9% (step 16). That was the census certificate's orientation, not the padding: a tile's
+// speed read its high faces alone (umSignedFaceExtent), so fronts moving -x led fronts moving +x, padded or not (two
+// slabs symmetric in an unpadded 32^3 lattice drifted 6.0% by step 18). The certificate now reads both faces of each
+// owner (brick-census.wgsl.ts ncExtent1, ncExtent4), and the mirror here holds 1.0e-3. Past-box cells are in no census
+// statistic (rgInLattice, rhCorner, rsBeyond, rsFace, cdCornerPhi and hvCorner/hvLive stop at the box:
+// brick-deep-hold.test.ts).
 //
 // Each step (20 steps) the test checks: no FAIL latch; no pressure row past the box and every box face of a liquid h row
 // WALL (assertPaddedPressure's observables); no liquid past the box; the x mirror within MIRROR of the liquid past the

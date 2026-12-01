@@ -1107,7 +1107,13 @@ fn ncFlush(){
  * nbActivityTriggered (uniform-narrow-band-activity.wgsl.ts l.28). Timing as the old: the activity runs at the frame
  * head and reads the certificate the last frame's plan built after its remap, on the extension (here certError
  * after the last step's transfer, on the US the step's part 2 extended); the boot's census and the kick's TRIG census
- * read no certificate (DEF 0: width 0), so they saturate, as the old frame 1 and kick read a zero copy. */
+ * read no certificate (DEF 0: width 0), so they saturate, as the old frame 1 and kick read a zero copy.
+ * Both faces (lane W3, 2026-12-01): an owner's extent spans its low and high faces along each axis (ncExtent1,
+ * ncExtent4: an h face, a 4h patch, or sixteen h patches beside an h tile on either side). The old umSignedFaceExtent
+ * took the high face alone (the low only where low-open), so a tile's speed read the face its flow leaves by on one
+ * side and the face it enters by on the other: under x -> -x the certificate's speeds, and so its fast and calm
+ * decisions, differed. A two-slab dam symmetric in a 32^3 lattice drifted 6.0% toward low x by step 18 (fronts moving
+ * -x led fronts moving +x); with both faces it holds 1.0e-3. ncExtentEnd's low-open face is now one of these. */
 const PLAN = /* wgsl */`
 const NC_PLAN_MAX:f32=3.402823e38;
 // umLowOpen (uniform-lattice-address.ts l.311): an origin on a page's low face with nothing stored below it.
@@ -1120,13 +1126,16 @@ fn ncExtentEnd(origin:vec3i,a:u32,e0:vec3f)->vec3f{
   return vec3f(e.x,e.y,select(0.0,1.0,e.z!=0.0&&e.x<=e.y));
 }
 // An h owner (a unit tile's cell): its own texel.
-fn ncExtent1(origin:vec3i,a:u32)->vec3f{var e=vec3f(NC_PLAN_MAX,-NC_PLAN_MAX,1.0);ncExtentAdd(&e,ncFace(origin,a));return ncExtentEnd(origin,a,e);}
+fn ncExtent1(origin:vec3i,a:u32)->vec3f{var e=vec3f(NC_PLAN_MAX,-NC_PLAN_MAX,1.0);ncExtentAdd(&e,ncFace(origin,a));var lq=origin;lq[a]-=1;ncExtentAdd(&e,ncFace(lq,a));return ncExtentEnd(origin,a,e);}
 // A 4h owner: its high face (umFace(owner, a, 1)), one 4h patch, or sixteen h patches beside an h tile.
 fn ncExtent4(origin:vec3i,a:u32)->vec3f{
   var e=vec3f(NC_PLAN_MAX,-NC_PLAN_MAX,1.0);
   var probe=origin;probe[a]+=4;var anchor=probe;anchor[a]-=1;
   let parts=select(1u,16u,ncCellKind(probe)==0u&&ncCellOwnerH(probe));
   for(var part=0u;part<parts;part++){var q=anchor;q[(a+1u)%3u]+=i32(part%4u);q[(a+2u)%3u]+=i32(part/4u);ncExtentAdd(&e,ncFace(q,a));}
+  var lowP=origin;lowP[a]-=1;
+  let lowParts=select(1u,16u,ncCellKind(lowP)==0u&&ncCellOwnerH(lowP));
+  for(var part=0u;part<lowParts;part++){var q=lowP;q[(a+1u)%3u]+=i32(part%4u);q[(a+2u)%3u]+=i32(part/4u);ncExtentAdd(&e,ncFace(q,a));}
   return ncExtentEnd(origin,a,e);
 }
 // localSpeed's tileVelocity words of one owner's extent: max order(e.hi) (word a) and max order(-e.lo) (word 3 + a),
