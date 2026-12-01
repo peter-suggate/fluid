@@ -1787,23 +1787,24 @@ fn ncJoined(t:vec3i)->bool{
 }
 ${hold ? `// The test hold (BrickCensusHold): band, and not calm, whatever the rules decide.
 fn cdHeld(t:vec3i)->bool{return all(t>=vec3i(${hold.lo.join(",")}))&&all(t<vec3i(${hold.hi.join(",")}));}
-` : ""}${bodies ? `// The body rule (lane P, M5; coordinator 2026-11-17): a NEAR_BODY tile and its ring stay h. Every tile of a brick
-// the head's bodyStamp gives a K slot is h (pressure-composite latches a cut brick with a tile that is not), and every
-// tile setMark marks (its 0xb3 latches one that is not); each, with its one-tile ring, is band and never calm. The
+` : ""}${bodies ? `// The body rule (lane P, M5; coordinator 2026-11-17): a NEAR_BODY tile and its ring stay h. Every band or liquid tile
+// of a brick the head's bodyStamp gives a K slot is h (rowsC latches a liquid native row in a body's brick), and so is
+// every such tile setMark marks; each, with its one-tile ring, is band and never calm. The
 // stamp's bricks: F_BODY at the head (NEAR_BODY | BODY_WAS, part 2's class of the completed step) and the bricks the
 // stamp's own test (pbBrickCandidates) takes, at the boot's census as at every head's: the census reads the ring slot's
 // bodies itself. A tile is held when one of the bricks of its 27 tiles is such a brick, or one of the 27 is marked
 // (pbBrickMarkTile). The one-tile ring is the travel margin of a body that moves less than 4h before the next census.
 // Lane E (2026-11-29): the ring only where it can matter (ring): a band or liquid tile (the operator latches a body
 // brick beside a wet 4h tile, 0xa5), or near a moving body. A static body's dry ring tile no step's liquid reaches
-// (not band) holds nothing a body couples to; the old engine marked live tiles only (umTileLive). The tile itself (its
-// brick a body brick, or it marked) is held whatever: every tile of a stamped brick is h (the operator's latch).${tiered ? `
+// (not band) holds nothing a body couples to; the old engine marked live tiles only (umTileLive). Lane A2 (2026-12-01):
+// nor does the tile itself, its brick a body brick or it marked: a stamped brick's dry 4h tile is a static cut
+// brick's (the operator latches only a liquid native row in it, rowsC; setMark marks it without a latch).${tiered ? `
 fn cdTileLiquid(t:vec3i)->bool{for(var k=0u;k<8u;k++){if(cdCornerPhi(t+vec3i(vec3u(k&1u,(k>>1u)&1u,k>>2u)))<0.0){return true;}}return false;}` : ""}
 fn cdBodyHeld(t:vec3i,ring:bool)->bool{
-  // With no body on (an empty roster: RING_FLAG.BODIES off) no body is tested, but a brick that holds a stamp
-  // (NEAR_BODY or BODY_WAS) is still held below: its cut is cleared only by this step's bodies stage (the BODY_WAS
-  // pass), and a stamped brick's tiles are h (the pressure latches a cut brick without one). A body removed from the
-  // roster (deep-lake-1x with a static box, advanced with an empty roster) latched so at step 1.
+  // With no body on (an empty roster: RING_FLAG.BODIES off) no body is tested, but a band or liquid tile of a brick
+  // that holds a stamp (NEAR_BODY or BODY_WAS) is still held below: its cut is cleared only by this step's bodies stage
+  // (the BODY_WAS pass), and a liquid native row in a body's brick latches (rowsC). A body removed from the roster
+  // (deep-lake-1x with a static box, advanced with an empty roster) latched so at step 1.
   let on=pbBrickBodiesOn();
   var moving=false;
   let rlo=(t-vec3i(1))>>vec3u(1u);
@@ -1823,10 +1824,15 @@ fn cdBodyHeld(t:vec3i,ring:bool)->bool{
     let travel=length(b.linearVelocity.xyz)*horizon;
     if(!(distance(clamp(c,tlo,thi),c)>CD_SLACK*(radius+travel+cell))){nearT=true;}
   }
-  let wide=ring||moving;
+  // Lane A2 (2026-12-01): a tile that is neither band nor liquid, near no moving body, is held by nothing, its own
+  // brick's stamp included. Such a tile has no pressure row (the operator's rows are h liquid cells, and rowsC latches a
+  // liquid native row in a body's brick), no liquid reaches it before the next census (not band), and the coupling
+  // reads its cells as air (the F word of a dry 4h tile is the owner-resolved cache): a static body's dry tile is a
+  // static cut's dry tile. Held, its h ownership made it a residency owner, whose ring bricks setMark marked NEAR_BODY
+  // in turn: the awning's whole canopy and posts were h (3770 dry tiles of 6511 at step 300).
+  if(!(ring||moving)){return false;}
   for(var n=0u;n<8u;n++){
     let nb=rlo+vec3i(i32(n&1u),i32((n>>1u)&1u),i32(n>>2u));if(!nbBrickInRange(nb)){continue;}
-    if(!wide&&any(nb!=(t>>vec3u(1u)))){continue;}
     let s=nbFSlotOfBrick(nb);
     if(s<NB_SEAM&&(nbFRec(s,NB_REC_CLASS)&(NB_CLASS_NEAR_BODY|NB_CLASS_BODY_WAS))!=0u){return true;}
     if(nearB&&nbInLattice(8*nb)&&pbBrickCandidates(8*nb)!=0u){return true;}
@@ -1835,7 +1841,6 @@ fn cdBodyHeld(t:vec3i,ring:bool)->bool{
   for(var n=0u;n<27u;n++){
     let q=t+vec3i(i32(n%3u),i32((n/3u)%3u),i32(n/9u))-vec3i(1);
     if(!nbTileInLattice(q)){continue;}
-    if(!wide&&any(q!=t)){continue;}
     let tl=vec3u(q&vec3i(1));
     if(pbBrickMarkTile(8*(q>>vec3u(1u)),tl.x|(tl.y<<1u)|(tl.z<<2u))){return true;}
   }

@@ -181,8 +181,10 @@ var<workgroup> wNb:array<u32,27>;
         for(var q=0u;q<8u;q++){if(nbCVertex(T+vec3i(vec3u(q&1u,(q>>1u)&1u,q>>2u)))<0.0){on=1u;}}
       }` : ""}
       if(on!=0u){wet|=1u<<t;}${bodies ? `
-      // A2 (§4): the body criterion of tile t; a marked tile is h-owned${tiered ? " (tiered: a 4h tile latches, 0xb3)" : ""}.
-      if(pbBrickMarkTile(o,t)){atomicOr(&wBody,1u<<t);${tiered ? "if(((tiles>>t)&1u)==0u){nbFail(NB_FAIL_UNSUPPORTED,0xb3000000u|atomicLoad(&dir[NB_D_FREC+32u*slot+NB_REC_KEY]));}" : ""}}` : ""}
+      // A2 (§4): the body criterion of tile t. A marked 4h tile no longer latches (lane A2, 2026-12-01): the census
+      // holds a body's band and liquid tiles h (cdBodyHeld), a dry one stays 4h as a static cut's, and a liquid native
+      // row in a body's brick latches in the operator (rowsC).
+      if(pbBrickMarkTile(o,t)){atomicOr(&wBody,1u<<t);}` : ""}
     }
     if(wet!=0u){atomicOr(&wTiles,wet);}${edge ? `
     // The open top (brick-scene.ts BRICK_OPEN_TOP_HEADROOM) and an open world's sides (BRICK_OPEN_WORLD_MARGIN): the

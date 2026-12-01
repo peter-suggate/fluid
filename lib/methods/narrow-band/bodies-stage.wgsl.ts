@@ -15,13 +15,15 @@
  *   a BODY_WAS-only brick is the clean-up pass, BMASK 0: the static values and W = 0 (bitwise the static hooks').
  * - cfg.z = 1, over F_ENTER (A2's entry path): an entering brick with an h tile whose BMASK is not 0 becomes NEAR_BODY
  *   and is stamped in the same step, so no brick enters open inside a body. One with no h tile (part 2's claims start
- *   4h) waits for the census to hold it h; a tile of it the body marks latches 0xb3 at setMark, never open inside. It runs after solidStamp, so the brick's CUT_STATIC (and
+ *   4h) is stamped from part 2's setMark on (NEAR_BODY); a dry 4h tile of a body's brick stays 4h (lane A2: the census
+ *   holds a body's band and liquid tiles h, and a liquid native row in a body's brick latches in rowsC). It runs after
+ *   solidStamp, so the brick's CUT_STATIC (and
  *   with it the K slot's hold once the body leaves) is solidStamp's own.
  * Each stamped brick takes its K slot (nbKTake, A5: POOL_K latched and the brick left uncut when the pool is out), and
  * the stamp writes the whole slot: BMASK, FRAC, AP0-2, W0-2 (A1), and FLAGS.OPEN (A8) on its cells.
  * Latches (FAIL.UNSUPPORTED, info tag | value): 0xb1 a candidate body's shape tag is not stamped (a rounded plate or
- * an unknown tag; info the body); 0xb2 a body's cut header is out of range (info the body); 0xb3 (setMark, tiered) a
- * marked tile is not h-owned (info the brick key).
+ * an unknown tag; info the body); 0xb2 a body's cut header is out of range (info the body). 0xb3 (setMark: a marked
+ * tile not h-owned) is retired (lane A2, 2026-12-01).
  *
  * bodyCouple (§6, brickBodyCoupleKernel): part 2, after F's tail (X final), over F_BODY: a workgroup a brick whose K slot
  * the head stamped with BMASK != 0 (every such brick is NEAR_BODY or BODY_WAS at part 2's setMark, so F_BODY holds
@@ -86,10 +88,10 @@ var<workgroup> wHead:vec4u;
       var go=false;var mask=0u;
       if(entry){
         // A skirt brick (no cell in the lattice) is never a body brick (pbBrickMarkTile's rule). Nor is a brick with no
-        // h tile (REC.MASK): one part 2 claimed starts 4h (setClaimBricks), after the census that would hold it h, and
-        // a body brick's tiles are h (the pressure latches one that is not). The census holds it h from its next head
-        // (cdBodyHeld), and a tile the body marks before then latches 0xb3 in setMark. Backyard's board bricks under the
-        // resting ball entered so and latched UNSUPPORTED at frame 1 (2026-11-18).
+        // h tile (REC.MASK): one part 2 claimed starts 4h (setClaimBricks), after the census that would hold it h; part
+        // 2's setMark marks it NEAR_BODY and the next head stamps it, its band and liquid tiles h from that head's census
+        // (cdBodyHeld). Backyard's board bricks under the resting ball entered so and latched UNSUPPORTED at frame 1
+        // (2026-11-18), when every tile of a body's brick had to be h.
         let hTiles=(atomicLoad(&dir[r+NB_REC_MASK])&0xffu)!=0u;
         if((cls&NB_CLASS_NEAR_BODY)==0u&&hTiles&&nbInLattice(nbFOrigin(s))){mask=pbBrickCandidates(nbFOrigin(s));go=mask!=0u;}
         if(go){atomicOr(&dir[r+NB_REC_CLASS],NB_CLASS_NEAR_BODY);}
@@ -150,9 +152,9 @@ var<private> bcK:u32;
 var<private> bcScale:f32;
 fn bcFrac(l:u32)->f32{return cut[NB_CUT_FRAC+NB_STRIDE*bcK+l];}
 fn bcPressure(c:vec3i,l:u32)->f32{return pres[NB_PRES_F_X+NB_STRIDE*bcS+l]*bcScale;}
-// A vertex's phi (h) as nbVertexPhi reads an h-owned vertex (§4 keeps the body tiles h, and setMark latches 0xb3
-// otherwise; their one-tile ring is h where it is band or liquid, or the body moves, and elsewhere a dry 4h tile whose
-// F word is the owner-resolved cache): NB_PHI_FAR outside the lattice's vertices, NB_PHI_AIR_C where no F slot holds it.
+// A vertex's phi (h) as nbVertexPhi reads an h-owned vertex (the census keeps a body's band and liquid tiles and their
+// one-tile ring h, and every tile near a moving body; elsewhere a dry 4h tile whose F word is the owner-resolved
+// cache): NB_PHI_FAR outside the lattice's vertices, NB_PHI_AIR_C where no F slot holds it.
 fn bcVertex(v:vec3i)->f32{
  if(any(v<vec3i(0))||any(v>NB_LATTICE)){return NB_PHI_FAR;}
  let s=nbFSlotOfBrick(v>>vec3u(3u));if(s>=NB_SEAM){return NB_PHI_AIR_C;}
