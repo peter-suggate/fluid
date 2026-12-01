@@ -99,7 +99,10 @@ export const MG_GATE = { F: ARGS.LANE_P, C: ARGS.LANE_P + 3, ONE: ARGS.LANE_P + 
   HB: ARGS.LANE_P + 21, HP: ARGS.LANE_P + 24, ZL: ARGS.LANE_P + 27,
   /** The wide top's gates (MGPCGOptions.topWide), TW + 3 j: j 0 pmgTopL4's (L5 rows / 8), j = l - 4 the L(l) passes'
    * (L(l + 1) rows / 8: a workgroup an eight parents' blocks), 0 when the slot is closed. */
-  TW: ARGS.LANE_P + 30 } as const;
+  TW: ARGS.LANE_P + 30,
+  /** The rigid coupling's per-slot passes (pmgBodyGate, after pmgBodyJ): BZ pmgBodyZ's (F_BODY's G1 triple) and BF
+   * pmgBodyFold's ([body capacity, 1, 1]) while the solve holds an implicit body, else no workgroup. */
+  BZ: ARGS.LANE_P + 96, BF: ARGS.LANE_P + 99 } as const;
 /** P's header words (set 128..191). */
 export const MG_HEADER = {
   OPEN: 128, RMAX: 129, RZ: 130, ALPHA: 131, ITERATIONS: 132, CAPPED: 133, RMAX0: 134, TOTAL: 135,
@@ -420,6 +423,7 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
   const bodies = options.bodies;
   if (bodies && !cuts) throw new Error("Pool MGPCG: the monolithic rigid coupling needs the cuts (a body brick's K slot)");
   if (bodies && !(bodies.h_m > 0)) throw new Error(`Pool MGPCG: body frame h ${bodies.h_m}`);
+  if (MG_GATE.TW + 3 * Math.max(1, mgTop(L.lattice).top - 3) > MG_GATE.BZ) throw new Error(`Pool MGPCG: the wide top's ${mgTop(L.lattice).top} levels' gates reach the body gates`);
   if (live && !mgLive(L)) throw new Error(`Pool MGPCG: live lists with ${L.cap.f} F slots (fold ${FOLD})`);
   // A brick kernel's head over F_ALL, or (live) over HB's exact arguments: no count test.
   const fHead = (wcount = "") => live
@@ -960,6 +964,18 @@ var<workgroup> mbHead2:vec2u;var<workgroup> mbMaskA:atomic<u32>;var<workgroup> m
     let v=mbSum6(lid,lin,ang);
     if(lid<6u){pmgB[base+lid]=bitcast<u32>(v);}
   }
+}`);
+  // pmgBodyGate (one lane, the setup's, after pmgBodyJ): the slots' pmgBodyZ and pmgBodyFold dispatch only while the
+  // solve holds an implicit body (mbOn and mbImplicit, pmgBodyJ's tests): with none, pmgBodyJ marks no K slot, so every
+  // pmgBodyZ workgroup returns at mbBrick and every pmgBodyFold writes W = M~ 0 = 0 over the zeros pmgBodyFold0 left,
+  // the same words with no launch. The awning's five static bodies launched 472 empty 512-lane workgroups a slot.
+  const bodyGate = bodies && kernel("pmgBodyGate", [CFG, setRW, dirRO, argsRW, BODIES_RO, BODY_CUTS_RO, ...MB_M], [], mbBodies + /* wgsl */`
+@compute @workgroup_size(1) fn pmgBodyGate(){
+  var on=false;
+  if(mbOn()){for(var i=0u;i<pbBodyCount();i++){if(mbImplicit(i)){on=true;}}}
+  let f=NB_ARGS_PER_LIST*NB_LIST_F_BODY+NB_ARGS_G1;
+  args[P_GATE_BZ]=select(0u,args[f],on);args[P_GATE_BZ+1u]=select(1u,args[f+1u],on);args[P_GATE_BZ+2u]=1u;
+  args[P_GATE_BF]=select(0u,${u(NB)},on);args[P_GATE_BF+1u]=1u;args[P_GATE_BF+2u]=1u;
 }`);
   // pmgBodyFold (a workgroup a body): J^T y over F_BODY's marked bricks in list order, then W = M~ J^T y. The setup's
   // (init): Wx from the guess, Wz = Wd = 0. A slot's: Wz; x += alpha_old d and d = z + beta d (pmgDirection's, beta
@@ -2908,6 +2924,7 @@ fn pKnown(par:u32,cs:u32,step:u32)->bool{
       { kernel: setupClear, dispatch: { direct: [1, 1, 1] } },
       // The bodies' rows and the RHS's V* before the guess reads the RHS; J^T of the guess before setupF's r.
       ...(bodyJ ? [{ kernel: bodyJ, dispatch: list(LIST.F_BODY) }] : []),
+      ...(bodyGate ? [{ kernel: bodyGate, dispatch: { direct: [1, 1, 1] as [number, number, number] } }] : []),
       ...(guessOn ? [{ kernel: guess, dispatch: fRows }] : []),
       ...(guessWalls ? [{ kernel: wallsFKernel(false, true), dispatch: fRows }] : []),
       // A detail engine's floating components (pressure-floating.wgsl.ts): compatible data and the parent's gauge on
@@ -2938,7 +2955,7 @@ fn pKnown(par:u32,cs:u32,step:u32)->bool{
         { kernel: topWideKernels.l4, dispatch: { indirect: MG_GATE.TW }, z: k },
       ] as BrickPlacement[] : [{ kernel: top, dispatch: { direct: [1, 1, 1] }, z: k } as BrickPlacement]),
       cCap(up3, k), ...(deepPost ? [gC(deepPost, k)] : []), gC(up2, k), gC(nativePost1, k), gF(up1, k), gC(nativePost0, k), ...(bsb ? [gF(postU, k)] : []), gS(postS, k), gF(postZ, k),
-      ...(bodyZ && bodyFold ? [{ kernel: bodyZ, dispatch: list(LIST.F_BODY), z: k }, { kernel: bodyFold, dispatch: { direct: [NB, 1, 1] as [number, number, number] }, z: k }] : []),
+      ...(bodyZ && bodyFold ? [{ kernel: bodyZ, dispatch: { indirect: MG_GATE.BZ }, z: k }, { kernel: bodyFold, dispatch: { indirect: MG_GATE.BF }, z: k }] : []),
       ...(foldRZ ? [{ kernel: foldRZ, dispatch: { indirect: MG_GATE.ONE }, z: k }] : []), gFC(direction, k), ...(directionD ? [gC(directionD, k)] : []),
       ...(foldPQ ? [{ kernel: foldPQ, dispatch: { indirect: MG_GATE.ONE }, z: k }] : []), gFC(update, k), ...(updateD ? [gC(updateD, k)] : []),
       // A slot that can never decide encodes no walls: with wallLoose Infinity, slot k decides exactly when k < wallDecisions

@@ -8,8 +8,9 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BrickLayout } from "./brick-abi";
+import { ARGS, BrickLayout } from "./brick-abi";
 import { compositeMGPCG } from "./brick-pressure-solver";
+import { MG_GATE } from "./pressure-mgpcg";
 import type { BrickPlacement } from "./brick-kernel";
 
 function placements(bodies: boolean, monolithic = true, density?: number): { all: BrickPlacement[]; buffers: Record<string, number> } {
@@ -58,4 +59,25 @@ test("monolithic coupling: a Z bearing's body turns about its axle only in the s
   }
   assert.ok(of(hinged, "pmgBodyFold").code.includes("let dw=hg.inv*(mbG[5]+cross(hg.arm,vec3f(mbG[0],mbG[1],mbG[2])).z);"), "the fold's axle row");
   assert.ok(of(hinged, "pmgBodyJ").code.includes("if(hg.on){") && of(hinged, "pmgBodyJ").code.includes("else{dRhs-=dt*h*dot(0.25*vec3f(q),g);}"), "J's V*: the bearing's step, gravity for a free body");
+});
+
+test("monolithic coupling: the slots' Z and fold launch through pmgBodyGate's words, set after J", () => {
+  // With no implicit body pmgBodyJ marks no K slot, so Z and the fold are no-ops: pmgBodyGate (one lane, in the setup
+  // after J) writes no workgroup for them then, decided on the GPU from the roster.
+  const L = new BrickLayout({ lattice: [64, 32, 32], f: 125, c: 8, b: 16, k: 18, particles: 1024 });
+  const s = compositeMGPCG({ monolithic: true })(L, { bodies: { frame_m: [-0.8, 0, -0.4], h_m: 0.025 } });
+  const name = (p: BrickPlacement) => p.kernel.label.split(" / ").pop()!.split(":").pop()!;
+  const setup = s.setup.map(name), j = setup.indexOf("pmgBodyJ"), g = setup.indexOf("pmgBodyGate");
+  assert.ok(j >= 0 && g === j + 1, `the gate right after J (${j}, ${g})`);
+  const gate = s.setup[g]!;
+  assert.deepEqual(gate.dispatch, { direct: [1, 1, 1] }, "one lane");
+  assert.ok(gate.kernel.code.includes("if(mbOn()){for(var i=0u;i<pbBodyCount();i++){if(mbImplicit(i)){on=true;}}}"), "J's tests");
+  for (let i = 0; i < s.slots; i++) {
+    const slot = s.slot(i);
+    assert.deepEqual(slot.find(p => name(p) === "pmgBodyZ")!.dispatch, { indirect: MG_GATE.BZ }, `slot ${i}: Z`);
+    assert.deepEqual(slot.find(p => name(p) === "pmgBodyFold")!.dispatch, { indirect: MG_GATE.BF }, `slot ${i}: fold`);
+  }
+  const words = Object.entries(MG_GATE).filter(([k]) => k !== "BZ" && k !== "BF").map(([, w]) => w);
+  for (const w of words) assert.ok(w + 3 <= MG_GATE.BZ || w >= MG_GATE.BF + 3, `gate word ${w} clear of the body gates`);
+  assert.ok(MG_GATE.BZ + 3 <= MG_GATE.BF && MG_GATE.BF + 3 <= ARGS.LANE_F, "inside lane P");
 });
