@@ -638,6 +638,43 @@ fn lcProject(v:vec3i,start:vec3i)->f32{
  }
  return 1e30;
 }
+// The distance from v to its nearest crossing cell's zero (nbfCellDistance, F's crossing-cell formula; a cell of width w
+// in its own units, times w) over every cell within reach of v, else reach: no projection converged and F named no
+// crossing cell. Newton in the descent cell's trilinear runs to a same-sign extremum where that cell's field holds no
+// zero in its steps' reach, and the vertex took the fallback, 5 h, though a zero lay in a cell beside (seep: 35 of 825
+// built vertices at step 150, 66 of 70 failed projections still taking full 1.5 h steps at the fifth).
+// v is a C vertex (a multiple of 4), so the tiles v/4 - 2 to v/4 + 1 a axis hold every cell whose closed box is within
+// 4.99 of v; a box at or past the best distance found holds no nearer zero, and is skipped: the eight tiles about v
+// first (box distance 0), then the rest (4 and more). A shut cell is no crossing, nor is a tile no page holds (air). A
+// 4h tile's corners are its interpolant's C words (nbCVertex: a corner F owns keeps F's copy, lcMirror), one load each;
+// nbVertexPhi's owner walk at each corner cost seep's lcRetireLong 0.17 ms for its 35 scans (frozen, step 150). An h
+// tile's cells run on bounds from p and best, not a literal 64: unrolled, its eight owner walks a cell took the
+// kernel's expansion to 1.27e9 (brick-kernel-expansion.test.ts budget 1e9).
+fn lcBoxDistance(p:vec3f,lo:vec3f,hi:vec3f)->f32{return length(max(max(lo-p,p-hi),vec3f(0.0)));}
+fn lcNearestCrossing(v:vec3i,reach:f32)->f32{
+ let p=vec3f(v);var best=reach;let base=(v>>vec3u(2u))-vec3i(2);
+ for(var ring=0u;ring<2u;ring++){for(var k=0u;k<64u;k++){
+  let local=vec3i(i32(k&3u),i32((k>>2u)&3u),i32(k>>4u));
+  if(all(local>=vec3i(1))&&all(local<=vec3i(2))!=(ring==0u)){continue;}
+  let t=base+local;let o=4*t;
+  if(!nbInWallC(o)||nbCSlotOfPage(t>>vec3u(3u))==NB_NONE||lcBoxDistance(p,vec3f(o),vec3f(o+vec3i(4)))>=best){continue;}
+  var cv:array<f32,8>;
+  if(lcWidthAt(o)==4){
+   for(var j=0u;j<8u;j++){cv[j]=nbCVertex(t+lcCorner(j));}
+   let d=nbfCellDistance((p-vec3f(o))*0.25,cv);if(d>=0.0){best=min(best,4.0*d);}
+   continue;
+  }
+  // The tile's cells whose slab on each axis lies within best of p (a cell past it on one axis is past it in all).
+  let lo=max(o,vec3i(floor(p-vec3f(best))));let hi=min(o+vec3i(3),vec3i(ceil(p+vec3f(best)))-vec3i(1));
+  for(var z=lo.z;z<=hi.z;z++){for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
+   let c=vec3i(x,y,z);
+   if(lcBoxDistance(p,vec3f(c),vec3f(c+vec3i(1)))>=best){continue;}
+   for(var j=0u;j<8u;j++){cv[j]=nbVertexPhi(c+lcCorner(j));}
+   let d=nbfCellDistance(p-vec3f(c),cv);if(d>=0.0){best=min(best,d);}
+  }}}
+ }}
+ return best;
+}
 // nbBuildDistance at C vertex v of cell c (bank A's value, h units); n: φ at v and its C neighbours (lcRetireLongAt).
 fn lcBuildDistance(v:vec3i,c:vec3i,n:array<f32,7>)->f32{
  let initial=n[0];var value=initial;
@@ -646,11 +683,11 @@ fn lcBuildDistance(v:vec3i,c:vec3i,n:array<f32,7>)->f32{
   // Deviation 10: FC_NEAR only where lNear's window was known (lcNearKnown); else no F candidate, and the C terms
   // (the projection onto the C zero and lcBoundMetric) bound the distance, as where the reach holds none.
   if(fgReach1(c)){let s=fgSlot(c);if(s!=NB_NONE&&lcNearKnown(c)){nearest=fcLoad(FC_NEAR+fgCell(s,c));}}
-  var distance=max(abs(value),5.0);
+  let fallback=max(abs(value),5.0);var distance=fallback;var named=false;
   if(nearest!=NB_NONE){
    let base=fgUnpack(nearest);var cv:array<f32,8>;
    for(var k=0u;k<8u;k++){cv[k]=nbVertexPhi(base+lcCorner(k));}
-   let candidate=nbfCellDistance(vec3f(v-base),cv);if(candidate>=0.0){distance=candidate;}
+   let candidate=nbfCellDistance(vec3f(v-base),cv);if(candidate>=0.0){distance=candidate;named=true;}
   }
   if(abs(value)<4.5){
    // The projection starts in the incident cell on the descent's side of v a axis (the central difference of the
@@ -677,6 +714,7 @@ ${walls ? `   // A shut descent cell: each open incident cell's projection (lcPr
      distance=min(distance,lcProject(v,lcCellOf(v-vec3i(side)-k)));
     }
    }
+   if(!named&&distance>=fallback){distance=lcNearestCrossing(v,fallback);}
   }
   value=sign(initial)*max(distance,1e-8);
  }

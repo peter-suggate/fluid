@@ -580,6 +580,24 @@ function clearOracle(W: World, slots: number[], tally: Tally, setWant: Map<numbe
   return out;
 }
 
+/** lcNearestCrossing: cellDistance (a width-w cell in its own units, times w) over every cell whose closed box is within
+ * reach of C vertex v (the tiles v/4 - 2 to v/4 + 1 a axis, those of a resident page; a 4h tile's corners its C words),
+ * else reach. */
+function nearestCrossing(W: World, v: V, reach: number): number {
+  const box = (lo: V, w: number) => Math.hypot(...v.map((x, a) => Math.max(lo[a]! - x, x - lo[a]! - w, 0)));
+  let best = reach;
+  for (let k = 0; k < 64; k++) {
+    const t = add(sub(shr(v, 2), [2, 2, 2]), [k & 3, (k >> 2) & 3, k >> 4]), o = mul(t, 4);
+    if (!inLattice(o) || W.cslotOfPage(shr(t, 3)) === NONE || box(o, 4) >= best) continue;
+    const cells: [V, number][] = W.widthAt(o) === 4 ? [[o, 4]] : Array.from({ length: 64 }, (_, i) => [add(o, [i & 3, (i >> 2) & 3, i >> 4]), 1]);
+    for (const [c, w] of cells) {
+      if (box(c, w) >= best) continue;
+      const cv: number[] = []; for (let j = 0; j < 8; j++) cv.push(w === 4 ? W.cVertex("PHI", add(t, corner(j))) : W.vertexPhi("PHI", add(c, corner(j))));
+      const d = cellDistance(mul(sub(v, c), 1 / w), cv); if (d >= 0) best = Math.min(best, w * d);
+    }
+  }
+  return best;
+}
 function retireOracle(W: World, slots: number[], tally: Tally): Map<string, number> {
   const out = new Map<string, number>();
   const gradient = (c: V, q: V) => {
@@ -593,11 +611,11 @@ function retireOracle(W: World, slots: number[], tally: Tally): Map<string, numb
     if (Math.abs(initial) <= 1e-8) return initial;
     let nearest = NONE;
     if (W.reach1(c)) { const s = W.fgSlot(c); if (s !== NONE && W.nearKnown(c)) nearest = W.fcell[W.F.fcell.NEAR + W.fgCell(s, c)]!; }
-    let distance = Math.max(Math.abs(initial), 5);
+    const fallback = Math.max(Math.abs(initial), 5); let distance = fallback, named = false;
     if (nearest !== NONE) {
       const base = W.unpack(nearest), cv: number[] = [];
       for (let k = 0; k < 8; k++) cv.push(W.vertexPhi("PHI", add(base, corner(k))));
-      const cand = cellDistance(sub(v, base), cv); if (cand >= 0) { distance = cand; bump(tally, "crossing cell"); }
+      const cand = cellDistance(sub(v, base), cv); if (cand >= 0) { distance = cand; named = true; bump(tally, "crossing cell"); }
     }
     if (Math.abs(initial) < 4.5) {
       // lcBuildDistance's starts: the incident cells on the descent's side a axis (the central difference over the C
@@ -616,6 +634,8 @@ function retireOracle(W: World, slots: number[], tally: Tally): Map<string, numb
         }
       }
       bump(tally, "newton");
+      // lcNearestCrossing: no projection converged and F named no crossing cell.
+      if (!named && distance >= fallback) { distance = nearestCrossing(W, v, fallback); bump(tally, distance < fallback ? "scan found" : "scan none"); }
     }
     return sign(initial) * Math.max(distance, 1e-8);
   };
@@ -657,7 +677,15 @@ interface Fixture {
   /** h tiles to commit over the boot's tiers (WANT then setCommitMask), as brick-set-tiers.test.ts test 1. */ want?: (T: V) => boolean;
   /** Pages made COLD (by key; those resident). */ cold: number[];
   /** Assert every kernel's paths are covered, and force the BULK16 latch at the end. */ full: boolean;
+  /** Run lcRetire alone on a same-sign-extremum field about a coarse C vertex (pocketField), and return its value there. */ pocket?: boolean;
 }
+/** A coarse C vertex v0's same-sign extremum: φ = min(a plane, a ball's distance) about v0, the plane 3 h at v0 and falling
+ * 0.25 h a cell toward +x and -y (its zero 8.5 h off: past five 1.5 h Newton steps), the ball of radius 1.5 about
+ * P = v0 + (-4, 4, 0), the face diagonal behind the descent. v0's six C neighbours all read the plane or the ball's
+ * shoulder (2.5 h at v0 - 4x and v0 + 4y, above the plane's 2 h at v0 + 4x and v0 - 4y), so the descent picks the +x -y
+ * cells and z both: each projection runs the plane and fails. The ball's zero lies in the cells about P's x and y edges, 4.72 h
+ * off: the fallback was 5 h (no edge of v0 crosses; the coarse bound is 2 h + 4). */
+const pocketField = (v0: V) => (v: V) => Math.min(3 - 0.25 * (v[0] - v0[0]) + 0.25 * (v[1] - v0[1]), Math.hypot(...sub(v, add(v0, [-4, 4, 0]))) - 1.5);
 async function runFixture(device: GPUDevice, fx: Fixture) {
     const stages = (c: Parameters<typeof bringUpStages>[0]) => ({ ...bringUpStages(c), tiered: true, buffers: { fcell: fluidLayout(c.layout, { tiered: true }).fcell.words } });
     const e = await BrickEngine.create(device, { lattice: NL, h_m: 1 / N, dt_s: 1 / 60, gravity_mps2: [0, -9.81, 0],
@@ -727,6 +755,20 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
     // ---- φ: analytic on owned vertices, NaN payloads on every other copy; u* = U on every stored face.
     const phiWords = new Uint32Array(await e.read("phi")), W = new World(L, dir, set, fcell);
     W.phi = new Float32Array(phiWords.buffer);
+    // The pocket's vertex: coarse, warm, cold-free, no F slot in reach (no FC_NEAR), its scan's 4h vertices all C's.
+    let v0: V | undefined;
+    if (fx.pocket) v0 = lanes(W, slots).map(x => x.v).find(v => {
+      if (v.some(x => x < 12 || x > N - 12) || W.vertexCold(v) || W.reach1(W.cellOf(v))) return false;
+      for (let k = 0; k < 125; k++) {
+        const q = add(v, mul([k % 5 - 2, Math.floor(k / 5) % 5 - 2, Math.floor(k / 25) - 2], 4));
+        if (!W.cOwned(q) || W.tileOwnerH(shr(q, 2)) || W.vertexCold(q)) return false;
+      }
+      const base = sub(shr(v, 2), [1, 1, 1]);
+      for (let k = 0; k < 8; k++) if (bitsf(W.tileLoad(mul(clampV(add(base, corner(k)), 0, N / 4 - 1), 4), FT.SURF, 0)) > 1) return false;
+      return true;
+    });
+    if (fx.pocket) assert.ok(v0, "a coarse C vertex for the pocket");
+    const field0 = v0 ? pocketField(v0) : phi0, field1 = v0 ? field0 : phi1;
     const put = (kind: "F" | "C", ch: string, slot: number, l: number, x: number | undefined) => { const i = L.base("phi", kind, ch) + BRICK_STRIDE * slot + l; if (x === undefined) phiWords[i] = POISON; else W.phi[i] = x; };
     let poisonF = 0, poisonC = 0, poisonCIn = 0, mirrors = 0;
     for (const [bk, fs] of s0.bricks) {
@@ -734,7 +776,7 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
       for (let l = 0; l < 512; l++) {
         const v = add(mul(b, 8), [l & 7, (l >> 3) & 7, l >> 6]), own = v.every((x, a) => x <= NL[a]!) && W.vertexCoarse(v) === undefined;
         if (!own) poisonF++;
-        put("F", "PHI", fs, l, own ? phi0(v) : undefined); put("F", "PHI1", fs, l, own ? phi1(v) : undefined);
+        put("F", "PHI", fs, l, own ? field0(v) : undefined); put("F", "PHI1", fs, l, own ? field1(v) : undefined);
       }
     }
     for (const [pk, cs] of s0.pages) {
@@ -743,9 +785,9 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
         const v = add(mul(P, 32), mul([l & 7, (l >> 3) & 7, l >> 6], 4)), own = W.cOwned(v);
         // A mirrored corner's copy starts off F's word by 0.5, so each channel's first writer (lcClear PHI, lcAdvect
         // PHI1) must copy it.
-        if (W.mirrored(v)) { mirrors++; put("C", "PHI", cs, l, phi0(v) + 0.5); put("C", "PHI1", cs, l, phi1(v) + 0.5); continue; }
+        if (W.mirrored(v)) { mirrors++; put("C", "PHI", cs, l, field0(v) + 0.5); put("C", "PHI1", cs, l, field1(v) + 0.5); continue; }
         if (!own) { poisonC++; if (v.every((x, a) => x <= NL[a]!)) poisonCIn++; }
-        put("C", "PHI", cs, l, own ? phi0(v) : undefined); put("C", "PHI1", cs, l, own ? phi1(v) : undefined);
+        put("C", "PHI", cs, l, own ? field0(v) : undefined); put("C", "PHI1", cs, l, own ? field1(v) : undefined);
       }
     }
     const velWords = new Uint32Array(await e.read("vel")), vel = new Float32Array(velWords.buffer);
@@ -833,6 +875,14 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
     const fatal = { n: 0 }, sum = (...ts: Tally[]) => { const o: Tally = {}; for (const t of ts) for (const [k, x] of Object.entries(t)) o[k] = (o[k] ?? 0) + x; return o; };
     const cover = (name: string, t: Tally, keys: string[]) => { if (fx.full) for (const k of keys) assert.ok((t[k] ?? 0) > 0, `${name} path ${k} covered`); };
     // The chain: the gate is clear until the first lcClear (zeroed at setClaimPages), which writes it for advect.
+    if (v0) {
+      await resolve();
+      const t = await step("lcRetire", "PHI1", (W, t) => retireOracle(W, slots, t), rel(2e-4));
+      const lane = lanes(W, slots).find(x => x.v.every((c, a) => c === v0[a]))!;
+      const at = new Float32Array((await e.read("phi")).buffer)[L.base("phi", "C", "PHI1") + BRICK_STRIDE * lane.cs + lane.l]!;
+      console.log(`pocket at ${v0.join(",")}: ${at.toFixed(4)} h; ${JSON.stringify(t)}`);
+      return { poisonCIn, mirrors, pocket: at, scans: t["scan found"] ?? 0 };
+    }
     const tL0 = await step("lcClear", "PHI", (W, t, sw) => clearOracle(W, slots, t, sw), rel(0));
     await resolve();
     const tA = await step("lcAdvect", "PHI1", (W, t) => advectOracle(W, slots, t, fatal), rel(2e-4));
@@ -855,7 +905,7 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
     cover("advect", sum(tA, tA2), ["cold hold", "far air", "full path", "wall full path", "foot", "smoothing", "cubic", "wall contact"]);
     cover("couple", tC, ["cold", "no heat", "bulk", "union", "union adds", "erasure", "erasure refused", "guard unknown"]);
     cover("clear", sum(tL0, tL), ["raised", "seed", "collar", "cold"]);
-    cover("retire", tR, ["cold", "no h stencil", "hot", "rebuilt", "crossing cell", "newton", "sentinel"]);
+    cover("retire", tR, ["cold", "no h stencil", "hot", "rebuilt", "crossing cell", "newton", "scan found", "scan none", "sentinel"]);
     // ---- nothing else moved.
     assert.equal(words(await e.read("vel"), velWords), 0, "vel untouched");
     // Save lcClear's re-resolve stamps (FC_RES's C words: fluid-grid.wgsl.ts), a stamp only on a page it changed.
@@ -875,6 +925,17 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
     console.log(`levelset-coarse: BULK16 latch FAIL ${header[H.FAIL]} info 0x${header[H.FAIL_INFO]!.toString(16)}`);
     return { poisonCIn, mirrors };
 }
+
+test("levelset-coarse (GPU): a vertex whose projections run to a same-sign extremum takes its nearest crossing cell's zero, not the 5 h fallback", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  await withUniformDevice("levelset coarse pocket", async device => {
+    const r = await runFixture(device, { hi: [30.3, 40.3, 30.3], cold: [], full: false, pocket: true });
+    assert.ok(r.scans! >= 1, "the scan found a zero");
+    // The represented zero's nearest point: the crossing on P's x and y edges, |(-2.5, 4, 0)| = sqrt(22.25) h (the plane's
+    // crossing cells lie 8.5 h off); the fallback was 5 h.
+    assert.ok(Math.abs(r.pocket! - Math.sqrt(22.25)) < 1e-3, `the pocket vertex's distance ${r.pocket}`);
+  });
+});
 
 test("levelset-coarse (GPU): advect, couple, clear, retire and publish of the 4h corners match the CPU oracle", GPU, async () => {
   const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
