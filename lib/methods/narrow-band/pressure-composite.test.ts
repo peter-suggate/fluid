@@ -27,7 +27,7 @@ test("pressure composite rows (GPU): band, seam, native, wall and start rows as 
     for (const cs of pages) for (let i = 0; i < BRICK_CELLS; i++) assert.equal(enteredX[BRICK_STRIDE * cs + i], 0, `C X at entry, slot ${cs}`);
     // ---- Run the rows.
     const K = pressureCompositeKernels(L);
-    await e.run([{ kernel: K.tileRoots, dispatch: { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.G1 } }, { kernel: K.rowsF, dispatch: { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.G1 } }, { kernel: K.rowsC, dispatch: ROWS_C_PAGES }]);
+    await e.run([{ kernel: K.tileRoots, dispatch: { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.G1 } }, { kernel: K.rowsF, dispatch: { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.G1 } }, { kernel: K.rootsC!, dispatch: { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 } }, { kernel: K.rowsC, dispatch: ROWS_C_PAGES }]);
     const header = await e.read("set", 0, 256);
     assert.equal(header[H.FAIL], 0, `FAIL ${header[H.FAIL]} info ${header[H.FAIL_INFO]?.toString(16)}`);
     const readF = async (ch: string) => new Float32Array((await e.read("pres", L.base("pres", "F", ch), L.cap.f * BRICK_STRIDE)).buffer);

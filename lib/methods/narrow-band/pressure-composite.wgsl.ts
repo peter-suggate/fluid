@@ -317,12 +317,16 @@ fn poTileOpen(t:vec3i)->bool{return nbTileInWallBox(t);}
 // held fit, the mean of its 64 h centres (pcHeldFit: weights 1/2 on the tile's faces, /64);
 // RO_FAR off the lattice or in a non-resident page.
 fn poRootPhi4(T:vec3i)->f32{var v:array<f32,8>;for(var j=0u;j<8u;j++){v[j]=nbCVertex(T+poCorner(j));}return poMean8(v);}
+// A non-h tile's 4h root where pressureRootsC has stored it (PO_ROOTS_C: the kernels after it in the step, rowsC,
+// projectC, rowsD and projectD): its C PPHI, poRootPhi4's value bit for bit, in the box. Past the box, rowsC sets
+// PPHI 0 (no row), so the sum is taken there. cs is T's page's C slot; the caller knows T is no h tile.
+fn poRoot4S(T:vec3i,cs:u32)->f32{if(PO_ROOTS_C&&nbTileInWallBox(T)){return pres[NB_PRES_C_PPHI+NB_STRIDE*cs+nbTileIndex(T)];}return poRootPhi4(T);}
 // An h tile's held fit is computed once a step by tileRoots (before the operator) into its C PPHI, which rowsC
 // keeps; a tile whose brick holds no F slot (never on a resident h tile) sums its vertices here.
 fn poRootPhiG(T:vec3i)->f32{
   if(!nbTileInLattice(T)){return PO_RO_FAR;}
   let cs=nbCSlotOfPage(T>>vec3u(3u));if(cs==NB_NONE){return PO_RO_FAR;}
-  if(!nbTileH(cs,nbTileIndex(T))){return poRootPhi4(T);}
+  if(!nbTileH(cs,nbTileIndex(T))){return poRoot4S(T,cs);}
   if(nbFSlotOfBrick(T>>vec3u(1u))<NB_SEAM){return pres[NB_PRES_C_PPHI+NB_STRIDE*cs+nbTileIndex(T)];}
   var total=0.0;
   for(var z=0;z<=4;z++){for(var y=0;y<=4;y++){for(var x=0;x<=4;x++){
@@ -585,7 +589,7 @@ const headerWGSL = (L: BrickLayout, staged = false, tiered = true, cuts = false)
  * `tiered: false` (the all-h engine) drops the absent-page guard: all-h, an absent page is air (brick-abi.md §2.5). */
 /** pressureRowsC's dispatch: a C_ALL page over two workgroups of 256 lanes (GPU-shape M4, C_ALL2_G1). */
 export const ROWS_C_PAGES = { indirect: ARGS.C_ALL2_G1 } as const;
-export function pressureCompositeKernels(L: BrickLayout, names: { rowsF?: [string, string]; projectF?: [string, string] } = {}, opt: { readonly tiered?: boolean; readonly faces?: number; readonly live?: { readonly hb: number; readonly hp: number; readonly rl: number; readonly rln: number; readonly dry: number; readonly dryl: number; readonly dryn: number }; readonly cuts?: boolean; readonly deep16?: boolean } = {}) {
+export function pressureCompositeKernels(L: BrickLayout, names: { rowsF?: [string, string]; projectF?: [string, string] } = {}, opt: { readonly tiered?: boolean; readonly faces?: number; readonly live?: { readonly hb: number; readonly hp: number; readonly rl: number; readonly rln: number; readonly dry: number; readonly dryl: number; readonly dryn: number }; readonly cuts?: boolean; readonly deep16?: boolean; readonly rootsC?: boolean } = {}) {
   const tiered = opt.tiered !== false;
   // DEEP16 (lane L6, M3c; pressure-deep16.wgsl.ts): rowsC's and projectC's 16h rows, only with the 16h velocity.
   const D16 = deep16CoreWGSL(opt.deep16 === true && tiered) + DEEP16_PRES_WGSL;
@@ -616,7 +620,13 @@ export function pressureCompositeKernels(L: BrickLayout, names: { rowsF?: [strin
   const head = (list: "hb" | "hp", go: string, fill = "") => live === undefined
     ? `let g=nbGroup(wid);if(lid==0u){${fill}${go}=select(0u,1u,g<nbListCount(NB_LIST_F_ALL));}if(workgroupUniformLoad(&${go})==0u){return;}\n  let slot=nbListSlot(NB_LIST_F_ALL,g);`
     : `let g=nbGroup(wid);${fill ? `if(lid==0u){${fill}}` : ""}\n  let slot=u32(pmgF[${list === "hb" ? "PO_HBL" : "PO_HPL"}+g]);`;
-  const k = (label: string, body: string, entry = label, bindings: readonly BrickBinding[] = ROWS, staged = false, cut = false) => brickCellKernel(L, label, bindings, pressureResolveBox(L, headerWGSL(L, staged, tiered, cut) + D16 + body, tiered), entry);
+  // The stored roots (opt.rootsC, default on where tiered): pressureRootsC writes every non-h tile's 4h root into its
+  // C PPHI at the head of the solver's setup, and the kernels after it (ROOTS_C) read that word instead of summing 8
+  // C vertices (each a page lookup) for the tile and again for each neighbour, theta march and start that asks.
+  // rowsC was 1.0 of its 2.4 ms on the 16x deep lake in those sums (lane A4, 2026-12-02).
+  const rootsOn = opt.rootsC !== false && tiered;
+  const ROOTS_C = new Set(["pressureRowsC", "pressureProjectC", "pressureRowsD", "pressureProjectD"]);
+  const k = (label: string, body: string, entry = label, bindings: readonly BrickBinding[] = ROWS, staged = false, cut = false) => brickCellKernel(L, label, bindings, pressureResolveBox(L, `const PO_ROOTS_C:bool=${rootsOn && ROOTS_C.has(label)};\n` + headerWGSL(L, staged, tiered, cut) + D16 + body, tiered), entry);
   const [rowsLabel, rowsEntry] = names.rowsF ?? ["pressureRowsF", "pressureRowsF"];
   const [projectLabel, projectEntry] = names.projectF ?? ["pressureProjectF", "pressureProjectF"];
 
@@ -649,6 +659,40 @@ var<workgroup> trP:array<f32,200>;
     pres[NB_PRES_C_PPHI+NB_STRIDE*nbCSlotOfPage(T>>vec3u(3u))+nbTileIndex(T)]=total/64.0;
   }
 }`, "pressureTileRoots", live === undefined ? ROWS : [...ROWS, FACES]);
+
+  // rootsC: a workgroup a page of C_ALL, at the head of the setup (before rowsC, the first ROOTS_C kernel). Each non-h
+  // tile's 4h root (poRootPhi4: its 8 C vertices' mean) into its C PPHI, from the page's 9^3 C vertices staged once
+  // (nbCVertex's values, so the stored root is poRootPhi4's bit for bit). An h tile's PPHI is tileRoots' held fit.
+  // A DEEP16 page stores none: no ROOTS_C kernel reads a DEEP16 tile's root (rowsC and projectC stop at a DEEP16
+  // neighbour, rowsD's and rcDeepPage's seams read their native neighbours'). rowsC's tier guard on a liquid row's 8
+  // corner vertices (poGuardVertexG: each in a resident page) is here too, from the page's 8 neighbour pages' residency.
+  const rootsC = rootsOn ? k("pressureRootsC", /* wgsl */`
+var<workgroup> rtGo:u32;
+var<workgroup> rtV:array<f32,729>;
+var<workgroup> rtHeld:array<u32,8>;
+@compute @workgroup_size(256) fn pressureRootsC(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+  let g=nbGroup(wid);
+  if(lid==0u){var go=0u;if(g<nbListCount(NB_LIST_C_ALL)){go=select(1u,0u,pdDeep16(nbListSlot(NB_LIST_C_ALL,g)));}rtGo=go;}
+  if(workgroupUniformLoad(&rtGo)==0u){return;}
+  let cs=nbListSlot(NB_LIST_C_ALL,g);let O=nbCOrigin(cs)>>vec3u(2u);let P=O>>vec3u(3u);
+  for(var i=lid;i<729u;i+=256u){rtV[i]=nbCVertex(O+vec3i(i32(i%9u),i32((i/9u)%9u),i32(i/81u)));}
+  if(lid<8u){rtHeld[lid]=select(0u,1u,nbCSlotOfPage(P+poCorner(lid))!=NB_NONE);}
+  workgroupBarrier();
+  for(var i=lid;i<512u;i+=256u){
+    if(nbTileH(cs,i)){continue;}
+    let l=nbLocalCoord(i);var v:array<f32,8>;
+    for(var j=0u;j<8u;j++){let d=l+poCorner(j);v[j]=rtV[u32(d.x+9*(d.y+9*d.z))];}
+    let root=poMean8(v);
+    pres[NB_PRES_C_PPHI+NB_STRIDE*cs+i]=root;
+    let T=O+l;
+    if(PO_TIERED&&nbTileInWallBox(T)&&poWet(root,4.0)){
+      for(var j=0u;j<8u;j++){
+        let c=T+poCorner(j);let vx=4*c;
+        if(all(vx>vec3i(0))&&all(vx<NB_LATTICE)){let d=(c>>vec3u(3u))-P;if(rtHeld[u32(d.x+2*d.y+4*d.z)]==0u){nbFail(NB_FAIL_TIER,nbKey(c>>vec3u(3u)));}}
+      }
+    }
+  }
+}`) : undefined;
 
   // rowsF: a workgroup a brick of F_ALL (G1), a lane a cell (two cells a lane of 256 before: each lane's chain of
   // face formulas twice over, at the same staged memory a workgroup).
@@ -816,7 +860,7 @@ fn rcDeepPage(cs:u32,half:u32,lid:u32,h:f32,rate:f32){
     for(var a=0u;a<3u;a++){
       if((lc[a]&3)!=0){continue;}
       let Tl=T-poUnit(a);let s=pdSlot(Tl);
-      if(s!=NB_NONE&&!nbTileH(s,nbLocal(Tl))&&!pdDeep16(s)&&poWet(poRootPhi4(Tl),4.0)){kk[a]=PD_SEAM;}
+      if(s!=NB_NONE&&!nbTileH(s,nbLocal(Tl))&&!pdDeep16(s)&&poWet(poRoot4S(Tl,s),4.0)){kk[a]=PD_SEAM;}
     }
   }
   pres[NB_PRES_C_K0+at]=kk.x;pres[NB_PRES_C_K1+at]=kk.y;pres[NB_PRES_C_K2+at]=kk.z;
@@ -838,7 +882,7 @@ fn rcDeepPage(cs:u32,half:u32,lid:u32,h:f32,rate:f32){
         else{
           let u=nbFacePlane(plane,a);
           if(pdDeep16(w)){dc=1.0;rb=-16.0*h*f32(sign)*u;}
-          else if(poWet(poRootPhi4(Tn),4.0)){dc=PD_SEAM;rb=-16.0*h*f32(sign)*u;}
+          else if(poWet(poRoot4S(Tn,w),4.0)){dc=PD_SEAM;rb=-16.0*h*f32(sign)*u;}
           else{nbFail(NB_FAIL_UNSUPPORTED,nbCRec(w,NB_REC_KEY));}
         }
       }
@@ -867,7 +911,7 @@ fn rcDeepPage(cs:u32,half:u32,lid:u32,h:f32,rate:f32){
   let i=lid+rcOff;let T=O+nbLocalCoord(i);let at=NB_STRIDE*cs+i;
   var diag=0.0;var div=0.0;var extra=0.0;var kk=vec3f(0.0);var start=0.0;
   let owned=nbTileInWallBox(T)&&!nbTileH(cs,i);
-  var root=0.0;if(owned){root=poRootPhi4(T);}
+  var root=0.0;if(owned){if(PO_ROOTS_C){root=pres[NB_PRES_C_PPHI+at];}else{root=poRootPhi4(T);}}
   rcR[lid]=root;
   let liquid=owned&&poWet(root,4.0);
   ${cuts ? `// A liquid native row in a cut brick (a static cut's tile left at 4h) would not read the cut: the old band
@@ -875,7 +919,8 @@ fn rcDeepPage(cs:u32,half:u32,lid:u32,h:f32,rate:f32){
 ${L.staticTiles ? "  // With the static tiles an exact tile of a cut brick is a 4h row (its closed neighbours are walls): only an inexact\n  // one, or one in a body's brick, latches.\n" : ""}  if(liquid){let fs=nbFSlotOfBrick(T>>vec3u(1u));if(fs<NB_SEAM){if(nbFRec(fs,NB_REC_CUT)!=NB_NONE${L.staticTiles ? "&&(nbTileInexact(T)||(nbFRec(fs,NB_REC_CLASS)&NB_CLASS_NEAR_BODY)!=0u)" : ""}){nbFail(NB_FAIL_UNSUPPORTED,nbFRec(fs,NB_REC_KEY));}}}` : ""}
   var seams=0u;
   if(liquid){
-    for(var j=0u;j<8u;j++){poGuardVertex(4*(T+poCorner(j)));}
+    // The tier guard is rootsC's where PO_ROOTS_C.
+    if(!PO_ROOTS_C){for(var j=0u;j<8u;j++){poGuardVertex(4*(T+poCorner(j)));}}
     start=poTileStart(T);
     for(var f=0u;f<6u;f++){
       let a=f/2u;let side=f&1u;let sign=npSign(f);let e=poUnit(a);let Tn=T+sign*e;
@@ -903,7 +948,7 @@ ${L.staticTiles ? "  // With the static tiles an exact tile of a cut brick is a 
       let un=nbFacePlane(plane,a);div+=f32(sign)*un;
       // A DEEP16 page's tile: the 4h-16h seam subface (its head enters with the residual and the projection).
       if(pdDeep16(w)){diag+=PD_SEAM;if(side==0u){kk[a]=PD_SEAM;}continue;}
-      if(poWet(poRootPhi4(Tn),4.0)){let c=4.0;diag+=c;if(side==0u){kk[a]=c;}}
+      if(poWet(poRoot4S(Tn,w),4.0)){let c=4.0;diag+=c;if(side==0u){kk[a]=c;}}
       else{diag+=4.0/poNativeTheta(low,high,a);}
     }
   }
@@ -947,8 +992,9 @@ ${L.staticTiles ? "  // With the static tiles an exact tile of a cut brick is a 
   pres[NB_PRES_C_B+at]=start;
   pres[NB_PRES_C_RHS+at]=select(0.0,-16.0*h*div+64.0*h*h*rate*capacity+extra,liquid);
   pres[NB_PRES_C_DIAG+at]=diag;
-  // An h tile's PPHI is tileRoots' held fit, which this pass's seams read across tiles: kept.
-  if(!(nbTileInLattice(T)&&nbTileH(cs,i))){pres[NB_PRES_C_PPHI+at]=root;}
+  // An h tile's PPHI is tileRoots' held fit, which this pass's seams read across tiles: kept. An owned tile's is
+  // rootsC's (root itself) where PO_ROOTS_C; a tile past the box takes 0.
+  if(!(nbTileInLattice(T)&&nbTileH(cs,i))&&!(PO_ROOTS_C&&owned)){pres[NB_PRES_C_PPHI+at]=root;}
   pres[NB_PRES_C_K0+at]=kk.x;pres[NB_PRES_C_K1+at]=kk.y;pres[NB_PRES_C_K2+at]=kk.z;
 }`);
 
@@ -1327,7 +1373,7 @@ var<workgroup> rdGo:u32;var<workgroup> rdS:array<vec2f,64>;var<workgroup> rdX:ar
       for(var a=0u;a<3u;a++){
         if((lc[a]&3)!=0){continue;}
         let Tl=T-poUnit(a);let s=pdSlot(Tl);
-        if(s!=NB_NONE&&!nbTileH(s,nbLocal(Tl))&&!pdDeep16(s)&&poWet(poRootPhi4(Tl),4.0)){kk[a]=PD_SEAM;}
+        if(s!=NB_NONE&&!nbTileH(s,nbLocal(Tl))&&!pdDeep16(s)&&poWet(poRoot4S(Tl,s),4.0)){kk[a]=PD_SEAM;}
       }
     }
     pres[NB_PRES_C_K0+at]=kk.x;pres[NB_PRES_C_K1+at]=kk.y;pres[NB_PRES_C_K2+at]=kk.z;
@@ -1349,7 +1395,7 @@ var<workgroup> rdGo:u32;var<workgroup> rdS:array<vec2f,64>;var<workgroup> rdX:ar
       if(nbTileH(w,nbTileIndex(Tn))){nbFail(NB_FAIL_UNSUPPORTED,nbCRec(w,NB_REC_KEY));continue;}
       let u=nbFacePlane(plane,a);
       if(pdDeep16(w)){dc+=1.0;rb+=-16.0*h*f32(sign)*u;}
-      else if(poWet(poRootPhi4(Tn),4.0)){dc+=PD_SEAM;rb+=-16.0*h*f32(sign)*u;}
+      else if(poWet(poRoot4S(Tn,w),4.0)){dc+=PD_SEAM;rb+=-16.0*h*f32(sign)*u;}
       else{nbFail(NB_FAIL_UNSUPPORTED,nbCRec(w,NB_REC_KEY));}
     }
   }
@@ -1449,5 +1495,5 @@ var<workgroup> pjG:array<f32,48>;var<workgroup> pjW:array<u32,48>;var<workgroup>
   if(lid<8u){census[${CENSUS.STRIDE}u*cs+${CENSUS.REG}u+${RG.WORDS}u*lid+${RG.FROZEN}u]=atomicLoad(&pjFrozen[lid]);}
 }`, "pressureProjectD", [...PROJECT, CENSUS_RW]) : undefined;
 
-  return { tileRoots, rowsF, rowsC, projectF, projectDry, projectC, projectRest, rowsD, projectD };
+  return { tileRoots, rootsC, rowsF, rowsC, projectF, projectDry, projectC, projectRest, rowsD, projectD };
 }

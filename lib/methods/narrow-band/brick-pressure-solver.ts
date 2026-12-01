@@ -40,13 +40,15 @@ export const compositeMGPCG = (options: MGPCGOptions & { readonly monolithic?: b
   const pages = { indirect: ARGS.PER_LIST * LIST.C_ALL + ARGS.G1 }, rowsPages = ROWS_C_PAGES;
   // DEEP16_SPLIT: a DEEP16 page's rows and projection, a page a 64-lane workgroup over C_ALL beside the native kernels.
   const rowsD = K.rowsD ? [{ kernel: K.rowsD, dispatch: pages }] : [], projectD = K.projectD ? [{ kernel: K.projectD, dispatch: pages }] : [];
+  // The stored 4h roots (pressureRootsC) before rowsC, the first kernel that reads them.
+  const roots = K.rootsC ? [{ kernel: K.rootsC, dispatch: pages }] : [];
   // The live lists (pressure-mgpcg.ts mgLive): the engine's operator is the lists' pass, so the h tiles' held fit and
   // the h rows run over HB at the setup's head, before the native rows, and the h faces' projection over HP closes the
   // finish (the F_ALL path's order: operator, rowsC, ..., projectC, publish, project).
   if (live) return {
     ...mg,
     label: "composite MGPCG (lane P)",
-    setup: [...live.args, ...live.tileRoots, ...live.rows, { kernel: K.rowsC, dispatch: rowsPages }, ...rowsD, ...core.setup],
+    setup: [...live.args, ...live.tileRoots, ...live.rows, ...roots, { kernel: K.rowsC, dispatch: rowsPages }, ...rowsD, ...core.setup],
     finish: [...core.finish, { kernel: K.projectC, dispatch: pages }, ...projectD, ...publish, ...live.project],
   };
   return {
@@ -54,7 +56,7 @@ export const compositeMGPCG = (options: MGPCGOptions & { readonly monolithic?: b
     label: "composite MGPCG (lane P)",
     // The h tiles' held fit (root φ) once a step, before the operator's cold starts read it.
     before: [{ kernel: K.tileRoots, dispatch: { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.G1 } }],
-    setup: [{ kernel: K.rowsC, dispatch: rowsPages }, ...rowsD, ...core.setup],
+    setup: [...roots, { kernel: K.rowsC, dispatch: rowsPages }, ...rowsD, ...core.setup],
     // Then the region pressure change (pmgC PDELTA) from the final root values, for E's next region heat.
     finish: [...core.finish, { kernel: K.projectC, dispatch: pages }, ...projectD, ...publish],
   };
