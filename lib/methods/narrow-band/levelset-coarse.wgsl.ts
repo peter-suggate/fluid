@@ -623,9 +623,24 @@ fn lcGradient(c:vec3i,q:vec3f)->vec4f{
  let value=((terms[0]+terms[5])+(terms[1]+terms[4]))+((terms[2]+terms[7])+(terms[3]+terms[6]));
  return vec4f(nbfTrilinear(v,f).xyz/f32(width),value);
 }
-// nbBuildDistance at C vertex v of cell c (bank A's value, h units).
-fn lcBuildDistance(v:vec3i,c:vec3i)->f32{
- let initial=lcSample(0u,vec3f(v));var value=initial;
+// The projection's cell at q: c while q is in its tile's closed box (a face or corner is both cells', and the cell q left
+// by holds it), else the cell holding q.
+fn lcStay(c:vec3i,q:vec3f)->vec3i{let w=lcWidthAt(c);let o=(c/w)*w;if(all(q>=vec3f(o))&&all(q<=vec3f(o+vec3i(w)))){return c;}return lcCellOf(vec3i(floor(q)));}
+// The projection from v onto the C zero, Newton's in cell's trilinear, keeping the cell while q stays in its tile
+// (lcStay): |q - v| where it converges, else 1e30.
+fn lcProject(v:vec3i,start:vec3i)->f32{
+ var q=vec3f(v);var cell=start;${walls ? `
+ if(!nbInWallC(cell)){return 1e30;}` : ""}
+ for(var it=0u;it<5u;it++){${walls ? "\n  if(!nbInWallC(cell)){break;}" : ""}
+  let s=lcGradient(cell,q);let f=s.w;if(abs(f)<1e-5){return length(q-vec3f(v));}
+  let g=s.xyz;let g2=dot(g,g);if(g2<1e-8){break;}
+  q=lcHeld(q-clamp(f/sqrt(g2),-1.5,1.5)*g*inverseSqrt(g2));cell=lcStay(cell,q);
+ }
+ return 1e30;
+}
+// nbBuildDistance at C vertex v of cell c (bank A's value, h units); n: φ at v and its C neighbours (lcRetireLongAt).
+fn lcBuildDistance(v:vec3i,c:vec3i,n:array<f32,7>)->f32{
+ let initial=n[0];var value=initial;
  if(abs(initial)>1e-8){
   var nearest=NB_NONE;
   // Deviation 10: FC_NEAR only where lNear's window was known (lcNearKnown); else no F candidate, and the C terms
@@ -638,13 +653,26 @@ fn lcBuildDistance(v:vec3i,c:vec3i)->f32{
    let candidate=nbfCellDistance(vec3f(v-base),cv);if(candidate>=0.0){distance=candidate;}
   }
   if(abs(value)<4.5){
-   var q=vec3f(v);var cell=lcCellOf(vec3i(floor(q)));${walls ? `
-   // A shut cell is no zero: the projection starts in an open cell incident to v and stops at a shut one.
-   for(var k=1u;k<8u&&!nbInWallC(cell);k++){cell=lcCellOf(v-lcCorner(k));}` : ""}
-   for(var it=0u;it<5u;it++){${walls ? "\n    if(!nbInWallC(cell)){break;}" : ""}
-    let s=lcGradient(cell,q);let f=s.w;if(abs(f)<1e-5){distance=min(distance,length(q-vec3f(v)));break;}
-    let g=s.xyz;let g2=dot(g,g);if(g2<1e-8){break;}
-    q=lcHeld(q-clamp(f/sqrt(g2),-1.5,1.5)*g*inverseSqrt(g2));cell=lcCellOf(vec3i(floor(q)));
+   // The projection starts in the incident cell on the descent's side of v a axis (the central difference of the
+   // represented field over v's C neighbours, lcRetireLongAt's reads, toward the zero), in both where the field is
+   // level along it, and keeps its cell while q stays in that cell's tile (lcStay). It started in floor(v)'s cell,
+   // the one on v's +x +y +z side, and re-picked floor(q)'s: a mirror image of v started on the other side of its
+   // zero, so a slab's two top corners took distances 1.7 h apart after one step (3.19 h and 1.45 h, both 0 at boot;
+   // B16 and the padded dam, 2026-12-01).${walls ? `
+   // A shut cell is no zero: no projection starts in one, and one stops where it enters one.` : ""}
+   var toward=vec3f(0.0);
+   for(var a=0u;a<3u;a++){toward[a]=-sign(initial)*(n[1u+2u*a]-n[2u+2u*a]);}
+   // One projection, from the descent side's cell (v's own side on a level axis); the level axes' other sides only
+   // where one is level. The eight starts as one loop cost lcRetireLong 0.3-0.6 ms on the frozen letters at step 120,
+   // the same 992 projections and 3.7k iterations.
+   let side=toward<vec3f(0.0);let level=toward==vec3f(0.0);
+   distance=min(distance,lcProject(v,lcCellOf(v-vec3i(side))));
+   if(any(level)){
+    for(var start=1u;start<8u;start++){
+     let k=lcCorner(start);
+     if(any((k!=vec3i(0))&!level)){continue;}
+     distance=min(distance,lcProject(v,lcCellOf(v-vec3i(side)-k)));
+    }
    }
   }
   value=sign(initial)*max(distance,1e-8);
@@ -661,13 +689,13 @@ fn lcZeroOpen(p:vec3f)->bool{
 // nbBoundCoarseMetric: |d| no farther than the represented zero on each of the six 4h lattice edges.
 // coarse (deviation 11, no h tile in the stencil): also a distance's bound on each edge, no farther than a same-sign
 // neighbour's |φ| plus the edge (4).
-fn lcBoundMetric(v:vec3i,d:f32,coarse:bool)->f32{
+fn lcBoundMetric(v:vec3i,d:f32,coarse:bool,s:array<f32,7>)->f32{
  var at=0.0;var bound=abs(d);
  for(var a=0u;a<7u;a++){
   var q=v;if(a>0u){q[(a-1u)>>1u]+=select(4,-4,((a-1u)&1u)!=0u);}
   if(any(q<vec3i(0))){continue;}
   if(a>0u&&lcClosed(q)){continue;}
-  let n=lcSample(0u,vec3f(q));
+  let n=s[a];
   if(a==0u){at=n;}else if(at*n<0.0){
    let t=abs(at)/(abs(at)+abs(n));
    let axis=(a-1u)>>1u;var zero=vec3f(v);zero[axis]=mix(f32(v[axis]),f32(q[axis]),t);
@@ -710,7 +738,10 @@ fn lcRetirePage(slot:u32,live:bool,lid:u32){
 fn lcRetireLongAt(i:u32){
  if(i>=min(nbSetWord(NB_H_LANE_F+${FH.LC_LONG_RUN - H.LANE_F}u),NB_LC_LONG_CAP)){return;}
  let w=nbSetWord(NB_S_LC_LONG+i);let slot=w>>10u;let l=(w>>1u)&511u;let v=nbCOrigin(slot)+4*nbLocalCoord(l);
- lcSetC(NB_PHI_C_PHI1,slot,l,lcBoundMetric(v,lcBuildDistance(v,lcCellOf(v)),(w&1u)!=0u));
+ // v and its six C neighbours (held to the box), read once: the projection's descent side and lcBoundMetric's edges.
+ var n:array<f32,7>;n[0]=lcSample(0u,vec3f(v));
+ for(var a=1u;a<7u;a++){var q=v;q[(a-1u)>>1u]+=select(4,-4,((a-1u)&1u)!=0u);n[a]=lcSample(0u,vec3f(q));}
+ lcSetC(NB_PHI_C_PHI1,slot,l,lcBoundMetric(v,lcBuildDistance(v,lcCellOf(v),n),(w&1u)!=0u,n));
 }
 fn lcPublishPage(slot:u32,live:bool,lid:u32){
  lcCheckLattice(lid);

@@ -600,12 +600,20 @@ function retireOracle(W: World, slots: number[], tally: Tally): Map<string, numb
       const cand = cellDistance(sub(v, base), cv); if (cand >= 0) { distance = cand; bump(tally, "crossing cell"); }
     }
     if (Math.abs(initial) < 4.5) {
-      let q: V = [...v], cell = W.cellOf(flo(q));
-      for (let it = 0; it < 5; it++) {
-        const s = gradient(cell, q);
-        if (Math.abs(s.value) < 1e-5) { distance = Math.min(distance, Math.hypot(...sub(q, v))); break; }
-        const g2 = s.g[0] ** 2 + s.g[1] ** 2 + s.g[2] ** 2; if (g2 < 1e-8) break;
-        q = W.held(sub(q, mul(s.g, clamp(s.value / Math.sqrt(g2), -1.5, 1.5) / Math.sqrt(g2)))); cell = W.cellOf(flo(q));
+      // lcBuildDistance's starts: the incident cells on the descent's side a axis (the central difference over the C
+      // neighbours; both where the field is level), each keeping its cell while q stays in that cell's tile (lcStay).
+      const toward = [0, 1, 2].map(a => { const e = mul(corner(1 << a), 4); return -sign(initial) * (W.sample("PHI", W.held(add(v, e))) - W.sample("PHI", W.held(sub(v, e)))); });
+      const stay = (c: V, q: V): V => { const w = W.widthAt(c), o = mul(flo(mul(c, 1 / w)), w); return q.every((x, a) => x >= o[a]! && x <= o[a]! + w) ? c : W.cellOf(flo(q)); };
+      for (let start = 0; start < 8; start++) {
+        const side = corner(start).map(x => x !== 0);
+        if (side.some((b, a) => (b && toward[a]! > 0) || (!b && toward[a]! < 0))) continue;
+        let q: V = [...v], cell = W.cellOf(sub(v, corner(start)));
+        for (let it = 0; it < 5; it++) {
+          const s = gradient(cell, q);
+          if (Math.abs(s.value) < 1e-5) { distance = Math.min(distance, Math.hypot(...sub(q, v))); break; }
+          const g2 = s.g[0] ** 2 + s.g[1] ** 2 + s.g[2] ** 2; if (g2 < 1e-8) break;
+          q = W.held(sub(q, mul(s.g, clamp(s.value / Math.sqrt(g2), -1.5, 1.5) / Math.sqrt(g2)))); cell = stay(cell, q);
+        }
       }
       bump(tally, "newton");
     }
