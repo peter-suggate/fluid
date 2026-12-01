@@ -466,6 +466,31 @@ fn poSeamFace(m:vec3i,own:f32,liquid:bool,f:u32,root:f32)->NpFace{
 }
 `;
 
+/** rowsD's and projectD's page table: the 27 pages about the workgroup's DEEP16 page P, classified once (lanes 0..26)
+ * in place of a directory walk and pdDeep16's record reads a subface. pdP[n], page P + nbNeighbourOffset(n): x the
+ * directory word (nbPageWord), y pdSlot's keyed slot with the box test left to the tile (pdSlot(T) is
+ * select(NONE, y, pdTileIn(T))), z bit 1 pdDeep16(y) and bit 2 pdDeep16(x), w 1 where x names no slot or none of its
+ * tiles is h-owned. pdFaceC is nbFacePlane where both cells' pages have w = 1 (nbCellOwnerH false on both sides). */
+const PD_PAGES_WGSL = /* wgsl */`
+var<workgroup> pdP:array<vec4u,27>;
+fn pdPageT(P:vec3i,n:u32)->vec4u{
+  let q=P+nbNeighbourOffset(n);var r=vec4u(NB_NONE,NB_NONE,0u,1u);
+  if(any(q<vec3i(0))){return r;}
+  let w=nbPageWord(q);r.x=w;
+  if(w<NB_SEAM){
+    if(nbCRec(w,NB_REC_KEY)==nbKey(q)){r.y=w;}
+    var m=0u;for(var k=0u;k<16u;k++){m|=dir[NB_D_CMASK+16u*w+k];}
+    r.w=select(0u,1u,m==0u);
+  }
+  r.z=select(0u,1u,pdDeep16(r.y))|select(0u,2u,pdDeep16(w));
+  return r;
+}
+// The pdP index of tile T's page (T within one page of P).
+fn pdN(T:vec3i,P:vec3i)->u32{return nbNeighbourIndex((T>>vec3u(3u))-P);}
+// nbFacePlane where neither cell is h-owned (both tiles' pages hold no h tile).
+fn pdFaceC(c:vec3i,a:u32)->f32{if(!nbFaceInLattice(c,a)){return 0.0;}return nbCFace(c>>vec3u(2u),a);}
+`;
+
 /** The projection's readers: the rows' stored φ and start, and an h face's projected velocity. */
 const PROJECT_WGSL = /* wgsl */`
 fn poPhiF(c:vec3i)->f32{let s=poSlotOfCell(c);if(s>=NB_SEAM){return NB_PHI_AIR;}return pres[NB_PRES_F_PPHI+NB_STRIDE*s+nbLocal(c)];}
@@ -1366,12 +1391,14 @@ fn pcProjectPage(cs:u32,lid:u32,still:bool){
   // (rowsD) or its faces' seam gradients (projectD) eight lanes' 12 (cell lid / 8), summed in registers.
   const rowsD = split ? k("pressureRowsD", PROJECT_WGSL + /* wgsl */`
 var<workgroup> rdGo:u32;var<workgroup> rdS:array<vec2f,64>;var<workgroup> rdX:array<vec2f,64>;
-@compute @workgroup_size(64) fn pressureRowsD(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+${PD_PAGES_WGSL}@compute @workgroup_size(64) fn pressureRowsD(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let g=nbGroup(wid);
   if(lid==0u){rdGo=0u;if(g<nbListCount(NB_LIST_C_ALL)){rdGo=select(0u,1u,pdDeep16(nbListSlot(NB_LIST_C_ALL,g)));}}
   if(workgroupUniformLoad(&rdGo)==0u){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,g);let O=nbCOrigin(cs)>>vec3u(2u);let h=nbRingF(cfg.x,NB_RING_H);
   let rate=bitcast<f32>(atomicLoad(&nbSet[NB_H_LANE_F]));
+  let P=O>>vec3u(3u);if(lid<27u){pdP[lid]=pdPageT(P,lid);}
+  workgroupBarrier();
   // The tiles' words, a lane every 64th tile (lane order): K the seam's on a cell's low faces, DIAG and RHS 0 off the
   // origins; X summed by cell (lane lid's column of tiles crosses cells z 0 and 1).
   var xs=vec2f(0.0);
@@ -1381,8 +1408,8 @@ var<workgroup> rdGo:u32;var<workgroup> rdS:array<vec2f,64>;var<workgroup> rdX:ar
     if(pdTileIn(T)){
       for(var a=0u;a<3u;a++){
         if((lc[a]&3)!=0){continue;}
-        let Tl=T-poUnit(a);let s=pdSlot(Tl);
-        if(s!=NB_NONE&&!nbTileH(s,nbLocal(Tl))&&!pdDeep16(s)&&poWet(poRoot4S(Tl,s),4.0)){kk[a]=PD_SEAM;}
+        let Tl=T-poUnit(a);let pe=pdP[pdN(Tl,P)];let s=select(NB_NONE,pe.y,pdTileIn(Tl));
+        if(s!=NB_NONE&&!nbTileH(s,nbLocal(Tl))&&(pe.z&1u)==0u&&poWet(poRoot4S(Tl,s),4.0)){kk[a]=PD_SEAM;}
       }
     }
     pres[NB_PRES_C_K0+at]=kk.x;pres[NB_PRES_C_K1+at]=kk.y;pres[NB_PRES_C_K2+at]=kk.z;
@@ -1399,11 +1426,11 @@ var<workgroup> rdGo:u32;var<workgroup> rdS:array<vec2f,64>;var<workgroup> rdX:ar
       let Tb=pdSub(base,a,sq);let Tn=Tb+sign*poUnit(a);
       let plane=4*select(Tb,Tn,side==1u);
       if(!pdTileIn(Tn)){poSetWall(poFlagsWordC(select(Tb,Tn,side==1u)),a,false);continue;}
-      let w=nbPageWord(Tn>>vec3u(3u));
+      let pe=pdP[pdN(Tn,P)];let w=pe.x;
       if(w>=NB_SEAM){nbFail(NB_FAIL_UNSUPPORTED,w);continue;}
       if(nbTileH(w,nbTileIndex(Tn))){nbFail(NB_FAIL_UNSUPPORTED,nbCRec(w,NB_REC_KEY));continue;}
-      let u=nbFacePlane(plane,a);
-      if(pdDeep16(w)){dc+=1.0;rb+=-16.0*h*f32(sign)*u;}
+      var u=0.0;if((pe.w&pdP[13].w)!=0u){u=pdFaceC(plane,a);}else{u=nbFacePlane(plane,a);}
+      if((pe.z&2u)!=0u){dc+=1.0;rb+=-16.0*h*f32(sign)*u;}
       else if(poWet(poRoot4S(Tn,w),4.0)){dc+=PD_SEAM;rb+=-16.0*h*f32(sign)*u;}
       else{nbFail(NB_FAIL_UNSUPPORTED,nbCRec(w,NB_REC_KEY));}
     }
@@ -1427,7 +1454,7 @@ fn pdInflowProjected(T:vec3i,a:u32,value:f32)->f32{
   return sum/16.0;
 }
 var<workgroup> pjGo:u32;var<workgroup> pjStill:u32;var<workgroup> pjFrozen:array<atomic<u32>,8>;
-var<workgroup> pjG:array<f32,48>;var<workgroup> pjW:array<u32,48>;var<workgroup> pjN:array<f32,48>;var<workgroup> pjA:array<vec2f,64>;
+${PD_PAGES_WGSL}var<workgroup> pjG:array<f32,48>;var<workgroup> pjW:array<u32,48>;var<workgroup> pjN:array<f32,48>;var<workgroup> pjA:array<vec2f,64>;
 @compute @workgroup_size(64) fn pressureProjectD(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let g=nbGroup(wid);
   if(lid==0u){pjGo=0u;if(g<nbListCount(NB_LIST_C_ALL)){let s=nbListSlot(NB_LIST_C_ALL,g);if(pdDeep16(s)){pjGo=1u;pjStill=select(0u,1u,(nbCRec(s,NB_REC_CLASS)&NB_CLASS_STILL)!=0u);}}}
@@ -1435,6 +1462,8 @@ var<workgroup> pjG:array<f32,48>;var<workgroup> pjW:array<u32,48>;var<workgroup>
   if(workgroupUniformLoad(&pjGo)==0u){return;}
   let still=workgroupUniformLoad(&pjStill)!=0u;
   let cs=nbListSlot(NB_LIST_C_ALL,g);let O=nbCOrigin(cs)>>vec3u(2u);let h=nbRingF(cfg.x,NB_RING_H);
+  let P=O>>vec3u(3u);if(lid<27u){pdP[lid]=pdPageT(P,lid);}
+  workgroupBarrier();
   // The cells' 48 faces (pcDeepProject's pdW / pdG / pdN). A lane is a cell's eighth: its 12 of the cell's 96 seam
   // subface gradients (faces t / 16 of t = 12 part ..), summed in registers into the two faces they touch; a face's
   // 16 are then its two lanes' partial sums. Lanes part < 6 classify face part.
@@ -1445,8 +1474,8 @@ var<workgroup> pjG:array<f32,48>;var<workgroup> pjW:array<u32,48>;var<workgroup>
     for(var j=0u;j<12u;j++){
       let t=12u*part+j;let f=t/16u;let a=f/2u;let side=f&1u;
       var Tn=Tc-poUnit(a);if(side==1u){Tn=Tc+4*poUnit(a);}
-      let s=pdSlot(Tn);
-      if(s!=NB_NONE&&!pdDeep16(s)&&!nbTileH(s,nbLocal(Tn))){let v=pdSeamG(pdSub(Tn,a,t%16u),x16c,a,h,side==0u);if(f==f0){acc.x+=v;}else{acc.y+=v;}}
+      let pe=pdP[pdN(Tn,P)];let s=select(NB_NONE,pe.y,pdTileIn(Tn));
+      if(s!=NB_NONE&&(pe.z&1u)==0u&&!nbTileH(s,nbLocal(Tn))){let v=pdSeamG(pdSub(Tn,a,t%16u),x16c,a,h,side==0u);if(f==f0){acc.x+=v;}else{acc.y+=v;}}
     }
     pjA[lid]=acc;
     if(part<6u){
@@ -1454,8 +1483,8 @@ var<workgroup> pjG:array<f32,48>;var<workgroup> pjW:array<u32,48>;var<workgroup>
       var Tn=Tc-poUnit(a);if(side==1u){Tn=Tc+4*poUnit(a);}
       var kind=0u;var gg=0.0;var xn=x16c;
       if(pdTileIn(Tn)){
-        let s=pdSlot(Tn);kind=2u;
-        if(s!=NB_NONE&&pdDeep16(s)){kind=1u;xn=pdX16B(s,Tn);gg=select(x16c-xn,xn-x16c,side==1u)/(16.0*h);}
+        let pe=pdP[pdN(Tn,P)];let s=select(NB_NONE,pe.y,pdTileIn(Tn));kind=2u;
+        if(s!=NB_NONE&&(pe.z&1u)!=0u){kind=1u;xn=pdX16B(s,Tn);gg=select(x16c-xn,xn-x16c,side==1u)/(16.0*h);}
       }
       pjW[e]=kind;pjG[e]=gg;pjN[e]=xn;
     }

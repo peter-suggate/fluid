@@ -275,6 +275,12 @@ export function mgLayout(L: BrickLayout) {
   return { W0, W1, L1, STG, RKU, FC, HBL, HPL, ZLL, RLL, RLN, DRY, DRYL, fWords: DRYL + F, L2, L3, L4, L5, PDELTA, PH, SEAMT, SEAML, SEAMF, SEAMN, QSTG, cWords: QSTG + 27 * C, top: mgTopLayout(C, F, mgTop(L.lattice)) };
 }
 
+/** coarsenD's and directionD's pdDeep16 of the 27 staged pages (qN), once a workgroup (lanes 0..26) in place of a
+ * record read a subface; qDeep(p, c) is pdDeep16(qPage(p, c, 3)) for a tile c whose qPage is not NONE. */
+const Q_DEEP_WGSL = /* wgsl */`
+var<workgroup> qD:array<u32,27>;
+fn qDeep(p:vec3i,c:vec3i)->bool{return qD[nbNeighbourIndex((c>>vec3u(3u))-p)]!=0u;}
+`;
 const setRW: BrickBinding = { name: "set", kind: "rw", type: "array<atomic<u32>>" };
 const dirRO: BrickBinding = { name: "dir", kind: "ro", type: "array<u32>" };
 const presRW: BrickBinding = { name: "pres", kind: "rw", type: "array<f32>" };
@@ -1413,13 +1419,13 @@ fn pcDeepPage(p:vec3i,cs:u32,i:u32){
   const coarsenD = split ? kernel("pmgCoarsenD", CBP, ["pres", "cstage"], /* wgsl */`
 var<workgroup> dGo:u32;var<workgroup> dN:atomic<u32>;var<workgroup> dK3:array<vec3f,64>;var<workgroup> dS:array<f32,64>;
 var<workgroup> dD4:array<f32,8>;var<workgroup> dK4:array<vec3f,8>;var<workgroup> dR:array<f32,8>;
-@compute @workgroup_size(64) fn pmgCoarsenD(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+${Q_DEEP_WGSL}@compute @workgroup_size(64) fn pmgCoarsenD(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   if(lid==0u){wCount=nbListCount(NB_LIST_C_ALL);}
   let g=nbGroup(wid);if(g>=workgroupUniformLoad(&wCount)){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,g);
   if(lid==0u){dGo=select(0u,1u,pdDeep16(cs));atomicStore(&dN,0u);}
   if(workgroupUniformLoad(&dGo)==0u){return;}
-  qStage(cs,lid);workgroupBarrier();
+  qStage(cs,lid);workgroupBarrier();if(lid<27u){qD[lid]=select(0u,1u,pdDeep16(qN[lid]));}workgroupBarrier();
   let p=nbKeyCoord(nbCRec(cs,NB_REC_KEY));
   // The tiles' words, a lane every 64th tile (stores in lane order).
   for(var j=0u;j<8u;j++){
@@ -1439,7 +1445,7 @@ var<workgroup> dD4:array<f32,8>;var<workgroup> dK4:array<vec3f,8>;var<workgroup>
     let T=pdSub(base,a,t%16u);let e=pUnit(a);var Tn=T-e;if(side==1u){Tn=T+e;}
     if(!pTileIn(Tn)){continue;}
     let sn=qPage(p,Tn,3u);if(sn==NB_NONE){continue;}
-    if(pdDeep16(sn)){axt+=x16-pdX16(sn,Tn);}
+    if(qDeep(p,Tn)){axt+=x16-pdX16(sn,Tn);}
     else{let it=nbLocal(Tn);if(!nbTileH(sn,it)&&pres[NB_PRES_C_DIAG+NB_STRIDE*sn+it]>0.0){axt+=PD_SEAM*(x16-(pres[NB_PRES_C_X+NB_STRIDE*sn+it]-pdHead(Tn,a)));}}
   }
   if(lid==0u){pmgC[P_SEAMN+cs]=0.0;}
@@ -1459,7 +1465,7 @@ var<workgroup> dD4:array<f32,8>;var<workgroup> dK4:array<vec3f,8>;var<workgroup>
       let Tn=Tc-pUnit(a);
       if(!pTileIn(Tn)){continue;}
       let sn=qPage(p,Tn,3u);if(sn==NB_NONE){continue;}
-      if(pdDeep16(sn)){K4[a]=16.0;}
+      if(qDeep(p,Tn)){K4[a]=16.0;}
       else{var s=0.0;for(var q=0u;q<4u;q++){var c3=2*c4;c3[(a+1u)%3u]+=i32(q&1u);c3[(a+2u)%3u]+=i32(q>>1u);s+=dK3[pI1(c3)][a];}K4[a]=s/P_SOC;}
     }
     var r=0.0;if(D4>0.0){r=pres[NB_PRES_C_RHS+o]-ax;atomicAdd(&dN,1u);}
@@ -2654,7 +2660,7 @@ fn mbApplyW(k:u32,l:u32,c:vec3i)->f32{
   // the page. Update: the 8 origin rows' r = R - alpha Q, counted over 4096, into PH_RMAX.
   const deepPCG = (label: string, dir: boolean) => splitPCG ? kernel(label, [...CBP, redRW], ["pres", "cstage", "red"], /* wgsl */`
 var<workgroup> dGo:u32;var<workgroup> dB:vec2f;var<workgroup> dS:array<f32,64>;var<workgroup> dQ:array<f32,8>;
-@compute @workgroup_size(64) fn ${label}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+${dir ? Q_DEEP_WGSL : ""}@compute @workgroup_size(64) fn ${label}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let g=nbGroup(wid);
   if(lid==0u){
     dGo=0u;
@@ -2665,7 +2671,7 @@ var<workgroup> dGo:u32;var<workgroup> dB:vec2f;var<workgroup> dS:array<f32,64>;v
   }
   if(workgroupUniformLoad(&dGo)==0u){return;}
   let cs=nbListSlot(NB_LIST_C_ALL,g);let B=workgroupUniformLoad(&dB);
-  ${dir ? `qStageK(cs,lid);workgroupBarrier();
+  ${dir ? `qStageK(cs,lid);workgroupBarrier();if(lid<27u){qD[lid]=select(0u,1u,pdDeep16(qN[lid]));}workgroupBarrier();
   let p=nbKeyCoord(nbCRec(cs,NB_REC_KEY));
   {
     let c=lid>>3u;let part=lid&7u;let cl=pC4(c);var r=0.0;
@@ -2675,7 +2681,7 @@ var<workgroup> dGo:u32;var<workgroup> dB:vec2f;var<workgroup> dS:array<f32,64>;v
       let T=pdSub(base,a,t%16u);let e=pUnit(a);var Tn=T-e;if(side==1u){Tn=T+e;}
       if(!pTileIn(Tn)){continue;}
       let sn=qPage(p,Tn,3u);if(sn==NB_NONE){continue;}
-      if(pdDeep16(sn)){r-=pP(NB_PRES_C_Z,sn,pdOrigin(nbLocal(Tn)));continue;}
+      if(qDeep(p,Tn)){r-=pP(NB_PRES_C_Z,sn,pdOrigin(nbLocal(Tn)));continue;}
       let it=nbLocal(Tn);
       if(!nbTileH(sn,it)&&pP(NB_PRES_C_DIAG,sn,it)>0.0){r-=PD_SEAM*pP(NB_PRES_C_Z,sn,it);}
     }
