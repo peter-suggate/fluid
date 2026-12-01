@@ -58,15 +58,21 @@ function dam(x: number, y: number, z: number): number {
 }
 test("box oracle reads a dam's front, column and bins", () => {
   const s = boxOracle(g, owners(dam, () => [0, 0, 0]));
-  // Exact but for the 23 h cells along the x = 10.5 edges (with y = 18 and with z = 6), where the box's
-  // distance is not linear across the cell and the six-tetrahedron fill reads under 0.5 (by about 0.13 each).
-  assert.ok(s.total < 10.5 * 18 * 6 && s.total > 10.5 * 18 * 6 - 0.15 * 23, `total ${s.total}`);
+  // Exact but for two kinds of h cell, where the box's distance is not linear across the cell. The 23 along the
+  // x = 10.5 edges (with y = 18 and with z = 6) read 0.3125 of 0.5, the mean of the two five-tetrahedron splits; the
+  // six-tetrahedron split along 0-7 read 0.375 here and 0.25 on the mirrored edge. The 10 at x < 10 along the
+  // y = 18, z = 6 edge (both faces on vertex planes: six corners 0, two -1) read 5/6: each split has one tetrahedron of
+  // zero corners, which measures 0 (the old split's tetrahedra all held corner 0 and read 1 here, 1/2 mirrored in y).
+  assert.ok(s.total < 10.5 * 18 * 6 && s.total > 10.5 * 18 * 6 - (0.1875 * 23 + 10 / 6 + 0.25), `total ${s.total}`);
   // The furthest wet floor owner is the h cell x = 10 (it holds half a cell): the front is its far edge, 11.
   assert.equal(s.front, 11); assert.equal(s.wetFloor, 11 * 6);
   assert.ok(Math.abs(s.columnTop - 18) < 1e-9);
-  assert.ok(Math.abs(s.column - 4 * 6 * 18) < 1e-6, `column ${s.column}`);
-  // Bins: x bin 0 (x 0-8) holds 8 * 18 * 6, bin 1 (8-16) 2.5 * 18 * 6, the rest nothing; all at z bin 0.
-  assert.ok(Math.abs(s.bins[0]! - 8 * 18 * 6) < 1e-6 && Math.abs(s.bins[1]! - (s.total - 8 * 18 * 6)) < 1e-6 && s.bins.slice(2).every(b => Math.abs(b) < 1e-9));
+  // Four of the column's cells lie on the y = 18, z = 6 edge and read 5/6 (above).
+  assert.ok(Math.abs(s.column - (4 * 6 * 18 - 4 / 6)) < 1e-6, `column ${s.column}`);
+  // Bins: x bin 0 (x 0-8) holds 8 * 18 * 6 less its eight y = 18, z = 6 edge cells' sixths, bin 1 (8-16) the rest of
+  // the 2.5 * 18 * 6, the rest nothing; all at z bin 0.
+  const bin0 = 8 * 18 * 6 - 8 / 6;
+  assert.ok(Math.abs(s.bins[0]! - bin0) < 1e-6 && Math.abs(s.bins[1]! - (s.total - bin0)) < 1e-6 && s.bins.slice(2).every(b => Math.abs(b) < 1e-9));
   assert.ok(Math.abs(s.tops[1]! - 18) < 1e-9 && s.tops[2] === 0 && s.tops[4] === 0);
 });
 

@@ -234,7 +234,8 @@ export function seepZoneOracle(g: SeepGeometry, phi: (x: number, y: number, z: n
   return s;
 }
 
-/** lib/core/level-set-fill.wgsl.ts's six-tetrahedron fill, in Float64 (corner k = x + 2y + 4z). */
+/** lib/core/level-set-fill.wgsl.ts's fill, in Float64 (corner k = x + 2y + 4z): the mean of the cube's two
+ * five-tetrahedron splits (brick-scene.ts cellFill). */
 export function levelSetFill(v: readonly number[]): number {
   const tetra = (a: number, b: number, c: number, d: number) => {
     const t = [a, b, c, d];
@@ -247,6 +248,9 @@ export function levelSetFill(v: readonly number[]): number {
     const p = -s[0]! / (s[2]! - s[0]!), q = -s[0]! / (s[3]! - s[0]!), r = -s[1]! / (s[2]! - s[1]!), w = -s[1]! / (s[3]! - s[1]!);
     return Math.min(1, Math.max(0, p * q + q * r * (1 - p) + r * w * (1 - q)));
   };
-  return (tetra(v[0]!, v[1]!, v[3]!, v[7]!) + tetra(v[0]!, v[1]!, v[5]!, v[7]!) + tetra(v[0]!, v[2]!, v[3]!, v[7]!)
-    + tetra(v[0]!, v[2]!, v[6]!, v[7]!) + tetra(v[0]!, v[4]!, v[5]!, v[7]!) + tetra(v[0]!, v[4]!, v[6]!, v[7]!)) / 6;
+  const even = (tetra(v[0]!, v[1]!, v[2]!, v[4]!) + tetra(v[3]!, v[1]!, v[2]!, v[7]!) + tetra(v[5]!, v[1]!, v[4]!, v[7]!)
+    + tetra(v[6]!, v[2]!, v[4]!, v[7]!)) / 6 + tetra(v[1]!, v[2]!, v[4]!, v[7]!) / 3;
+  const odd = (tetra(v[1]!, v[0]!, v[3]!, v[5]!) + tetra(v[2]!, v[0]!, v[3]!, v[6]!) + tetra(v[4]!, v[0]!, v[5]!, v[6]!)
+    + tetra(v[7]!, v[3]!, v[5]!, v[6]!)) / 6 + tetra(v[0]!, v[3]!, v[5]!, v[6]!) / 3;
+  return 0.5 * (even + odd);
 }

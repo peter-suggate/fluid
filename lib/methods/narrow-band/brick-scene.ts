@@ -302,7 +302,7 @@ export function brickSourcesExtent<E extends { cells: number; top: number; drop:
   return { ...e, cells, free: e.free + added, top, drop, splash };
 }
 
-/** The initial liquid's volume in cells (each cell's six-tetrahedron fill of its corner φ, inside the container) and its
+/** The initial liquid's volume in cells (each cell's tetrahedral fill of its corner φ, inside the container) and its
  * top (one past the highest liquid cell's y), from the boot's own φ (bootPhiAt: the closed form or the page table). A brick whose centre φ is
  * past its half-diagonal (√3·4 < 7 cells) is wholly in or out and counts without its cells.
  * `resident` is the tiered boot's first residency: the liquid bricks within BRICK_BOOT_BAND of the surface (a vertex
@@ -327,7 +327,7 @@ export function brickInitialExtent(o: Pick<BrickEngineOptions, "lattice" | "box"
       if (centre > -BRICK_BOOT_BAND - 7) liquid.push([bx, by, bz]);
       continue;
     }
-    // A cell's liquid is the six-tetrahedron fill of its eight corner φ (level-set-fill.wgsl.ts, the gauge's measure).
+    // A cell's liquid is the tetrahedral fill of its eight corner φ (level-set-fill.wgsl.ts, the gauge's measure).
     // Until 2026-11-20 a liquid vertex counted as a cell, so a box missed its face vertices' row: the slope clearance's
     // 8 x 6 x 8 release counted 245 cells of 384, and its F pool (SF) latched POOL_F at step 56 against a peak of 287.
     const span = hi.map((v, a) => v - lo[a]! + 1), corner = new Float64Array(span[0]! * span[1]! * span[2]!);
@@ -367,10 +367,14 @@ function tetraFill(a: number, b: number, c: number, d: number): number {
   return Math.min(1, Math.max(0, p * q + q * r * (1 - p) + r * t * (1 - q)));
 }
 
-/** A cell's liquid fraction from its eight corner φ (bit 0 x, 1 y, 2 z): level-set-fill.wgsl.ts fill, in f64. */
+/** A cell's liquid fraction from its eight corner φ (bit 0 x, 1 y, 2 z): level-set-fill.wgsl.ts fill, in f64, the mean
+ * of the cube's two five-tetrahedron splits (even: corners 0 3 5 6 about the central 1 2 4 7; odd: 1 2 4 7 about 0 3 5 6). */
 export function cellFill(v: ArrayLike<number>): number {
-  return (tetraFill(v[0]!, v[1]!, v[3]!, v[7]!) + tetraFill(v[0]!, v[1]!, v[5]!, v[7]!) + tetraFill(v[0]!, v[2]!, v[3]!, v[7]!)
-    + tetraFill(v[0]!, v[2]!, v[6]!, v[7]!) + tetraFill(v[0]!, v[4]!, v[5]!, v[7]!) + tetraFill(v[0]!, v[4]!, v[6]!, v[7]!)) / 6;
+  const even = (tetraFill(v[0]!, v[1]!, v[2]!, v[4]!) + tetraFill(v[3]!, v[1]!, v[2]!, v[7]!) + tetraFill(v[5]!, v[1]!, v[4]!, v[7]!)
+    + tetraFill(v[6]!, v[2]!, v[4]!, v[7]!)) / 6 + tetraFill(v[1]!, v[2]!, v[4]!, v[7]!) / 3;
+  const odd = (tetraFill(v[1]!, v[0]!, v[3]!, v[5]!) + tetraFill(v[2]!, v[0]!, v[3]!, v[6]!) + tetraFill(v[4]!, v[0]!, v[5]!, v[6]!)
+    + tetraFill(v[7]!, v[3]!, v[5]!, v[6]!)) / 6 + tetraFill(v[0]!, v[3]!, v[5]!, v[6]!) / 3;
+  return 0.5 * (even + odd);
 }
 
 /**
