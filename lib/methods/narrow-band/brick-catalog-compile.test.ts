@@ -19,54 +19,15 @@ import test from "node:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getMethod } from "../../core/method-registry";
-import type { GPUQuality } from "../../core/gpu-quality";
-import { resolveMethodValues } from "../../core/method-contract";
-import { sceneDocument } from "../../core/scene-definition";
-import { SCENE_CATALOG } from "../../core/scenes";
-import { sceneLatticeDimensions } from "../../core/scene-lattice-dimensions";
-import { sceneHasTerrain } from "../../core/terrain";
 import { requiredFluidDeviceLimits } from "../../core/webgpu-device-limits";
 import { managedGPUDevice } from "../../core/gpu-compilation-manager";
 import { createProcessRetainedDawnGPU } from "../../harness/node-dawn-provider";
-import { brickEngineGaps } from "./brick-method";
+import { brickCatalog } from "./brick-catalog-cover";
 import type { BrickNBFlipSolver } from "./brick-solver";
 import "../index";
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
 const METHOD = "uniform-narrow-band-flip";
-
-type CatalogScene = { id: string; scene: ReturnType<typeof sceneDocument>; quality: GPUQuality; values: ReturnType<typeof resolveMethodValues> };
-
-/** A scene's kernel switches, as "name=value", from its document and method values alone (no brick setup). */
-function sceneSwitches(scene: ReturnType<typeof sceneDocument>, values: Readonly<Record<string, unknown>>): string[] {
-  const f = scene.fluid, c = scene.container, cells = sceneLatticeDimensions(scene);
-  const boundary = scene.solidBoundary !== undefined && scene.solidBoundary.collision !== "voxels";
-  return Object.entries({
-    tension: (f.surfaceTension_N_m ?? 0) > 0, viscous: (f.dynamicViscosity_Pa_s ?? 0) > 0, apic: values.particleTransfer, detail: values.detailPolicy,
-    bodies: (scene.rigidBodies?.length ?? 0) > 0, sources: (f.scheduledDrops?.length ?? 0) > 0 || f.inflow !== undefined,
-    top: c.top, openWorld: c.walls === "none", terrain: sceneHasTerrain(scene), boundary, voxels: (scene.solidVoxels?.length ?? 0) > 0 && !boundary,
-    padded: cells.some(n => n % 32 !== 0),
-  }).map(([k, v]) => `${k}=${String(v)}`);
-}
-
-/** The catalog scenes the brick engine runs: every one (`all`), those named, or by default the first in catalog order
- * to hold each switch value (sceneSwitches). */
-function brickCatalog(pick: string | undefined): CatalogScene[] {
-  const method = getMethod(METHOD), out: CatalogScene[] = [], seen = new Set<string>(), named = pick && pick !== "all" ? new Set(pick.split(",")) : undefined;
-  for (const definition of SCENE_CATALOG) {
-    if (named && !named.has(definition.id)) continue;
-    let scene: ReturnType<typeof sceneDocument>;
-    try { scene = sceneDocument(definition); } catch { continue; }
-    const profile = definition.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
-    const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
-    const switches = sceneSwitches(scene, values);
-    if (!pick && switches.every(v => seen.has(v))) continue;
-    if (brickEngineGaps(scene, values).length) continue;
-    switches.forEach(v => seen.add(v));
-    out.push({ id: definition.id, scene, quality, values });
-  }
-  return out;
-}
 
 test("brick catalog compile (GPU): the brick scenes' pipelines build (one scene a kernel switch value; NB_CATALOG_COMPILE=all for all)", GPU, async t => {
   const scenes = brickCatalog(process.env.NB_CATALOG_COMPILE);
