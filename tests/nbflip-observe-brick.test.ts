@@ -14,6 +14,7 @@ import { cellSlot, keyOf, readChannel, snapshot } from "../lib/methods/narrow-ba
 import type { BrickSceneSetup } from "../lib/methods/narrow-band/brick-scene";
 import { BrickNBFlipSolver } from "../lib/methods/narrow-band/brick-solver";
 import { bringUpStages } from "../lib/methods/narrow-band/brick-stages";
+import { P_ENERGY_BUFFER } from "../lib/methods/narrow-band/particles-kernels.wgsl";
 import { boxOracle, type BoxGeometry } from "../tools/nbflip-observables";
 import { createNBFlipBoxObserver } from "../tools/nbflip-observe";
 import { withUniformDevice } from "./helpers/uniform-geometric";
@@ -37,7 +38,9 @@ test("box observer (GPU, brick engine): matches the oracle over the pool's cells
     const n: Vec3 = [64, 32, 64];
     const setup: BrickSceneSetup = { sceneId: "test", lattice: n, h_m: H_M, dt_s: DT, gravity_mps2: [0, -9.81, 0], density_kg_m3: 1000, viscosity_Pa_s: 0, surfaceTension_N_m: 0,
       capacities: { f: 400, c: 16, b: 0, k: 0, particles: 1024 }, particleBandDepth: 3, liquid: [{ lo: [-1, -1, -1], hi: [20, 10.3, 20] }], origin_m: [0, 0, 0] };
-    const solver = await BrickNBFlipSolver.create(device, { setup, stages: bringUpStages, solver: L => bringUpCG(L), values: {}, quality: "balanced", farPhi_m: 2 });
+    // The particle layer binds the fluid stages' pEnergy (c7a73d57: the Motion view); the bring-up stages declare it.
+    const stages = (c: Parameters<typeof bringUpStages>[0]) => { const b = bringUpStages(c); return { ...b, buffers: { ...b.buffers, [P_ENERGY_BUFFER]: c.layout.cap.particles } }; };
+    const solver = await BrickNBFlipSolver.create(device, { setup, stages, solver: L => bringUpCG(L), values: {}, quality: "balanced", farPhi_m: 2 });
     assert.equal(solver.advanceTo(DT, []), true);
     const e = solver.brickEngine, s = await snapshot(e);
     // A known face field, so every face read counts: U_a(c) = 0.01 (a + 1) + 0.002 x - 0.001 z.

@@ -59,7 +59,9 @@ test("hydrostatic head sends water through the throat into the dry chamber", { s
     // Exercise the same h-throat geometry at a smaller lattice for the GPU
     // regression; the full stress resolution is checked separately above.
     const { scene } = sceneDocumentAtLattice(definition, { cellSize_m: 0.02 });
-    const solver = await createUniformSolver(device, scene, definition.methodProfile!.overrides);
+    // The old uniform engine's readers (readUniformLiveAddress: its mixed frame's page pool): engine "auto" now runs the
+    // brick engine here (brick default, 2026-11-18), which has no mixed frame.
+    const solver = await createUniformSolver(device, scene, { ...definition.methodProfile!.overrides, engine: "uniform" });
     try {
       console.info("Reservoir seep GPU ready");
       for (let step = 1; step <= 30; step++) {
