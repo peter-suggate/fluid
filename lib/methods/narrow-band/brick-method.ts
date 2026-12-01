@@ -81,5 +81,5 @@ export async function createBrickSolver(device: GPUDevice, scene: SceneDescripti
   if (probe.bringUp) throw new Error("NB-FLIP brick engine: the registered pressure solver is the bring-up CG, which no scene may run (coordinator ruling, 2026-11-15)");
   const detail = brickDetailSpecs(scene, setup, values);
   const skin = brickSkinSpec(scene, (setup.presentCells ?? setup.lattice) as unknown as [number, number, number], setup.origin_m, fluidLatticeFarPhi(scene));
-  return BrickNBFlipSolver.create(device, { setup, stages, solver, values, quality, farPhi_m: fluidLatticeFarPhi(scene), ...(test.censusHold ? { censusHold: test.censusHold } : {}), rigid: scene, ...(detail.length ? { detail } : {}), ...(skin ? { skin } : {}) });
+  return BrickNBFlipSolver.create(device, { setup, stages, solver, values, quality, farPhi_m: fluidLatticeFarPhi(scene), ...(test.censusHold ? { censusHold: test.censusHold } : {}), rigid: scene, ...(detail.length ? { detail } : {}), ...(skin ? { skin } : {}), ...(scene.fluid.brickPools?.mesh !== undefined ? { surfaceVertices: scene.fluid.brickPools.mesh } : {}) });
 }

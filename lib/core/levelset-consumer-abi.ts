@@ -75,6 +75,11 @@ export const OCTREE_COARSE_PHI_FLAG = Object.freeze({
   finite: 1 << 3,
 } as const);
 
+/** DenseLevelSetVolumeConsumerSource.surfaceBlocks: block entries an indirect row (eight workgroups each, so a row's x
+ * stays under the 65535 dispatch limit), and the header words before the entries. */
+export const SURFACE_BLOCK_FOLD = 8191;
+export const SURFACE_BLOCK_HEADER_WORDS = 4;
+
 /** Compact background-octree phi presented without any Section-5 fine band. */
 export interface CoarseLevelSetConsumerSource {
   readonly kind: "coarse-levelset-sampling";
@@ -278,6 +283,15 @@ export interface DenseLevelSetVolumeConsumerSource {
    * `vertexPhi` (brick-present-fill.wgsl.ts), its closed-cell rule read from the engine's directory and phi pool, and
    * a cell's open fraction is 1 inside the box (`params`' box rule), 0 past it. */
   readonly cellFill?: { readonly params: GPUBuffer; readonly dir: GPUBuffer; readonly pool: GPUBuffer };
+  /** With `contourVertexPhi`: the 8^3 blocks of contour cubes (cube bases 8K..8K + 7) that may cross the contour of
+   * `vertexPhi` as it now stands, a superset of those that do. Words 0..2 are the indirect dispatch of eight 4^3
+   * workgroups a block (x at most 8 * SURFACE_BLOCK_FOLD, y the fold's rows), word 3 the count, then a block key
+   * K.x | K.y << 10 | K.z << 20 an entry, in any order. The dense classifier then runs over the listed blocks only,
+   * each cube's corners and test exactly the full scan's, so the crossing cubes are the same set. */
+  readonly surfaceBlocks?: GPUBuffer;
+  /** The extracted mesh's vertex capacity, fixed for the source's life (its scene's measured peak with headroom; no
+   * runtime growth). Absent: the renderer's grid rule (surfaceVertexCapacity). Overflow stays an error. */
+  readonly surfaceVertexCapacity?: number;
   /** The 4h vertex base: an r32float holding phi at lattice vertex 4g at
    * texel `umWideVertexTexel(g)` (a 9^3 block per page: its extent is not
    * the lattice), current for every tile corner at each published revision.

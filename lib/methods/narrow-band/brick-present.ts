@@ -84,6 +84,7 @@ import { BRICK_CELLS, BRICK_STRIDE, BrickLayout, CMASK_WORDS, FLAG, NONE, PHI_AI
 import type { BrickEngine } from "./brick-engine";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
 import { BRICK_FILL_PARAM_WORDS, brickFillWGSL } from "./brick-present-fill.wgsl";
+import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS } from "../../core/levelset-consumer-abi";
 
 const bricksPerAxis = (L: BrickLayout) => L.lattice.map(n => n >> 3) as unknown as readonly [number, number, number];
 
@@ -127,7 +128,7 @@ fn presentNearLanes(b:vec3i,lid:u32)->u32{
 const NB_PV:vec3i=vec3i(${coverVertices(cells).join(",")});
 const NB_PC:vec3i=vec3i(${coverCells(cells).join(",")});
 fn presentVIndex(b:vec3i)->u32{return u32(b.x+NB_PV.x*(b.y+NB_PV.y*b.z));}
-`;
+${SIGNS}`;
 
 /** The common declarations (the test's reference fill kernel builds on them). */
 export const presentCommonWGSL = (L: BrickLayout, cells: readonly number[]) => COMMON(L, cells);
@@ -218,6 +219,80 @@ var<workgroup> dcMask:array<atomic<u32>,2>;
 
 const PS_SLOT = BRICK_CELLS + CMASK_WORDS;
 
+/** The surface blocks (BrickPresentation.surfaceBlocks; DenseLevelSetVolumeConsumerSource.surfaceBlocks). The water
+ * pipeline's full scan contours vertexPhi's nodal field: the value at contour lattice point p is
+ * 0.5 - 0.125 * (the sum of the vertices p - 1 .. p) / h, 0 on the halo planes (x or z at 0 or n + 1, y at n + 1), and
+ * y = 0 repeats y = 1; a cube at base c crosses where its eight corner values are neither all at least 0.5 nor all
+ * below it, and its corners read vertices c - 1 .. c + 1. A vertex is classed by its written φ: at or below 0 it
+ * makes a value of at least 0.5 (every term non-positive), above PRESENT_SIGN_MARGIN h one below 0.5 (eight such
+ * make 0.125 Σ / h at least 1.25e-6, far over 0.5's half ulp, 2^-26), and between the two (or NaN) either.
+ * - `signs`, a word a vertex brick (presentVertices writes it with the brick's vertices, so a brick off the list
+ *   keeps its word with its texels): two bits (bit 0 a vertex can make 0.5 or more, bit 1 one can make less) for the
+ *   brick's vertices, then two for each face's vertex layer (face 2a + s: axis a, s = 0 the low layer, local 0; 1 the
+ *   high, local 7), at bit 2 + 2 face.
+ * - `presentBlocks`, a lane a block K of cubes 8K .. 8K + 7: their vertices are 8K - 1 .. 8K + 8, brick K's own and
+ *   one layer of each neighbour's (a face neighbour's facing layer; an edge or corner neighbour's vertices lie in its
+ *   layer facing K on its first offset axis, so that layer's bits cover them), and a halo plane among the lattice
+ *   points 8K .. 8K + 8 adds a value below 0.5. Where both bits are set the block is listed. A block whose cubes
+ *   cross has both, so the list holds every crossing cube's block, and the classifier's own test on the listed
+ *   blocks' cubes takes the full scan's set. */
+const PRESENT_SIGN_MARGIN = 1e-5;
+const SIGNS = /* wgsl */`
+fn presentSignBits(p:f32,l:vec3i)->u32{
+  var c=select(0u,1u,p<=0.0)|select(0u,2u,p>${PRESENT_SIGN_MARGIN}*params.h_m);
+  if(c==0u){c=3u;}
+  var bits=c;
+  for(var a=0;a<3;a++){
+    if(l[a]==0){bits|=c<<(2u+4u*u32(a));}
+    if(l[a]==7){bits|=c<<(4u+4u*u32(a));}
+  }
+  return bits;
+}`;
+
+/** The block list (see SIGNS): a lane a block over the vertex bricks. */
+const WGSL_BLOCKS = (cells: readonly number[]) => /* wgsl */`
+const NB_PV:vec3i=vec3i(${coverVertices(cells).join(",")});
+const NB_PRESENT_CELLS:vec3i=vec3i(${cells.join(",")});
+const SB_FOLD:u32=${SURFACE_BLOCK_FOLD}u;
+fn presentVIndex(b:vec3i)->u32{return u32(b.x+NB_PV.x*(b.y+NB_PV.y*b.z));}
+@group(0) @binding(0) var<storage,read> signs:array<u32>;
+@group(0) @binding(1) var<storage,read_write> blocks:array<atomic<u32>>;
+var<workgroup> pbCount:atomic<u32>;
+var<workgroup> pbBase:u32;
+@compute @workgroup_size(4,4,4) fn presentBlocks(@builtin(global_invocation_id) g:vec3u,@builtin(local_invocation_index) lid:u32){
+  if(lid==0u){atomicStore(&pbCount,0u);}
+  workgroupBarrier();
+  let K=vec3i(g);var listed=false;
+  if(all(K<NB_PV)){
+    var c=signs[presentVIndex(K)]&3u;
+    for(var k=0;k<27;k++){
+      let o=vec3i(k%3,(k/3)%3,k/9)-vec3i(1);let N=K+o;
+      if(all(o==vec3i(0))||any(N<vec3i(0))||any(N>=NB_PV)){continue;}
+      var a=0;if(o.x==0){a=1;if(o.y==0){a=2;}}
+      // The neighbour's layer facing K: its high layer below K on axis a, its low layer above.
+      let face=u32(2*a+select(0,1,o[a]<0));
+      c|=(signs[presentVIndex(N)]>>(2u+2u*face))&3u;
+    }
+    // The halo planes among lattice points 8K .. 8K + 8 (value 0, below 0.5).
+    let hi=8*K+vec3i(8)>=NB_PRESENT_CELLS+vec3i(1);
+    if(K.x==0||K.z==0||any(hi)){c|=2u;}
+    listed=c==3u;
+  }
+  var slot=0u;
+  if(listed){slot=atomicAdd(&pbCount,1u);}
+  workgroupBarrier();
+  if(lid==0u){
+    let n=atomicLoad(&pbCount);var base=0u;
+    if(n>0u){
+      base=atomicAdd(&blocks[3],n);let end=base+n;
+      atomicMax(&blocks[0],8u*min(end,SB_FOLD));atomicMax(&blocks[1],(end-1u)/SB_FOLD+1u);
+    }
+    pbBase=base;
+  }
+  workgroupBarrier();
+  if(listed){atomicStore(&blocks[${SURFACE_BLOCK_HEADER_WORDS}u+pbBase+slot],u32(K.x)|(u32(K.y)<<10u)|(u32(K.z)<<20u));}
+}`;
+
 /** The list-mode bindings past the shared six: presentVertices reads the vertex list and clears its stamps. */
 const LIST_VERTICES = /* wgsl */`
 @group(0) @binding(8) var<storage,read> listV:array<u32>;
@@ -226,7 +301,9 @@ var<workgroup> presentBrick:vec4i;`;
 
 const WGSL_VERTICES = (L: BrickLayout, cells: readonly number[], directF: boolean, smooth: boolean, list: boolean) => COMMON(L, cells) + brickOwnerWGSL({ phi: "phi", vel: "vel", box: boxWGSL(L) }) + (list ? LIST_VERTICES : "") + /* wgsl */`
 @group(0) @binding(6) var vertexPhi:texture_storage_3d<r32float,write>;
+@group(0) @binding(7) var<storage,read_write> signs:array<u32>;
 var<workgroup> presentState:u32;
+var<workgroup> presentSignsAny:atomic<u32>;
 var<workgroup> presentSlot:u32;
 // Catmull-Rom weights of the four taps about a cell at fraction t.
 fn presentCR(t:f32)->vec4f{let t2=t*t;let t3=t2*t;return 0.5*vec4f(-t3+2.0*t2-t,3.0*t3-5.0*t2+2.0,-3.0*t3+4.0*t2+t,t3-t2);}
@@ -346,7 +423,7 @@ ${list ? `  // The vertex list's brick; its stamp cleared.
     // A brick of presented cells is shown while it is near a held one (its vertices written; any other brick's are far).
     if(!edge&&all(b<NB_PC)){shown[presentIndex(b)]=nearB;}
     // ${directF ? "A brick an F slot holds reads its PHI words: each is nbVertexPhi's value, the owned vertices F's own and the others lResolve's (the step's last PHI writer before it is lcPublish, and lResolve follows; brick-fluid-stages.ts)." : "Every vertex through nbVertexPhi."}
-    presentSlot=NB_NONE;${smooth ? "atomicStore(&presentSurfaceAny,0u);atomicStore(&presentCoarseAny[0],0u);atomicStore(&presentCoarseAny[1],0u);" : ""}${directF ? "if(!edge){let s=nbFSlotOfBrick(b);if(s<NB_SEAM){presentSlot=s;}}" : ""}
+    presentSlot=NB_NONE;atomicStore(&presentSignsAny,0u);${smooth ? "atomicStore(&presentSurfaceAny,0u);atomicStore(&presentCoarseAny[0],0u);atomicStore(&presentCoarseAny[1],0u);" : ""}${directF ? "if(!edge){let s=nbFSlotOfBrick(b);if(s<NB_SEAM){presentSlot=s;}}" : ""}
   }
   let state=workgroupUniformLoad(&presentState);let held=(state&1u)!=0u;let fs=workgroupUniformLoad(&presentSlot);
   if(state==0u){return;}
@@ -388,13 +465,18 @@ ${smooth ? `  // The brick's tiles' coarse bits first; the corners and the cubic
     workgroupBarrier();
     presentCubicStage(lid);
   }
-` : ""}  for(var j=0u;j<8u;j++){
+` : ""}  var bits=0u;
+  for(var j=0u;j<8u;j++){
     let v=8*b+nbLocalCoord(lid+64u*j);
     if(any(v>NB_PRESENT_CELLS)){continue;}
     let q=qs[j];var p=params.far_m;
     if(q<NB_PHI_AIR_C){p=${smooth ? "select(q,presentVertex(v,q,b,mask),surface)" : "q"}*params.h_m;}
     textureStore(vertexPhi,v,vec4f(p,0.0,0.0,0.0));
+    bits|=presentSignBits(p,v-8*b);
   }
+  atomicOr(&presentSignsAny,bits);
+  workgroupBarrier();
+  if(lid==0u){signs[presentVIndex(b)]=atomicLoad(&presentSignsAny);}
 }`;
 
 /** The cell fill's parameters (brick-present-fill.wgsl.ts BrickFillParams) for a layout and its presented cells. */
@@ -436,6 +518,12 @@ export class BrickPresentation {
   /** The cell fill's parameters (brickFillWGSL, a uniform): consumers that fill on the fly bind it with the
    * directory and the phi pool. */
   readonly fillParams: GPUBuffer;
+  /** The blocks of contour cubes that may cross vertexPhi's contour (SIGNS; DenseLevelSetVolumeConsumerSource.surfaceBlocks),
+   * listed by every copy from `signs`, a word a vertex brick. */
+  readonly surfaceBlocks: GPUBuffer;
+  private readonly signs: GPUBuffer;
+  private readonly blocksReset: GPUBuffer;
+  private readonly blocks: { readonly pipeline: GPUComputePipeline; readonly group: GPUBindGroup };
   private readonly params: GPUBuffer;
   private readonly groups: readonly [GPUBindGroup];
   private readonly pipelines: readonly [GPUComputePipeline];
@@ -457,8 +545,17 @@ export class BrickPresentation {
     d.queue.writeBuffer(this.params, 0, new Float32Array([far_m, engine.options.h_m, 0, 0]));
     this.fillParams = d.createBuffer({ label: "nb-brick.present.fillParams", size: 4 * BRICK_FILL_PARAM_WORDS, usage: B.UNIFORM | B.COPY_DST });
     d.queue.writeBuffer(this.fillParams, 0, brickFillParams(L, n));
-    const list = pipelines.length === 3;
+    const list = pipelines.length === 4;
     this.pipelines = [pipelines[0]!];
+    const pv = coverVertices(n), pvBricks = pv.reduce((a, b) => a * b, 1);
+    // Far everywhere at first: every vertex above the margin.
+    this.signs = d.createBuffer({ label: "nb-brick.present.signs", size: 4 * pvBricks, usage: B.STORAGE | B.COPY_DST | B.COPY_SRC });
+    d.queue.writeBuffer(this.signs, 0, new Uint32Array(pvBricks).fill(0b10101010101010));
+    this.surfaceBlocks = d.createBuffer({ label: "nb-brick.present.surfaceBlocks", size: 4 * (SURFACE_BLOCK_HEADER_WORDS + pvBricks), usage: B.STORAGE | B.INDIRECT | B.COPY_DST | B.COPY_SRC });
+    this.blocksReset = d.createBuffer({ label: "nb-brick.present.surfaceBlocksReset", size: 16, usage: B.COPY_SRC | B.COPY_DST });
+    d.queue.writeBuffer(this.blocksReset, 0, new Uint32Array([0, 0, 1, 0]));
+    this.blocks = { pipeline: pipelines[list ? 3 : 1]!, group: d.createBindGroup({ label: "nb-brick.presentBlocks", layout: layouts[list ? 2 : 1]!, entries: [
+      { binding: 0, resource: { buffer: this.signs } }, { binding: 1, resource: { buffer: this.surfaceBlocks } }] }) };
     const shared = [
       { binding: 0, resource: { buffer: this.params } }, { binding: 1, resource: { buffer: engine.buffer("set") } },
       { binding: 2, resource: { buffer: engine.buffer("dir") } }, { binding: 3, resource: { buffer: engine.buffer("phi") } },
@@ -466,13 +563,13 @@ export class BrickPresentation {
     const texels = (s: readonly number[]) => s.reduce((a, b) => a * b, 1);
     let listBytes = 0;
     if (list) {
-      const pv = texels(coverVertices(n)), cap = L.cap;
+      const cap = L.cap;
       const buffer = (label: string, words: number, usage: number) => { listBytes += 4 * words; return d.createBuffer({ label: `nb-brick.present.${label}`, size: 4 * words, usage }); };
       const snap = buffer("snap", cap.c + cap.f + PS_SLOT * cap.c, B.STORAGE | B.COPY_DST | B.COPY_SRC);
       // The last copy read no slot: every live slot differs on the first frame (the full copy).
       d.queue.writeBuffer(snap, 0, new Uint32Array(cap.c + cap.f).fill(NONE));
-      const stamps = buffer("stamps", pv, B.STORAGE);
-      const listV = buffer("listV", 4 + pv, B.STORAGE | B.INDIRECT | B.COPY_DST | B.COPY_SRC);
+      const stamps = buffer("stamps", pvBricks, B.STORAGE);
+      const listV = buffer("listV", 4 + pvBricks, B.STORAGE | B.INDIRECT | B.COPY_DST | B.COPY_SRC);
       const reset = buffer("reset", 4, B.COPY_SRC | B.COPY_DST);
       d.queue.writeBuffer(reset, 0, new Uint32Array([0, 0, 1, 0]));
       const diffGroup = d.createBindGroup({ label: "nb-brick.presentDiff", layout: layouts[1]!, entries: [
@@ -480,9 +577,9 @@ export class BrickPresentation {
         { binding: 2, resource: { buffer: snap } }, { binding: 3, resource: { buffer: stamps } }, { binding: 4, resource: { buffer: listV } }] });
       this.lists = { snap, stamps, listV, reset, diff: [pipelines[1]!, pipelines[2]!], diffGroup };
       this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared, { binding: 6, resource: this.vertexPhi.createView() },
-        { binding: 8, resource: { buffer: listV } }, { binding: 9, resource: { buffer: stamps } }] })];
-    } else this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared, { binding: 6, resource: this.vertexPhi.createView() }] })];
-    this.bytes = 4 * (texels(size) + bricks + BRICK_FILL_PARAM_WORDS) + 16 + listBytes;
+        { binding: 7, resource: { buffer: this.signs } }, { binding: 8, resource: { buffer: listV } }, { binding: 9, resource: { buffer: stamps } }] })];
+    } else this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared, { binding: 6, resource: this.vertexPhi.createView() }, { binding: 7, resource: { buffer: this.signs } }] })];
+    this.bytes = 4 * (texels(size) + bricks + BRICK_FILL_PARAM_WORDS + 2 * pvBricks + SURFACE_BLOCK_HEADER_WORDS + 4) + 16 + listBytes;
   }
 
   /** `cells`: the presented cells from the lattice's corner (default the lattice), at most the lattice an axis. */
@@ -493,33 +590,41 @@ export class BrickPresentation {
     if (!(far_m >= PHI_AIR * engine.options.h_m)) throw new Error(`Brick presentation: far phi ${far_m} m must be at least the band's air value`);
     if (engine.layout.lattice.some(v => v % 8 !== 0)) throw new Error(`Brick presentation: the lattice ${engine.layout.lattice.join("x")} is not whole bricks`);
     if (cells.length !== 3 || cells.some((n, a) => !Number.isInteger(n) || n < 1 || n > engine.layout.lattice[a]!)) throw new Error(`Brick presentation: the presented cells ${cells.join("x")} are not within the lattice ${engine.layout.lattice.join("x")}`);
+    if (coverVertices(cells).some(v => v > 1024)) throw new Error(`Brick presentation: ${cells.join("x")} cells is over the surface blocks' 1024 blocks an axis (a key's 10 bits)`);
     const d = engine.device, B = GPUShaderStage.COMPUTE, list = !full;
     const ro = (binding: number): GPUBindGroupLayoutEntry => ({ binding, visibility: B, buffer: { type: "read-only-storage" } });
     const rw = (binding: number): GPUBindGroupLayoutEntry => ({ binding, visibility: B, buffer: { type: "storage" } });
     const shared: GPUBindGroupLayoutEntry[] = [{ binding: 0, visibility: B, buffer: { type: "uniform" } }, ro(1), ro(2), ro(3), rw(4), ro(5)];
     const storage = (binding: number): GPUBindGroupLayoutEntry => ({ binding, visibility: B, storageTexture: { access: "write-only", format: "r32float", viewDimension: "3d" } });
     const layouts = [
-      d.createBindGroupLayout({ label: "nb-brick.presentVertices", entries: [...shared, storage(6), ...(list ? [ro(8), rw(9)] : [])] }),
-      ...(list ? [d.createBindGroupLayout({ label: "nb-brick.presentDiff", entries: [ro(0), ro(1), rw(2), rw(3), rw(4)] })] : [])];
-    const [vertices, diff] = await Promise.all([
+      d.createBindGroupLayout({ label: "nb-brick.presentVertices", entries: [...shared, storage(6), rw(7), ...(list ? [ro(8), rw(9)] : [])] }),
+      ...(list ? [d.createBindGroupLayout({ label: "nb-brick.presentDiff", entries: [ro(0), ro(1), rw(2), rw(3), rw(4)] })] : []),
+      d.createBindGroupLayout({ label: "nb-brick.presentBlocks", entries: [ro(0), rw(1)] })];
+    const [vertices, blocks, diff] = await Promise.all([
       presentModule(engine, "nb-brick.presentVertices", WGSL_VERTICES(engine.layout, cells, directF, smooth, list)),
+      presentModule(engine, "nb-brick.presentBlocks", WGSL_BLOCKS(cells)),
       ...(list ? [presentModule(engine, "nb-brick.presentDiff", WGSL_DIFF(engine.layout, cells))] : [])]);
     const pipeline = (label: string, layout: GPUBindGroupLayout, module: GPUShaderModule, entryPoint: string) =>
       d.createComputePipelineAsync({ label, layout: d.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module, entryPoint } });
     const pipelines = await Promise.all([
       pipeline("nb-brick.presentVertices", layouts[0]!, vertices!, "presentVertices"),
-      ...(list ? [pipeline("nb-brick.presentDiffC", layouts[1]!, diff!, "presentDiffC"), pipeline("nb-brick.presentDiffF", layouts[1]!, diff!, "presentDiffF")] : [])]);
+      ...(list ? [pipeline("nb-brick.presentDiffC", layouts[1]!, diff!, "presentDiffC"), pipeline("nb-brick.presentDiffF", layouts[1]!, diff!, "presentDiffF")] : []),
+      pipeline("nb-brick.presentBlocks", layouts[list ? 2 : 1]!, blocks!, "presentBlocks")]);
     return new BrickPresentation(engine, far_m, cells, layouts, pipelines);
   }
 
   /** Encode the copy. Full: the vertices, a workgroup a brick over the lattice plus one extra brick layer for the
    * upper vertex row. List: the diff passes over the pools, then the vertices over their list (indirect). */
   encode(encoder: GPUCommandEncoder) {
-    const l = this.lists;
+    const l = this.lists, [vx, vy, vz] = coverVertices(this.cells);
+    encoder.copyBufferToBuffer(this.blocksReset, 0, this.surfaceBlocks, 0, 16);
+    const listBlocks = (pass: GPUComputePassEncoder) => {
+      pass.setPipeline(this.blocks.pipeline); pass.setBindGroup(0, this.blocks.group); pass.dispatchWorkgroups(Math.ceil(vx! / 4), Math.ceil(vy! / 4), Math.ceil(vz! / 4));
+    };
     if (!l) {
-      const [vx, vy, vz] = coverVertices(this.cells), pass = encoder.beginComputePass({ label: "nb-brick.present" });
+      const pass = encoder.beginComputePass({ label: "nb-brick.present" });
       pass.setPipeline(this.pipelines[0]); pass.setBindGroup(0, this.groups[0]); pass.dispatchWorkgroups(vx!, vy!, vz!);
-      pass.end();
+      listBlocks(pass); pass.end();
       return;
     }
     encoder.copyBufferToBuffer(l.reset, 0, l.listV, 0, 16);
@@ -530,7 +635,8 @@ export class BrickPresentation {
     if (cap.f > 0) { pass.setPipeline(l.diff[1]); pass.dispatchWorkgroups(Math.ceil(cap.f / 64)); }
     if (split) { pass.end(); pass = encoder.beginComputePass({ label: "nb-brick.present.vertices" }); }
     pass.setPipeline(this.pipelines[0]); pass.setBindGroup(0, this.groups[0]); pass.dispatchWorkgroupsIndirect(l.listV, 0);
-    pass.end();
+    if (split) { pass.end(); pass = encoder.beginComputePass({ label: "nb-brick.present.blocks" }); }
+    listBlocks(pass); pass.end();
   }
 
   /**
@@ -577,6 +683,7 @@ export class BrickPresentation {
 
   destroy() {
     this.vertexPhi.destroy(); this.shown.destroy(); this.params.destroy(); this.fillParams.destroy(); this.densified?.texture.destroy();
+    this.signs.destroy(); this.surfaceBlocks.destroy(); this.blocksReset.destroy();
     const l = this.lists; if (l) { l.snap.destroy(); l.stamps.destroy(); l.listV.destroy(); l.reset.destroy(); }
   }
 }

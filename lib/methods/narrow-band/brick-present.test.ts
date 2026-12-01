@@ -15,6 +15,9 @@
 //   the last 30 presented every other step (a copy over two steps' changes);
 // - the seep (static solids: closed F cells), 30 steps;
 // - tests/brick-padded-dam.test.ts's padded dam (the box rule), 30 steps.
+// Every few copies the water pipeline contours the list copy's vertexPhi twice, the full scan and the scan over the
+// copy's surface blocks (BrickPresentation.surfaceBlocks), and the crossing cubes and triangles must be the same
+// multisets.
 // The tallies (pages freed, moved, F arrivals and leaves, HF entries and leaves) assert each event happened.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -171,13 +174,56 @@ async function referenceVolume(device: GPUDevice, p: BrickPresentation) {
   };
 }
 
-interface Tally { steps: number; presented: number; freed: number; moved: number; claimed: number; fIn: number; fOut: number; hfIn: number; hfOut: number; listV: number; bricks: number; closed: number; boxed: number }
+/** The water pipeline's full scan and its scan over the list copy's blocks (surfaceBlocks), on the list copy's vertexPhi:
+ * the crossing cubes and the triangles as multisets (order-free fingerprints: the worklist and the mesh take their
+ * appends' order). */
+async function classifier(device: GPUDevice, p: BrickPresentation, cells: readonly number[], h_m: number) {
+  const { RasterWaterPipeline } = await import("../../core/webgpu-water-pipeline");
+  const { GPU_RIGID_BODY_CAPACITY } = await import("../../core/rigid-capacity");
+  const uniform = device.createBuffer({ size: 432, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const bodies = device.createBuffer({ size: GPU_RIGID_BODY_CAPACITY * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM });
+  const stub = device.createTexture({ size: [1, 1, 1], dimension: "3d", format: "r32float", usage: GPUTextureUsage.TEXTURE_BINDING });
+  const water = new RasterWaterPipeline(device, "rgba8unorm", uniform, bodies);
+  await water.initialize();
+  const words = new Float32Array(108), [nx, ny, nz] = cells as [number, number, number];
+  words.set([nx * h_m, ny * h_m, nz * h_m, 0], 12); words.set([nx, ny, nz, 1], 20);
+  device.queue.writeBuffer(uniform, 0, words);
+  // A capacity over any of these meshes (the comparison needs every triangle).
+  water.setVolume(stub, { vertexPhi: p.vertexPhi, contourVertexPhi: true, surfaceBlocks: p.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h_m, h_m, h_m] });
+  const fingerprint = (w: Uint32Array, stride: number) => {
+    let a = 0, b = 0, c = 0;
+    for (let i = 0; i < w.length; i += stride) {
+      let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+      for (let j = 0; j < stride; j++) { const x = w[i + j]!; h1 = Math.imul(h1 ^ x, 0x01000193); h2 = Math.imul(h2 ^ x, 0x85ebca6b); h2 ^= h2 >>> 13; }
+      a = (a + h1) >>> 0; b = (b + h2) >>> 0; c = (c + Math.imul(h1, h2 | 1)) >>> 0;
+    }
+    return `${w.length / stride} ${a} ${b} ${c}`;
+  };
+  const extract = async (classify: "full" | "blocks") => {
+    const enc = device.createCommandEncoder(); water.encodeDenseSurfaceExtractionForQA(enc, nx, ny, nz, classify); device.queue.submit([enc.finish()]);
+    const m = await water.readDenseSurfaceExtractionForQA();
+    assert.equal(m.vertexAllocator, m.vertexCount, "the mesh fits");
+    return { vertices: m.vertexCount, cubes: m.activeCubeCount, cubeSet: fingerprint(m.activeCubes, 2), triangles: fingerprint(new Uint32Array(m.vertices.buffer, m.vertices.byteOffset, m.vertices.length), 24) };
+  };
+  return {
+    /** Both scans' meshes, asserted equal; the cubes and the listed blocks. */
+    async run(name: string) {
+      const full = await extract("full"), blocks = await extract("blocks");
+      assert.deepEqual(blocks, full, `${name}: the block scan's crossing cubes and triangles are the full scan's`);
+      return full.cubes;
+    },
+    destroy() { water.destroy(); uniform.destroy(); bodies.destroy(); stub.destroy(); },
+  };
+}
+
+interface Tally { steps: number; presented: number; freed: number; moved: number; claimed: number; fIn: number; fOut: number; hfIn: number; hfOut: number; listV: number; bricks: number; closed: number; boxed: number; contours: number; cubes: number }
 
 /** Step `steps`, copying both presentations after each presented step and comparing them bit for bit. */
 async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickPresentation, list: BrickPresentation, steps: number,
-  o: { presented?: (k: number) => boolean; before?: (k: number) => void; hf?: boolean } = {}): Promise<Tally> {
+  o: { presented?: (k: number) => boolean; before?: (k: number) => void; hf?: boolean; contour?: { cells: readonly number[]; h_m: number; every: number } } = {}): Promise<Tally> {
   const cmp = await comparer(device, full, list);
-  const t: Tally = { steps, presented: 0, freed: 0, moved: 0, claimed: 0, fIn: 0, fOut: 0, hfIn: 0, hfOut: 0, listV: 0, bricks: full.shown.size / 4, closed: 0, boxed: 0 };
+  const contour = o.contour && await classifier(device, list, o.contour.cells, o.contour.h_m);
+  const t: Tally = { steps, presented: 0, freed: 0, moved: 0, claimed: 0, fIn: 0, fOut: 0, hfIn: 0, hfOut: 0, listV: 0, bricks: full.shown.size / 4, closed: 0, boxed: 0, contours: 0, cubes: 0 };
   let keys = await list.slotKeys(), hf = new Set<number>();
   const where = (i: number, t: GPUTexture) => i === NONE ? "-" : `${i % t.width},${Math.floor(i / t.width) % t.height},${Math.floor(i / (t.width * t.height))}`;
   try {
@@ -190,6 +236,7 @@ async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickP
       assert.equal(r.volume[0], 0, `${name} step ${k}: ${r.volume[0]} fill texels differ from presentVolume's (first at ${where(r.volume[1], cmp.reference.volume)})`);
       assert.equal(r.shown[0], 0, `${name} step ${k}: ${r.shown[0]} shown words differ from the full rewrite (first brick ${r.shown[1]})`);
       t.presented++;
+      if (contour && (k % o.contour!.every === 0 || k === steps)) { t.contours++; t.cubes = Math.max(t.cubes, await contour.run(`${name} step ${k}`)); }
       if (k > 0) t.listV += (await list.listSize())!;
       // the slots' moves since the last copy
       const next = (await list.slotKeys())!, prev = keys!;
@@ -216,13 +263,14 @@ async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickP
     device.queue.writeBuffer(list.shown, 4 * 5, new Uint32Array([7]));
     const planted = await cmp.run(), w = full.vertexPhi.width, h = full.vertexPhi.height;
     assert.deepEqual([planted.vertex, planted.shown], [[1, 3 + w * (2 + h * 1)], [1, 5]], `${name}: the compare finds a planted difference`);
-  } finally { cmp.destroy(); }
+  } finally { cmp.destroy(); contour?.destroy(); }
   return t;
 }
 
 const summary = (name: string, t: Tally) => `present list, ${name}: ${t.presented} copies over ${t.steps} steps bit-equal to the full rewrite, the fill to presentVolume's; ` +
   `pages claimed ${t.claimed}, freed ${t.freed}, moved ${t.moved}; F bricks in ${t.fIn}, out ${t.fOut}; HF entries ${t.hfIn}, leaves ${t.hfOut}; ` +
-  `mean list ${(t.listV / t.steps).toFixed(0)} bricks of ${t.bricks}; closed cells zeroed ${t.closed}, liquid corners past the box ${t.boxed}`;
+  `mean list ${(t.listV / t.steps).toFixed(0)} bricks of ${t.bricks}; closed cells zeroed ${t.closed}, liquid corners past the box ${t.boxed}; ` +
+  `block scan equal to the full scan on ${t.contours} copies (up to ${t.cubes} crossing cubes)`;
 
 test("brick presentation (GPU): the list copy is the full rewrite's bit for bit, every step, and the fill presentVolume's, on the lake's drop with calm columns, the dam's front, the seep and a padded dam", GPU, async () => {
   const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
@@ -240,7 +288,7 @@ test("brick presentation (GPU): the list copy is the full rewrite's bit for bit,
       assert.ok(e.layout.calmCert, "calm columns on (the certificate)");
       const page_m = 32 * s.h_m, c = { x: s.origin_m[0] + 1.5 * page_m, y: boot.center_m.y, z: s.origin_m[2] + 1.5 * page_m };
       const before = (k: number) => { if (k === 151) e.queueDrop(brickLiveDrop({ centre_m: c, radius_m: DEEP_LAKE_DROP_RADIUS_M }, e.nextDropTime(), { lattice: s.lattice, ...(s.box ? { box: s.box } : {}), h_m: s.h_m, origin_m: s.origin_m })); };
-      const t = await run("lake", device, e, full, list, 250, { before, hf: true });
+      const t = await run("lake", device, e, full, list, 250, { before, hf: true, contour: { cells, h_m: s.h_m, every: 25 } });
       console.log(summary("lake", t));
       assert.ok(t.hfIn > 0 && t.hfOut > 0, "calm columns demoted and promoted");
       assert.ok(t.fIn > 0 && t.fOut > 0, "F bricks arrived and left");
@@ -255,7 +303,7 @@ test("brick presentation (GPU): the list copy is the full rewrite's bit for bit,
     const e = await create(device, "present-dam"), far = fluidLatticeFarPhi(scene), cells = s.presentCells ?? s.lattice;
     const full = await BrickPresentation.create(e, far, cells, true, true, true), list = await BrickPresentation.create(e, far, cells, true, true, false);
     try {
-      const t = await run("dam", device, e, full, list, 60, { presented: k => k <= 30 || k % 2 === 0 });
+      const t = await run("dam", device, e, full, list, 60, { presented: k => k <= 30 || k % 2 === 0, contour: { cells, h_m: s.h_m, every: 10 } });
       console.log(summary("dam", t));
       assert.ok(t.freed > 0 && t.claimed > 0, "pages claimed and freed");
       assert.ok(t.moved > 0 || t.freed > 0, "pages moved or freed");
@@ -269,7 +317,7 @@ test("brick presentation (GPU): the list copy is the full rewrite's bit for bit,
     const full = await BrickPresentation.create(e, far, cells, true, true, true), list = await BrickPresentation.create(e, far, cells, true, true, false);
     try {
       assert.ok(s.staticMask, "static solids");
-      const t = await run("seep", device, e, full, list, 30);
+      const t = await run("seep", device, e, full, list, 30, { contour: { cells, h_m: s.h_m, every: 5 } });
       console.log(summary("seep", t));
       assert.ok(t.closed > 0, "the closed rule zeroed liquid cells");
     } finally { full.destroy(); list.destroy(); e.destroy(); }
@@ -285,7 +333,7 @@ test("brick presentation (GPU): the list copy is the full rewrite's bit for bit,
     const full = await BrickPresentation.create(e, far, cells, true, true, true), list = await BrickPresentation.create(e, far, cells, true, true, false);
     try {
       assert.ok(boxPadded(e.layout), "a padded lattice");
-      const t = await run("padded dam", device, e, full, list, 30);
+      const t = await run("padded dam", device, e, full, list, 30, { contour: { cells, h_m: s.h_m, every: 5 } });
       console.log(summary("padded dam", t));
     } finally { full.destroy(); list.destroy(); e.destroy(); }
   });

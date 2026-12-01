@@ -32,10 +32,12 @@ export const DEEP_LAKE_DROP_HEIGHT_M = 0.6;
  * band's were 4627 + 485, 17785 + 1765, 69829 + 6725). Every later step stays far under it (at most 190 F after step
  * 1: the drop's splash; none after step 150). c is 1.25x the peak (611, 2207, 8375: the boot's, the run's is flat);
  * particles 1.5x the peak (13136, 13313: the splash; 16x 13276, under the 4x's 19970). */
-export const DEEP_LAKE_POOLS: Record<DeepLakeSize, { f: number; c: number; b: number; k: number; particles: number }> = {
+// mesh: the water mesh's vertices, the measured peak over the first 240 steps (the drop's splash) with 25% headroom
+// (lane P1, 2026-12-01: 4x 3,911,298, 16x 11,060,946); the 1x lake's 1.54M fit the renderer's grid rule (2,097,152).
+export const DEEP_LAKE_POOLS: Record<DeepLakeSize, { f: number; c: number; b: number; k: number; particles: number; mesh?: number }> = {
   1: { f: 3136, c: 764, b: 16, k: 64, particles: 19_704 },
-  4: { f: 7104, c: 2759, b: 16, k: 64, particles: 19_970 },
-  16: { f: 18_112, c: 10_469, b: 16, k: 64, particles: 19_970 },
+  4: { f: 7104, c: 2759, b: 16, k: 64, particles: 19_970, mesh: 4_890_000 },
+  16: { f: 18_112, c: 10_469, b: 16, k: 64, particles: 19_970, mesh: 13_830_000 },
 };
 
 export function deepLakeCamera(size: DeepLakeSize): Partial<CameraState> {

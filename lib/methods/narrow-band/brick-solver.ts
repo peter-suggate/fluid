@@ -78,6 +78,8 @@ export interface BrickSolverOptions {
   readonly detail?: readonly BrickDetailSpec[];
   /** The scene's particle skin (brick-detail-skin.ts brickSkinSpec): drawn after each presentation copy. */
   readonly skin?: BrickSkinSpec;
+  /** The water mesh's vertex capacity (the scene's brickPools.mesh); absent, the renderer's grid rule. */
+  readonly surfaceVertices?: number;
 }
 
 /** Whether `scene` differs from `running` in its solid voxels alone (each other field the same object, or the same
@@ -169,7 +171,8 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     if (options.setup.boundary) this.boundary = options.setup.boundary;
     const s = options.setup, h = s.h_m;
     this.fluidDomain = { origin_m: s.origin_m, cellSize_m: [h, h, h], dimensions: s.lattice };
-    this.denseLevelSetVolumeSource = { vertexPhi: presentation.vertexPhi, contourVertexPhi: true, cellFill: { params: presentation.fillParams, dir: engine.buffer("dir"), pool: engine.buffer("phi") }, cellSize_m: [h, h, h] };
+    this.denseLevelSetVolumeSource = { vertexPhi: presentation.vertexPhi, contourVertexPhi: true, cellFill: { params: presentation.fillParams, dir: engine.buffer("dir"), pool: engine.buffer("phi") }, surfaceBlocks: presentation.surfaceBlocks,
+      ...(options.surfaceVertices !== undefined ? { surfaceVertexCapacity: options.surfaceVertices } : {}), cellSize_m: [h, h, h] };
     this.info = { ...this.makeInfo(), submittedTime_s: 0, completedTime_s: 0, encodedSteps: 0, pipelineGraph: "brick" };
     const device = engine.device, o = s.origin_m;
     this.noVolume = device.createTexture({ label: "nb-brick.noVolume", dimension: "3d", format: "r32float", size: [1, 1, 1], usage: GPUTextureUsage.TEXTURE_BINDING });

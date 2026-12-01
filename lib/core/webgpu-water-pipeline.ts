@@ -45,7 +45,7 @@ import { terrainContentStamp, terrainHeightAt, type TerrainDescription } from ".
 import { fluidOnlyRigidSceneShader, rigidBodyRaymarchShaderLibrary } from "./webgpu-rigid-raymarch";
 import { cameraApertureShaderLibrary } from "./webgpu-camera";
 import { SIMPLE_WATER_MURK_LENGTH_FRACTION, simpleWaterShadingWGSL, type SimpleWaterInterfaces } from "./simple-water-shading";
-import type { DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
+import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, type DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
 import { marchingCubesLookupWGSL } from "./marching-cubes-lookup.wgsl";
 import type { RenderFrameSeam } from "./render-frame-stages";
 import type { FrameBandPartitioner } from "./webgpu-frame-band-sampler";
@@ -228,8 +228,8 @@ export const EXTRACTION_WINDOW_WORKGROUPS = 4096;
  * `windows` lists the 4^3 cube windows of the stored pages that the Uniform
  * Geometric 4h vertex base cannot prove empty and scans only those
  * (collectWindowsMain, extractWindowsMain). */
-export type WaterSurfaceClassify = "full" | "windows";
-const WATER_SURFACE_CLASSIFY_ENTRY: Record<WaterSurfaceClassify, string> = { full: "extractSharedMain", windows: "extractWindowsMain" };
+export type WaterSurfaceClassify = "full" | "windows" | "blocks";
+const WATER_SURFACE_CLASSIFY_ENTRY: Record<WaterSurfaceClassify, string> = { full: "extractSharedMain", windows: "extractWindowsMain", blocks: "extractBlocksMain" };
 
 /** Window-list bound: the address window's full scan or 9^3 windows per
  * storable block, whichever is smaller. Callers use the 2048-cell address
@@ -1009,9 +1009,8 @@ fn extractMain(@builtin(global_invocation_id) gid: vec3u) {
 // retain exactly the same samples, arithmetic and surface cases.
 var<workgroup> denseClassifyValues:array<f32,125>;
 var<workgroup> denseNodalPhi:array<f32,216>;
-@compute @workgroup_size(4,4,4)
-fn extractSharedMain(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) local:vec3u,@builtin(local_invocation_index) lane:u32){
-  udrInit();
+// The 4^3 cube bases of workgroup position group (called from uniform control flow: two barriers).
+fn denseClassifyGroup(group:vec3u,local:vec3u,lane:u32){
   let dims=vec3u(u.gridInfo.xyz);
   let nodal=!umPresentationEnabled()&&u.gridInfo.w<1.5&&all(textureDimensions(volume)==dims+1u);
   if(nodal){
@@ -1042,6 +1041,32 @@ fn extractSharedMain(@builtin(workgroup_id) group:vec3u,@builtin(local_invocatio
   var value:array<f32,8>;
   for(var i=0u;i<8u;i++){let p=local+offsets[i];value[i]=denseClassifyValues[p.x+5u*(p.y+5u*p.z)];}
   classifyCubeValues(vec3i(base),1u,&value);
+}
+@compute @workgroup_size(4,4,4)
+fn extractSharedMain(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) local:vec3u,@builtin(local_invocation_index) lane:u32){
+  udrInit();
+  denseClassifyGroup(group,local,lane);
+}
+// The full scan over the source's listed blocks (DenseLevelSetVolumeConsumerSource.surfaceBlocks): eight workgroups a
+// block, octant o of block K the workgroup position 2K + o, the full scan's own expression (denseClassifyGroup). A cube
+// outside every listed block holds no crossing (the source's superset), so the crossing cubes are the full scan's set;
+// the worklist's order is the appends' either way.
+@group(0) @binding(29) var<storage,read> surfaceBlocks:array<u32>;
+var<workgroup> surfaceBlockGroup:vec4u;
+@compute @workgroup_size(4,4,4)
+fn extractBlocksMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_id) local:vec3u,@builtin(local_invocation_index) lane:u32){
+  udrInit();
+  if(lane==0u){
+    let entry=wid.y*${SURFACE_BLOCK_FOLD}u+(wid.x>>3u);var g=vec4u(0u);
+    if(entry<surfaceBlocks[3]){
+      let key=surfaceBlocks[${SURFACE_BLOCK_HEADER_WORDS}u+entry];let o=wid.x&7u;
+      g=vec4u(2u*vec3u(key&1023u,(key>>10u)&1023u,key>>20u)+vec3u(o&1u,(o>>1u)&1u,o>>2u),1u);
+    }
+    surfaceBlockGroup=g;
+  }
+  let g=workgroupUniformLoad(&surfaceBlockGroup);
+  if(g.w==0u){return;}
+  denseClassifyGroup(g.xyz,local,lane);
 }
 
 // Uniform Geometric: an exact test that a window of cubes holds no surface,
@@ -2445,6 +2470,7 @@ export class RasterWaterPipeline {
   /** The solver's BULK16 slot store, where it has one (mixedBulkPages). */
   private mixedBulk?: { readonly binding: GPUBufferBinding; readonly capacity: number };
   private extractWindowsPipeline?: GPUComputePipeline;
+  private extractBlocksPipeline?: GPUComputePipeline;
   private orderWorklistPipeline?: GPUComputePipeline;
   /** Window list of the `windows` classify: a count word, then one word per
    * window of the lattice. */
@@ -2795,6 +2821,7 @@ export class RasterWaterPipeline {
       ,{ binding: 25, visibility: GPUShaderStage.COMPUTE, texture:{sampleType:"unfilterable-float",viewDimension:"3d"} }
       ,{ binding: 27, visibility: GPUShaderStage.COMPUTE, buffer:{type:"uniform"} }
       ,{ binding: 28, visibility: GPUShaderStage.COMPUTE, texture:{sampleType:"unfilterable-float",viewDimension:"3d"} }
+      ,{ binding: 29, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }
     ] });
     const sampleOutputLayout = this.device.createBindGroupLayout({ entries: [
       {binding:0,visibility:GPUShaderStage.COMPUTE,storageTexture:{access:"write-only",format:"rgba32float",viewDimension:"3d"}}
@@ -2923,6 +2950,7 @@ export class RasterWaterPipeline {
     compute("Preparing static contour distances", { label: "Static contour distances", layout: "auto",
       compute: { module: extract, entryPoint: "bakeContourStaticGrid" } }, pipeline => { this.contourStaticPipeline = pipeline; });
     compute("Classifying liquid surface cubes",{ label: "Classify liquid surface cubes", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "extractSharedMain" } },pipeline=>{this.extractPipeline=pipeline;});
+    compute("Classifying listed liquid surface blocks",{ label: "Classify listed liquid surface blocks", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "extractBlocksMain" } },pipeline=>{this.extractBlocksPipeline=pipeline;});
     compute("Listing liquid surface windows",{ label: "List liquid surface windows", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "collectWindowsMain" } },pipeline=>{this.collectWindowsPipeline=pipeline;});
     compute("Listing BULK16 surface windows",{ label: "List BULK16 surface windows", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "collectBulkWindowsMain" } },pipeline=>{this.collectBulkWindowsPipeline=pipeline;});
     compute("Preparing BULK16 window dispatch",{ label: "Prepare BULK16 window dispatch", layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.bulkPrepareLayout] }), compute: { module: bulkPrepare, entryPoint: "prepareBulkWindowsMain" } },pipeline=>{this.bulkPreparePipeline=pipeline;});
@@ -3028,7 +3056,7 @@ export class RasterWaterPipeline {
   private adoptLevelSetSource(source: DenseLevelSetVolumeConsumerSource | undefined): boolean {
     if (source === this.levelSetSource) return false;
     const contourChanged = this.levelSetSource?.contourVertexPhi !== source?.contourVertexPhi || this.levelSetSource?.solidBoundary !== source?.solidBoundary
-      || this.levelSetSource?.staticContourGeometry !== source?.staticContourGeometry;
+      || this.levelSetSource?.staticContourGeometry !== source?.staticContourGeometry || this.levelSetSource?.surfaceBlocks !== source?.surfaceBlocks;
     this.levelSetSource = source;
     const mixed = source?.mixedOwnership && source.coarseVertexPhi ? source : undefined;
     const detail = mixed ? mixed.detailVertexPhi : source?.vertexPhi, ownership = mixed?.mixedOwnership, coarse = mixed?.coarseVertexPhi;
@@ -3069,15 +3097,23 @@ export class RasterWaterPipeline {
 
   /** The dense classifier in use: the window scan whenever the mixed
    * presentation is bound (its window test needs the 4h base), the full
-   * lattice scan for every other dense source. */
+   * scan over the source's listed blocks where a nodal source lists them
+   * (DenseLevelSetVolumeConsumerSource.surfaceBlocks), the full lattice scan
+   * for every other dense source. */
   private get surfaceClassify(): WaterSurfaceClassify {
-    return this.surfaceClassifyForQA ?? (this.mixedOwnership && this.coarseVertexPhi ? "windows" : "full");
+    return this.surfaceClassifyForQA ?? (this.mixedOwnership && this.coarseVertexPhi ? "windows" : this.surfaceBlocks ? "blocks" : "full");
+  }
+  /** The source's block list, where it is the nodal field contoured. */
+  private get surfaceBlocks(): GPUBuffer | undefined {
+    return this.levelSetSource?.contourVertexPhi ? this.levelSetSource.surfaceBlocks : undefined;
   }
   private surfaceClassifyForQA?: WaterSurfaceClassify;
   /** QA: force a dense classifier (the lanes and the benchmark compare them). */
   setSurfaceClassifyForQA(classify?: WaterSurfaceClassify) { this.surfaceClassifyForQA = classify; this.invalidateSurface(); }
 
   /** full: one workgroup per 4^3 cube bases of the (n+1)^3 lattice.
+   * blocks: those workgroups over the source's listed 8^3 blocks alone,
+   * indirect on the source's own dispatch words (surfaceBlocks).
    * windows: eight workgroups for each block of the page pool that can hold
    * a page, one lane per window of its page, list the windows (the caller
    * has zeroed the list's count word), a fixed launch shares the list out, a
@@ -3085,7 +3121,15 @@ export class RasterWaterPipeline {
    * last in the worklist. */
   private dispatchDenseClassify(pass: GPUComputePassEncoder, nx: number, ny: number, nz: number, classify: WaterSurfaceClassify, countOnly: boolean, classifier?: GPUComputePipeline, collector?: GPUComputePipeline) {
     const pipeline = classifier ?? (countOnly ? this.countOnlyPipeline(classify)
-      : classify === "windows" ? this.extractWindowsPipeline! : this.extractPipeline!);
+      : classify === "windows" ? this.extractWindowsPipeline! : classify === "blocks" ? this.extractBlocksPipeline! : this.extractPipeline!);
+    if (classify === "blocks") {
+      const blocks = this.surfaceBlocks;
+      if (!blocks) throw new Error("Water surface: the block scan needs a nodal source that lists its surface blocks (surfaceBlocks)");
+      // The blocks describe the nodal field the full scan reads (its n + 1 vertices an axis), or none.
+      const v = this.levelSetSource!.vertexPhi;
+      if (v.width !== nx + 1 || v.height !== ny + 1 || v.depthOrArrayLayers !== nz + 1) throw new Error(`Water surface: the listed blocks' vertex field is ${v.width}x${v.height}x${v.depthOrArrayLayers}, not the contour's ${nx + 1}x${ny + 1}x${nz + 1}`);
+      pass.setPipeline(pipeline); pass.dispatchWorkgroupsIndirect(blocks, 0); return;
+    }
     if (classify !== "windows") { pass.setPipeline(pipeline); pass.dispatchWorkgroups(Math.ceil((nx + 1) / 4), Math.ceil((ny + 1) / 4), Math.ceil((nz + 1) / 4)); return; }
     if (!this.mixedOwnership || !this.coarseVertexPhi) throw new Error("Water surface: the window scan strides a page pool's blocks and needs the mixed presentation bound");
     pass.setPipeline(collector ?? this.collectWindowsPipeline!);
@@ -3107,7 +3151,7 @@ export class RasterWaterPipeline {
   /** QA: compile the count-only classifiers (the countOnly override). */
   async prepareSurfaceCountForQA(): Promise<void> {
     if (!this.extractionModule || !this.extractionPipelineLayout) throw new Error("Water extraction is not initialized");
-    for (const classify of ["full", "windows"] as const) {
+    for (const classify of ["full", "windows", "blocks"] as const) {
       if (this.countOnlyPipelines.has(classify)) continue;
       this.countOnlyPipelines.set(classify, await this.device.createComputePipelineAsync({ label: `Count liquid surface vertices (${classify})`, layout: this.extractionPipelineLayout,
         compute: { module: this.extractionModule, entryPoint: WATER_SURFACE_CLASSIFY_ENTRY[classify], constants: { countOnly: 1 } } }));
@@ -3383,13 +3427,16 @@ export class RasterWaterPipeline {
 
   private ensureGeometry(nx: number, ny: number, nz: number) {
     const windows = this.ensureSurfaceWindows();
-    const key = `${nx}x${ny}x${nz}`;
+    // The source's own capacity where it authors one (its scene's measured peak), else the grid's rule.
+    const authored = this.levelSetSource?.surfaceVertexCapacity;
+    if (authored !== undefined && !(Number.isInteger(authored) && authored >= 3)) throw new Error(`Water surface: the source's mesh capacity ${authored} is not a whole number of vertices`);
+    const maxVertices = authored ?? surfaceVertexCapacity(nx, ny, nz);
+    const key = `${nx}x${ny}x${nz}:${maxVertices}`;
     if (key === this.geometryKey) { if (windows) this.rebuildBindGroups(); return; }
     this.vertexBuffer?.destroy(); this.indirectBuffer?.destroy(); this.indirectResetTemplate?.destroy(); this.activeCubeBuffer?.destroy();
     // Surface area, not volume, controls the normal case.  The generous factor
     // also covers breaking sheets and entrained blobs while imposing a hard
     // 64 MiB ceiling on adversarial checkerboard fields.
-    const maxVertices = surfaceVertexCapacity(nx, ny, nz);
     this.vertexBuffer = this.device.createBuffer({ label: `Extracted water surface (${maxVertices} vertices)`, size: maxVertices * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     // The first 16 bytes are the standard draw-indirect ABI. Renderer-private
     // counters, reserved transaction words and
@@ -3576,6 +3623,7 @@ export class RasterWaterPipeline {
       { binding: 24, resource: (this.levelSetSource?.solidBoundary?.bodyCuts??this.fallbackSolidTerrain!).createView() },
       { binding: 25, resource: (this.contourStaticGrid ?? this.fallbackField).createView({ dimension: "3d" }) },
       { binding: 27, resource: {buffer:this.sampleOrigin!} },
+      { binding: 29, resource: { buffer: this.surfaceBlocks ?? this.fallbackSparseControl } },
     ];
     const build = (samples:GPUTexture) => this.device.createBindGroup({layout:this.extractLayout!,
       entries:[...entries,{binding:28,resource:samples.createView({dimension:"3d"})}]});
