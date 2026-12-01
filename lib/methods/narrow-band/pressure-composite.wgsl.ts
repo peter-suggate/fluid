@@ -941,15 +941,24 @@ ${L.staticTiles ? "  // With the static tiles an exact tile of a cut brick is a 
       if(w>=NB_SEAM&&w!=NB_NONE){nbFail(NB_FAIL_UNSUPPORTED,w);continue;}
       let low=select(Tn,T,side==1u);let high=select(T,Tn,side==1u);
       if(w==NB_NONE){
-        let c=4.0/poNativeTheta(low,high,a);diag+=c;div+=f32(sign)*nbFacePlane(plane,a);continue;
+        // θ kept for projectC at the face's high tile (C TH plane a): this row's own lower face; an upper face here
+        // has no page above it, so no projectC reads it.
+        let th=poNativeTheta(low,high,a);if(side==0u){pres[NB_PRES_C_TH0+NB_STRIDE*(cs+a*NB_CCAP)+i]=th;}
+        let c=4.0/th;diag+=c;div+=f32(sign)*nbFacePlane(plane,a);continue;
       }
       // A seam (the 16 h cells of Tn beside the face): listed, summed below.
       if(nbTileOwnerH(Tn)){seams|=1u<<f;continue;}
       let un=nbFacePlane(plane,a);div+=f32(sign)*un;
       // A DEEP16 page's tile: the 4h-16h seam subface (its head enters with the residual and the projection).
       if(pdDeep16(w)){diag+=PD_SEAM;if(side==0u){kk[a]=PD_SEAM;}continue;}
-      if(poWet(poRoot4S(Tn,w),4.0)){let c=4.0;diag+=c;if(side==0u){kk[a]=c;}}
-      else{diag+=4.0/poNativeTheta(low,high,a);}
+      // TH at the face's high tile: 1 across two wet roots (the lower face's; poNativeTheta's value there), a dry
+      // neighbour's θ at whichever tile is high (that tile, dry, writes none of its own).
+      if(poWet(poRoot4S(Tn,w),4.0)){let c=4.0;diag+=c;if(side==0u){kk[a]=c;pres[NB_PRES_C_TH0+NB_STRIDE*(cs+a*NB_CCAP)+i]=1.0;}}
+      else{
+        let th=poNativeTheta(low,high,a);
+        pres[NB_PRES_C_TH0+NB_STRIDE*(select(cs,w,side==1u)+a*NB_CCAP)+select(i,nbTileIndex(Tn),side==1u)]=th;
+        diag+=4.0/th;
+      }
     }
   }
   // The tile's seam faces, listed contiguously in face order (one atomic a tile), so that its lane sums exactly its
@@ -1320,7 +1329,7 @@ fn pcProjectPage(cs:u32,lid:u32,still:bool){
           if(pres[NB_PRES_C_PPHI+mat]< -4.0||!separated){u=us-sign*lift/(4.0*h);}
           else{u=us+sign*x/(4.0*h);}
         }
-        ${L.detail ? "// A detail engine's face on its mask's edge (not a wall): the prescribed velocity, US.\n        else if(other==-1.0){u=us;}\n        " : ""}else{u=us+sign*x/(4.0*h*poNativeTheta(Lt,T,a));}
+        ${L.detail ? "// A detail engine's face on its mask's edge (not a wall): the prescribed velocity, US.\n        else if(other==-1.0){u=us;}\n        " : ""}else{u=us+sign*x/(4.0*h*pres[NB_PRES_C_TH0+NB_STRIDE*(cs+a*NB_CCAP)+i]);}
       }
       // A still page's discarded correction: its liquid faces' only (a face with no liquid side is the extension's, not
       // the projection's, so its kick is no correction).

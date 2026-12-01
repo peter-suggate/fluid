@@ -246,6 +246,12 @@ export const POOLS = {
   cut: ["FRAC", "AP0", "AP1", "AP2", "W0", "W1", "W2"],
 } as const;
 export type PoolName = keyof typeof POOLS;
+/**
+ * C-only channels: a C slot's planes after the pool's F and C regions, with no F plane. pres TH0..TH2: the marched
+ * θ of a native tile's lower face along a where one side is a liquid native row and the other is not (or 1 across two
+ * wet roots), written by pressureRowsC and read by pressureProjectC's ghost faces in the same step (lane A4, 2026-12-02).
+ */
+export const POOLS_C: { readonly [P in PoolName]?: readonly string[] } = { pres: ["TH0", "TH1", "TH2"] };
 
 /** Param ring slot words (brick-abi.md §5.2). Words 64-191 are the rigid bodies' header (A3, m5-bodies-design §7.2):
  * the poses themselves are the rigid state buffer, bound read-only as `bodies` (BrickBodiesBinding). BODY_COUNT u32
@@ -480,7 +486,8 @@ export class BrickLayout {
     const dtl = this.detail ? dtake(DETAIL_PLANES * brickDetailPlaneWords(this.detail)) : 0;
     this.dir = { page, child, flat, frec, crec, cmask, closed, inexact: closed + (this.staticTiles ? plane : 0), dtl, words: d };
     const fc = (n: number) => n * BRICK_STRIDE * (f + c);
-    this.poolWords = { vel: fc(POOLS.vel.length), phi: fc(POOLS.phi.length), pres: fc(POOLS.pres.length), cut: POOLS.cut.length * BRICK_STRIDE * Math.max(k, 1) + Math.max(k, 1) };
+    const cOnly = (pool: PoolName) => (POOLS_C[pool]?.length ?? 0) * BRICK_STRIDE * c;
+    this.poolWords = { vel: fc(POOLS.vel.length), phi: fc(POOLS.phi.length), pres: fc(POOLS.pres.length) + cOnly("pres"), cut: POOLS.cut.length * BRICK_STRIDE * Math.max(k, 1) + Math.max(k, 1) };
     this.partsWords = 2 * particles * this.particleStride;
     this.xferWords = 2 * 384 * t;
   }
@@ -491,6 +498,11 @@ export class BrickLayout {
   /** A channel's first word in its pool (brick-abi.md §2.2). */
   base(pool: PoolName, kind: "F" | "C" | "K", channel: string): number {
     const names: readonly string[] = POOLS[pool], ch = names.indexOf(channel);
+    const co = POOLS_C[pool]?.indexOf(channel) ?? -1;
+    if (ch < 0 && co >= 0) {
+      if (kind !== "C") throw new Error(`Brick engine: channel ${channel} of pool ${pool} is C-only`);
+      return names.length * (this.cap.f + this.cap.c) * BRICK_STRIDE + co * this.cap.c * BRICK_STRIDE;
+    }
     if (ch < 0) throw new Error(`Brick engine: no channel ${channel} in pool ${pool}`);
     if (pool === "cut") { if (kind !== "K") throw new Error("Brick engine: the cut pool is K-indexed"); return ch * this.cap.k * BRICK_STRIDE; }
     if (kind === "K") throw new Error(`Brick engine: pool ${pool} has no K region`);
@@ -604,6 +616,7 @@ export function brickAbiWGSL(layout: BrickLayout, options: BrickAbiWGSLOptions =
       if (pool === "cut") c(`NB_${pool.toUpperCase()}_${ch}`, L.base(pool, "K", ch));
       else { c(`NB_${pool.toUpperCase()}_F_${ch}`, L.base(pool, "F", ch)); c(`NB_${pool.toUpperCase()}_C_${ch}`, L.base(pool, "C", ch)); }
     }
+    for (const ch of POOLS_C[pool] ?? []) c(`NB_${pool.toUpperCase()}_C_${ch}`, L.base(pool, "C", ch));
   }
   lines.push(/* wgsl */`
 // A slot's word of a channel (base: a channel constant above).

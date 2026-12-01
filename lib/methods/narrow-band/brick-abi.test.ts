@@ -4,7 +4,7 @@
  * carries the same numbers. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ARGS, BRICK_STRIDE, BrickLayout, FAIL, FAIL_POOL, H, LIST, LIST_SLOTS, POOLS, RING_SLOTS, RING_WORDS, brickAbiWGSL, brickKey, brickKeyCoord, foldArgs, neighbourIndex, windowPages } from "./brick-abi";
+import { ARGS, BRICK_STRIDE, BrickLayout, FAIL, FAIL_POOL, H, LIST, LIST_SLOTS, POOLS, POOLS_C, RING_SLOTS, RING_WORDS, brickAbiWGSL, brickKey, brickKeyCoord, foldArgs, neighbourIndex, windowPages } from "./brick-abi";
 
 const dam = () => new BrickLayout({ lattice: [128, 128, 128], f: 4608, c: 72, b: 0, k: 0, particles: 1 << 20 });
 
@@ -53,6 +53,17 @@ test("brick ABI: channel-major bases, F then C, at stride 520", () => {
   assert.equal(L.poolWords.vel, POOLS.vel.length * BRICK_STRIDE * (4608 + 72));
   assert.throws(() => L.base("cut", "F", "FRAC"), /K-indexed/);
   assert.throws(() => L.base("phi", "F", "U0"), /no channel/);
+});
+
+test("brick ABI: C-only channels (pres TH0..TH2) follow the pool's F and C regions, with no F plane", () => {
+  const L = dam(), f = 4608, c = 72, n = POOLS.pres.length;
+  assert.deepEqual([...POOLS_C.pres!], ["TH0", "TH1", "TH2"]);
+  assert.equal(L.base("pres", "C", "TH0"), n * (f + c) * BRICK_STRIDE);
+  assert.equal(L.base("pres", "C", "TH2"), n * (f + c) * BRICK_STRIDE + 2 * c * BRICK_STRIDE);
+  assert.equal(L.poolWords.pres, n * BRICK_STRIDE * (f + c) + 3 * c * BRICK_STRIDE);
+  assert.throws(() => L.base("pres", "F", "TH0"), /C-only/);
+  assert.match(brickAbiWGSL(L), new RegExp(`const NB_PRES_C_TH1:u32=${L.base("pres", "C", "TH1")}u;`));
+  assert.doesNotMatch(brickAbiWGSL(L), /NB_PRES_F_TH/);
 });
 
 test("brick ABI: keys, neighbour indices and the fold rule", () => {
