@@ -180,7 +180,8 @@ export interface SvoDryViewUniformInputs {
   readonly scene: SceneDescription;
   readonly camera: CameraState;
   readonly environmentId: EnvironmentId;
-  readonly info: { nx: number; ny: number; nz: number };
+  /** gridKind as the solver publishes it (GPUSimulationInfo): it sets the field mode, as FluidLabRenderer does. */
+  readonly info: { nx: number; ny: number; nz: number; gridKind?: "octree" | "uniform" };
   readonly bodyCount: number;
   readonly width: number;
   readonly height: number;
@@ -209,7 +210,9 @@ export function packSvoDryViewUniforms(inputs: SvoDryViewUniformInputs): Float32
     camera.target_m.x, camera.target_m.y, camera.target_m.z, overlay ? overlay.opacity : 0.82,
     scene.container.width_m, scene.container.height_m, scene.container.depth_m, scene.container.height_m * scene.container.fillFraction,
     diagnosticControl, scene.voxelDomain.finestCellSize_m, Math.min(bodyCount, GPU_RIGID_BODY_CAPACITY), 1,
-    info.nx, info.ny, info.nz, 3,
+    // gridInfo.w, the field mode, as webgpu-renderer.ts derives it: 3 (a level set) for an octree solver, else 1 (nodal;
+    // the uniform and brick solvers publish gridKind "uniform").
+    info.nx, info.ny, info.nz, info.gridKind === "octree" ? 3 : 1,
     0, 0.5, 1, 0,
     environmentIndex(environmentId), 0, 0, 0,
   ]);
