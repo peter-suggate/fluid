@@ -439,7 +439,8 @@ export interface SceneDescription {
      * engine's latched FAIL_POOL, never a reallocation.
      */
     brickPools?: { f: number; c: number; b: number; k: number; particles: number; /** setTransfer's listed tiles (default 2 f). */ t?: number;
-      /** The water mesh's vertices (its measured peak with headroom; default the renderer's grid rule, surfaceVertexCapacity). */ mesh?: number };
+      /** The water mesh's vertices (its measured peak with headroom; default the renderer's grid rule, surfaceVertexCapacity). */ mesh?: number;
+      /** The presentation's h blocks (2 KiB each: its surface bricks, the measured peak with headroom; default brickPresentBlocks' rule). */ present?: number };
     /**
      * The brick engine's per-scene tier settings (engine "brick" only; the
      * uniform engine reads its method values). particleBandDepth: how deep
@@ -829,6 +830,7 @@ export function validateScene(scene: SceneDescription): string[] {
   }
   if (brickPools?.t !== undefined && !(Number.isInteger(brickPools.t) && brickPools.t >= 1)) errors.push("fluid.brickPools.t must be an integer of at least 1");
   if (brickPools?.mesh !== undefined && !(Number.isInteger(brickPools.mesh) && brickPools.mesh >= 3)) errors.push("fluid.brickPools.mesh must be an integer of at least 3");
+  if (brickPools?.present !== undefined && !(Number.isInteger(brickPools.present) && brickPools.present >= 1)) errors.push("fluid.brickPools.present must be a positive integer");
   if (!c || c.fillFraction < 0 || c.fillFraction > 1) errors.push("Fill fraction must be in [0, 1]");
   if (!c || !["free-slip", "no-slip"].includes(c.fluidWallMode)) errors.push("Unsupported fluid wall mode");
   if (c?.depthBoundary !== undefined && c.depthBoundary !== "closed" && c.depthBoundary !== "symmetry") {

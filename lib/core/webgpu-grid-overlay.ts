@@ -1666,8 +1666,16 @@ export class GridOverlayPipeline {
   setDenseLevelSetVolumeSource(source: DenseLevelSetVolumeConsumerSource | undefined) {
     // Under the mixed presentation (ownership and the 4h base) binding 21 is
     // the detail field, which the solver names only while it holds h-tile
-    // capacity; any other nodal source binds its vertex field raw.
+    // capacity; any other nodal source binds its vertex field raw, or its
+    // sparse brick vertices (brickPhi: the store at 31, the engine's
+    // directory and phi pool at 29-30, which a cellFill source binds there
+    // too). Any other shape is an unknown kind: refused, not drawn from the
+    // fallback texture.
     const mixed = Boolean(source?.mixedOwnership && source.coarseVertexPhi);
+    const brick = source?.brickPhi, fill = source?.cellFill;
+    if (brick && (mixed || source!.vertexPhi)) throw new Error("Grid overlay: a brickPhi source names no vertexPhi and no mixed presentation");
+    if (brick && fill && (fill.dir !== brick.dir || fill.pool !== brick.pool)) throw new Error("Grid overlay: a brickPhi source's cellFill reads another directory or phi pool than its vertices (bindings 29-30 hold one pair)");
+    if (source && !mixed && !brick && !source.vertexPhi) throw new Error("Grid overlay: a level-set source names neither vertexPhi nor brickPhi");
     const phi = mixed ? source!.detailVertexPhi : source?.vertexPhi, coarse = mixed ? source!.coarseVertexPhi : undefined;
     if (source === this.denseLevelSetVolumeSource && phi === this.denseVertexPhi && coarse === this.denseCoarsePhi
       && source?.openFraction === this.denseOpenFraction && source?.mixedOwnership?.buffer === this.denseOwnership) return;
@@ -1819,8 +1827,9 @@ export class GridOverlayPipeline {
         { binding: 26, resource: uniformDetailBaseOf(this.density).createView({ dimension: "3d" }) },
         { binding: 27, resource: uniformDetailBaseOf(this.velocity).createView({ dimension: "3d" }) },
         { binding: 28, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.params ?? this.dummyFillParams } },
-        { binding: 29, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.dir ?? this.dummyStorage } },
-        { binding: 30, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.pool ?? this.dummyStorage } },
+        { binding: 29, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.dir ?? this.denseLevelSetVolumeSource?.brickPhi?.dir ?? this.dummyStorage } },
+        { binding: 30, resource: { buffer: this.denseLevelSetVolumeSource?.cellFill?.pool ?? this.denseLevelSetVolumeSource?.brickPhi?.pool ?? this.dummyStorage } },
+        { binding: 31, resource: { buffer: this.denseLevelSetVolumeSource?.brickPhi?.store ?? this.dummyStorage } },
       ]
     });
   }

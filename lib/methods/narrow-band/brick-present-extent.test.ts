@@ -33,6 +33,6 @@ test("brick presentation: a lattice that is the container presents itself", () =
 test("brick presentation: the cell fill reads no cell past the presented extent", () => {
   const L = new BrickLayout({ lattice: [32, 32, 32], f: 8, c: 1, b: 1, k: 0, particles: 1 << 10 });
   assert.deepEqual([...brickFillParams(L, [24, 16, 24]).subarray(0, 4)], [24, 16, 24, 0], "the presented cells, an unpadded box");
-  const code = brickFillWGSL({ vertex: "v", dir: "d", pool: "p", params: "q" });
-  assert.ok(code.indexOf("if(any(v<vec3i(0))||any(vec3u(v)>=P.cells.xyz)){return 0.0;}") < code.indexOf("textureLoad(v,"), "the guard precedes the reads");
+  const code = brickFillWGSL({ vertex: "w", dir: "d", pool: "p", params: "q" });
+  assert.ok(code.indexOf("if(any(v<vec3i(0))||any(vec3u(v)>=P.cells.xyz)){return 0.0;}") < code.indexOf("c[k]=w(v+"), "the guard precedes the reads");
 });

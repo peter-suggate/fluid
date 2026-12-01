@@ -125,13 +125,14 @@ ${brickOwnerWGSL({ phi: "phi", vel: "vel" })}
       const cornerBuf = device.createBuffer({ size: 8 * cornerCount, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
       const cornerRead = device.createBuffer({ size: 8 * cornerCount, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const farM0 = (solver as unknown as { options: { farPhi_m: number } }).options.farPhi_m;
-      const plain = await BrickPresentation.create(e, farM0, N, true, false);
+      const plain = await BrickPresentation.create(e, farM0, N, true, false, true);
       const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: ["set", "dir", "phi", "vel"].map((name, binding) => ({ binding, resource: { buffer: e.buffer(name) } })).concat([{ binding: 4, resource: { buffer: out } }, { binding: 5, resource: { buffer: cornerBuf } }]) });
       const rowBytes = Math.ceil((4 * V[0]!) / 256) * 256;
       const tex = device.createBuffer({ size: rowBytes * V[1]! * V[2]!, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const smoothTex = device.createBuffer({ size: rowBytes * V[1]! * V[2]!, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const probe = device.createBuffer({ size: 8 * count, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const groups = Math.ceil(count / 64), gx = Math.min(groups, 32768), gy = Math.ceil(groups / gx);
+      const drawnTex = await solver.brickPresentation.densify();
       device.pushErrorScope("validation");
       const enc = device.createCommandEncoder();
       plain.encode(enc);
@@ -139,8 +140,8 @@ ${brickOwnerWGSL({ phi: "phi", vel: "vel" })}
       pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(gx, gy); pass.end();
       enc.copyBufferToBuffer(out, 0, probe, 0, 8 * count);
       enc.copyBufferToBuffer(cornerBuf, 0, cornerRead, 0, 8 * cornerCount);
-      enc.copyTextureToBuffer({ texture: plain.vertexPhi }, { buffer: tex, bytesPerRow: rowBytes, rowsPerImage: V[1]! }, V);
-      enc.copyTextureToBuffer({ texture: solver.brickPresentation.vertexPhi }, { buffer: smoothTex, bytesPerRow: rowBytes, rowsPerImage: V[1]! }, V);
+      enc.copyTextureToBuffer({ texture: plain.vertexPhi! }, { buffer: tex, bytesPerRow: rowBytes, rowsPerImage: V[1]! }, V);
+      enc.copyTextureToBuffer({ texture: drawnTex }, { buffer: smoothTex, bytesPerRow: rowBytes, rowsPerImage: V[1]! }, V);
       device.queue.submit([enc.finish()]);
       const invalid = await device.popErrorScope();
       assert.equal(invalid, null, `probe: ${invalid?.message}`);

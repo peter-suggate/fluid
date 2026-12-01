@@ -47,6 +47,7 @@
  * 0.85–1.22 ms (least of the repeats; 1.00–1.27 at 122–179 on tiles under the claim before), the GPU 91 % busy with
  * the app, two alternating rounds.
  */
+import { brickPhiWGSL } from "./brick-present-phi.wgsl";
 import { BrickLayout, brickAbiWGSL, foldArgs, resolveBox } from "./brick-abi";
 import { NBF_PARTICLE_STRUCT_APIC, NBF_PARTICLE_STRUCT_FLIP } from "./particles-formulas.wgsl";
 import { marchingCubesLookupWGSL } from "../../core/marching-cubes-lookup.wgsl";
@@ -298,11 +299,13 @@ ${marchingCubesLookupWGSL}
 @group(0) @binding(1) var<storage,read> dir:array<u32>;
 @group(0) @binding(2) var<storage,read> fcell:array<u32>;
 @group(0) @binding(3) var<storage,read> parts:array<Particle>;
-@group(0) @binding(4) var vphi:texture_3d<f32>;
+@group(0) @binding(4) var<storage,read> skPhiStore:array<u32>;
 @group(0) @binding(5) var<storage,read_write> sk:array<atomic<u32>>;
 @group(0) @binding(6) var<storage,read_write> field:array<f32>;
 @group(0) @binding(7) var<storage,read_write> args:array<atomic<u32>,8>;
 @group(0) @binding(8) var<storage,read_write> vertices:array<SurfaceVertex>;
+@group(0) @binding(9) var<storage,read> skPhiPool:array<u32>;
+${brickPhiWGSL({ store: "skPhiStore", dir: "dir", pool: "skPhiPool" })}
 override capacity:u32=3u;
 const SK_CELLS:vec3i=${iv(s.cells)};const SK_TILES:vec3i=${iv(t)};const SK_B:u32=${s.budget}u;
 const SK_KEYS:u32=${w.keys}u;const SK_THIN:u32=${w.thin}u;const SK_ON:u32=${w.on}u;const SK_STORE:u32=${w.store}u;const SK_TW:u32=${SKIN_TILE_WORDS}u;
@@ -324,7 +327,7 @@ fn skRecord(T:vec3i)->u32{
   let q=vec3u(T&vec3i(7));return SK_STORE+SK_TW*(512u*cs+(q.x|(q.y<<3u)|(q.z<<6u)));
 }
 // The parent's drawn φ (h) at presented vertex v.
-fn skVertexPhi(v:vec3i)->f32{return textureLoad(vphi,clamp(v,vec3i(0),SK_CELLS),0).x/SK_HM;}
+fn skVertexPhi(v:vec3i)->f32{return brickPhiAt(clamp(v,vec3i(0),SK_CELLS))/SK_HM;}
 // The F slot of brick b that holds it (the directory's window is toroidal: the slot's key decides), or NB_NONE.
 fn skFSlot(b:vec3i)->u32{
   if(any(b<vec3i(0))||any(8*b>=NB_LATTICE)){return NB_NONE;}

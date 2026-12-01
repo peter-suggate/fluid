@@ -47,6 +47,7 @@ import { cameraApertureShaderLibrary } from "./webgpu-camera";
 import { SIMPLE_WATER_MURK_LENGTH_FRACTION, simpleWaterShadingWGSL, type SimpleWaterInterfaces } from "./simple-water-shading";
 import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, type DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
 import { marchingCubesLookupWGSL } from "./marching-cubes-lookup.wgsl";
+import { brickPhiWGSL } from "../methods/narrow-band/brick-present-phi.wgsl";
 import type { RenderFrameSeam } from "./render-frame-stages";
 import type { FrameBandPartitioner } from "./webgpu-frame-band-sampler";
 import {
@@ -282,6 +283,34 @@ const uniformNormalLoopWGSL = (sample: string, head = "let q=clamp(center+vec3i(
 /** The extraction's hook in umVertexValue: a vertex off the tile corners, in
  * a tile with a 4h tile in its stencil, of the cube whose corners are being
  * loaded (uniformCubeMemo). */
+/** The brick-mode word of a module that reads a nodal field (brickFieldWords): the presented cells in xyz, w 1 while
+ * the source is the brick presentation (DenseLevelSetVolumeConsumerSource.brickPhi). One compiled module serves both
+ * sources: each load site of the vertex texture branches on w (a uniform word) to brickPhiAt. */
+const BRICK_FIELD_WGSL = "struct BrickField { cells:vec4u, phi:array<vec4u,8> }";
+/** brickFieldWords: the source's BrickField words (zero for every source but the brick presentation): the cells and
+ * the flag, then the store's first 32 words (brickPhi.params), the layout words brickPhiAt reads from the uniform. */
+export function brickFieldWords(brick: DenseLevelSetVolumeConsumerSource["brickPhi"]): Uint32Array<ArrayBuffer> {
+  const w = new Uint32Array(36);
+  if (brick) {
+    if (brick.params.length !== 32) throw new Error(`Water surface: the brick source's params hold ${brick.params.length} words, not 32`);
+    w.set([...brick.cells, 1], 0); w.set(brick.params, 4);
+  }
+  return w;
+}
+/** The same sparse vertices: the buffers and the presented cells. */
+function sameBrickVertexField(a: DenseLevelSetVolumeConsumerSource["brickPhi"], b: DenseLevelSetVolumeConsumerSource["brickPhi"]): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.store === b.store && a.dir === b.dir && a.pool === b.pool && a.cells.every((n, i) => n === b.cells[i]));
+}
+/** A non-mixed source's vertex field is its vertexPhi texture or the brick presentation's sparse vertices (brickPhi),
+ * exactly one. The brick vertices are the contoured field (contourVertexPhi): the brick source publishes no cell
+ * volume. Any other shape is an unknown kind, refused here rather than drawn from a fallback binding. */
+function waterVertexField(source: DenseLevelSetVolumeConsumerSource | undefined): void {
+  if (!source) return;
+  const mixed = Boolean(source.mixedOwnership && source.coarseVertexPhi);
+  if (source.brickPhi) {
+    if (mixed || source.vertexPhi || !source.contourVertexPhi || !source.surfaceBlocks) throw new Error("Water surface: a brickPhi source is a plain nodal source (contourVertexPhi, no vertexPhi, no mixed presentation) that lists its surface blocks (the extraction reads it inside their reach)");
+  } else if (!mixed && !source.vertexPhi) throw new Error("Water surface: a level-set source names neither vertexPhi nor brickPhi");
+}
 export const SURFACE_EXTRACTION_VERTEX_CACHE = "if(cubeMemo!=0u){return uniformCubeVertex(p);}";
 
 export const surfaceExtractionShader = /* wgsl */ `
@@ -325,6 +354,22 @@ struct SurfaceFrame { grid:vec4f, cell:vec4f, origin:vec4f }
 // the solver holds no h-tile capacity: no h tile exists then).
 @group(0) @binding(15) var coarseVertexPhi: texture_3d<f32>;
 ${uniformMixedPresentationWGSL(14,"denseVertexPhi","coarseVertexPhi",undefined,SURFACE_EXTRACTION_VERTEX_CACHE)}
+// The brick presentation's sparse vertices (DenseLevelSetVolumeConsumerSource.brickPhi), in place of the vertex
+// texture a nodal source binds at 1 and 13: brickField the presented cells (xyz) and w 1 while one is bound (zero, and
+// one-word buffers, otherwise). The store takes binding 23, the BULK16 slot store only a mixed source binds (a brick
+// source never is one): the layout already holds eight of the stage's ten storage buffers.
+${BRICK_FIELD_WGSL}
+@group(0) @binding(30) var<uniform> brickField:BrickField;
+@group(0) @binding(31) var<storage,read> brickPhiDir:array<u32>;
+@group(0) @binding(32) var<storage,read> brickPhiPool:array<u32>;
+${brickPhiWGSL({ store: "extractBulk", dir: "brickPhiDir", pool: "brickPhiPool", params: "brickField.phi", reach: true })}
+fn brickFieldBound()->bool{return brickField.cells.w!=0u;}
+// The contour field (1) and the normal field (13): a texel, or the brick vertex that texel held (the brick source
+// binds both to its vertices). Every load site of either texture reads through these, the extent with them.
+fn contourFieldDims()->vec3u{if(brickFieldBound()){return brickField.cells.xyz+1u;}return textureDimensions(volume);}
+fn contourFieldAt(v:vec3i)->f32{if(brickFieldBound()){return brickPhiAt(v);}return textureLoad(volume,v,0).x;}
+fn normalFieldDims()->vec3u{if(brickFieldBound()){return brickField.cells.xyz+1u;}return textureDimensions(denseVertexPhi);}
+fn normalFieldAt(v:vec3i)->f32{if(brickFieldBound()){return brickPhiAt(v);}return textureLoad(denseVertexPhi,v,0).x;}
 ${uniformSolidContourWGSL}
 // The block neighbour rows of the same topology, after its page table and
 // block records: the window list strides the blocks and asks them for walls.
@@ -361,14 +406,15 @@ fn freeFieldCell(cell: vec3i) -> f32 {
   if (mode < 1.5) {
     // An explicitly published contour field is nodal (n+1), independent of
     // the simulation's packed cell volume. Average its corners at the centre.
-    if(all(textureDimensions(volume)==vec3u(dims)+1u)){
-      var phi=0.0;for(var k=0u;k<8u;k++){phi+=textureLoad(volume,cell+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)),0).x;}
+    if(all(contourFieldDims()==vec3u(dims)+1u)){
+      var phi=0.0;for(var k=0u;k<8u;k++){phi+=contourFieldAt(cell+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
       return 0.5-0.125*phi/(u.container.y/u.gridInfo.y);
     }
-    return textureLoad(volume, cell, 0).x;
   }
-  if (mode > 2.5) { return occupancyFromPhi(textureLoad(volume, cell, 0).x); }
-  return occupancyFromPhi(textureLoad(volume, cell, 0).x);
+  // One load site for the raw and both phi modes (they were the same load), so a brick field's accessor inlines twice.
+  let value=contourFieldAt(cell);
+  if (mode < 1.5) { return value; }
+  return occupancyFromPhi(value);
 }
 
 
@@ -660,7 +706,7 @@ fn uniformCubeVertex(p: vec3u) -> f32 {
 fn uniformPhiNormal(lattice:vec3f, fallback:vec3f) -> vec3f {
   let dimensions=vec3i(u.gridInfo.xyz);
   let mixed=umPresentationEnabled();
-  if(u.gridInfo.w>=1.5 || (!mixed&&any(vec3i(textureDimensions(denseVertexPhi))<dimensions+vec3i(1)))){return fallback;}
+  if(u.gridInfo.w>=1.5 || (!mixed&&any(vec3i(normalFieldDims())<dimensions+vec3i(1)))){return fallback;}
   let x=lattice-vec3f(0.5);
   var sampleLow=vec3i(0);var sampleHigh=dimensions;
   if(mixed){
@@ -687,7 +733,7 @@ fn uniformPhiNormal(lattice:vec3f, fallback:vec3f) -> vec3f {
     if(uniformCubeMemo&&gather==3u&&!tileCorner){phi=uniformMemoVertex(q);}
     else if(gather==2u||(gather==3u&&!tileCorner&&uniformNormalWide(q))){phi=uniformNormalBase(q);}
     else if(gather!=0u&&!tileCorner){phi=umLoadFineVertex(vec3u(q));}
-    else if(umPresentationEnabled()){phi=umVertexValue(vec3u(q));}else{phi=textureLoad(denseVertexPhi,q,0).x;}`)}
+    else if(umPresentationEnabled()){phi=umVertexValue(vec3u(q));}else{phi=normalFieldAt(q);}`)}
   }
   let derivative=phiDerivativeSum*weightSum-phiSum*derivativeWeightSum;
   let cell=u.container.xyz/max(u.gridInfo.xyz,vec3f(1.0));
@@ -1012,11 +1058,11 @@ var<workgroup> denseNodalPhi:array<f32,216>;
 // The 4^3 cube bases of workgroup position group (called from uniform control flow: two barriers).
 fn denseClassifyGroup(group:vec3u,local:vec3u,lane:u32){
   let dims=vec3u(u.gridInfo.xyz);
-  let nodal=!umPresentationEnabled()&&u.gridInfo.w<1.5&&all(textureDimensions(volume)==dims+1u);
+  let nodal=!umPresentationEnabled()&&u.gridInfo.w<1.5&&all(contourFieldDims()==dims+1u);
   if(nodal){
     for(var slot=lane;slot<216u;slot+=64u){
       let p=vec3u(slot%6u,(slot/6u)%6u,slot/36u);
-      denseNodalPhi[slot]=textureLoad(volume,vec3i(group*4u+p)-vec3i(1),0).x;
+      denseNodalPhi[slot]=contourFieldAt(vec3i(group*4u+p)-vec3i(1));
     }
   }
   workgroupBarrier();
@@ -1970,6 +2016,16 @@ struct BodyGPU { positionRadius:vec4f, halfSizeShape:vec4f, orientation:vec4f, c
 @group(0) @binding(18) var contactDetailPhi:texture_3d<f32>;
 @group(0) @binding(19) var contactCoarsePhi:texture_3d<f32>;
 ${uniformMixedPresentationWGSL(17,"contactDetailPhi","contactCoarsePhi","liquidTopology")}
+// The brick presentation's sparse vertices in place of liquidField (the extraction's brickField, its 30..32 and 23).
+${BRICK_FIELD_WGSL}
+@group(0) @binding(24) var<uniform> contactBrick:BrickField;
+@group(0) @binding(25) var<storage,read> contactBrickStore:array<u32>;
+@group(0) @binding(26) var<storage,read> contactBrickDir:array<u32>;
+@group(0) @binding(27) var<storage,read> contactBrickPool:array<u32>;
+${brickPhiWGSL({ store: "contactBrickStore", dir: "contactBrickDir", pool: "contactBrickPool", params: "contactBrick.phi", reach: true })}
+fn contactBrickBound()->bool{return contactBrick.cells.w!=0u;}
+fn liquidFieldDims()->vec3u{if(contactBrickBound()){return contactBrick.cells.xyz+1u;}return textureDimensions(liquidField);}
+fn liquidFieldAt(v:vec3i)->f32{if(contactBrickBound()){return brickPhiAt(v);}return textureLoad(liquidField,v,0).x;}
 struct ContactFrame { grid:vec4f, cell:vec4f, origin:vec4f }
 @group(0) @binding(20) var<uniform> contactFrame:ContactFrame;
 ${waterSceneOpticsShaderLibrary(0, 15, 16, SKY_CAPTURE_FIELD)}
@@ -2019,13 +2075,14 @@ fn contactOccupancyFromPhi(phi:f32)->f32{let band=4.0*u.container.y/max(u.gridIn
 fn contactFieldCell(cell:vec3i)->f32{
   let dims=vec3i(u.gridInfo.xyz);if(any(cell<vec3i(0))||any(cell>=dims)){return 0.0;}let mode=u.gridInfo.w;
   if(mode<1.5){
-    if(all(textureDimensions(liquidField)==vec3u(dims)+1u)){
-      var phi=0.0;for(var k=0u;k<8u;k++){phi+=textureLoad(liquidField,cell+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)),0).x;}
+    if(all(liquidFieldDims()==vec3u(dims)+1u)){
+      var phi=0.0;for(var k=0u;k<8u;k++){phi+=liquidFieldAt(cell+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
       return 0.5-0.125*phi/(u.container.y/u.gridInfo.y);
     }
-    return textureLoad(liquidField,cell,0).x;
-  }if(mode>2.5){return contactOccupancyFromPhi(textureLoad(liquidField,cell,0).x);}
-  return contactOccupancyFromPhi(textureLoad(liquidField,cell,0).x);
+  }
+  // One load site for the raw and both phi modes (they were the same load), as freeFieldCell.
+  let value=liquidFieldAt(cell);if(mode<1.5){return value;}
+  return contactOccupancyFromPhi(value);
 }
 fn contactFluidValue(world:vec3f)->f32{
   let dims=vec3i(u.gridInfo.xyz);let boundsMin=vec3f(-0.5*u.container.x,0,-0.5*u.container.z);let uvw=clamp((world-boundsMin)/u.container.xyz,vec3f(0),vec3f(1));
@@ -2643,6 +2700,8 @@ export class RasterWaterPipeline {
   private surfaceNoClipBuffer?: GPUBuffer;
   private fluidDomain?: FluidDomain;
   private fallbackSparseControl?: GPUBuffer;
+  /** The extraction's and the composite's BrickField word (brickFieldWords): the bound source's brickPhi, if any. */
+  private brickFieldBuffer?: GPUBuffer;
   /** Created on the first capture and reused by every later one. */
   private surfaceDiagnosticReadback?: StagedReadback;
   /** Vertices the mesh held when the pending receipt was encoded. */
@@ -2822,6 +2881,10 @@ export class RasterWaterPipeline {
       ,{ binding: 27, visibility: GPUShaderStage.COMPUTE, buffer:{type:"uniform"} }
       ,{ binding: 28, visibility: GPUShaderStage.COMPUTE, texture:{sampleType:"unfilterable-float",viewDimension:"3d"} }
       ,{ binding: 29, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }
+      // The brick presentation's word, directory and phi pool (its store takes 23): ten storage buffers, the limit.
+      ,{ binding: 30, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } }
+      ,{ binding: 31, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }
+      ,{ binding: 32, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }
     ] });
     const sampleOutputLayout = this.device.createBindGroupLayout({ entries: [
       {binding:0,visibility:GPUShaderStage.COMPUTE,storageTexture:{access:"write-only",format:"rgba32float",viewDimension:"3d"}}
@@ -2866,7 +2929,10 @@ export class RasterWaterPipeline {
       { binding: 16, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "unfilterable-float" } },
       { binding: 17, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
       ...[18,19].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "unfilterable-float" as const, viewDimension: "3d" as const } })),
-      { binding: 20, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } }
+      { binding: 20, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      // The brick presentation's word, store, directory and phi pool, in place of the vertex texture at 8.
+      { binding: 24, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      ...[25,26,27].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" as const } }))
     ] });
     // Binding 3 is the caustic receiver the optics library declares and this
     // pass never reads. It stays in the layout because the library is included
@@ -3018,6 +3084,7 @@ export class RasterWaterPipeline {
     this.fallbackSolidTerrain=this.device.createTexture({label:"Water unread solid terrain",size:[1,1],format:"r32float",usage:GPUTextureUsage.TEXTURE_BINDING});
     this.fallbackSolidUniform=this.device.createBuffer({label:"Water disabled solid uniforms",size:Math.max(GPU_RIGID_BODY_CAPACITY*128,UNIFORM_OPEN_WORLD_TERRAIN_PARAMS_BYTES),usage:GPUBufferUsage.UNIFORM});
     this.fallbackField = this.device.createTexture({ label: "Water unread field binding", size: [1, 1, 1], dimension: "3d", format: "r32float", usage: GPUTextureUsage.TEXTURE_BINDING });
+    this.brickFieldBuffer = this.device.createBuffer({ label: "Water brick vertex field word", size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.waterSceneOpticsBuffer = this.device.createBuffer({ label: "Water scene optics and caustic receiver", size: WATER_SCENE_OPTICS_BYTES + SKY_CAPTURE_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.device.queue.writeBuffer(this.waterSceneOpticsBuffer, WATER_SCENE_OPTICS_BYTES, skyCaptureWords());
     // Allocated unconditionally: the composite declares the receiver whether or
@@ -3052,11 +3119,14 @@ export class RasterWaterPipeline {
 
   /** The mixed presentation (ownership and 4h base) binds the detail field
    * only while the solver names one; any other nodal source binds its
-   * vertex field raw. */
+   * vertex field raw, or (brickPhi) the brick presentation's sparse store
+   * read through brickPhiAt wherever that field's texels were. */
   private adoptLevelSetSource(source: DenseLevelSetVolumeConsumerSource | undefined): boolean {
     if (source === this.levelSetSource) return false;
+    waterVertexField(source);
     const contourChanged = this.levelSetSource?.contourVertexPhi !== source?.contourVertexPhi || this.levelSetSource?.solidBoundary !== source?.solidBoundary
-      || this.levelSetSource?.staticContourGeometry !== source?.staticContourGeometry || this.levelSetSource?.surfaceBlocks !== source?.surfaceBlocks;
+      || this.levelSetSource?.staticContourGeometry !== source?.staticContourGeometry || this.levelSetSource?.surfaceBlocks !== source?.surfaceBlocks
+      || !sameBrickVertexField(this.levelSetSource?.brickPhi, source?.brickPhi);
     this.levelSetSource = source;
     const mixed = source?.mixedOwnership && source.coarseVertexPhi ? source : undefined;
     const detail = mixed ? mixed.detailVertexPhi : source?.vertexPhi, ownership = mixed?.mixedOwnership, coarse = mixed?.coarseVertexPhi;
@@ -3126,10 +3196,12 @@ export class RasterWaterPipeline {
       const blocks = this.surfaceBlocks;
       if (!blocks) throw new Error("Water surface: the block scan needs a nodal source that lists its surface blocks (surfaceBlocks)");
       // The blocks describe the nodal field the full scan reads (its n + 1 vertices an axis), or none.
-      const v = this.levelSetSource!.vertexPhi;
-      if (v.width !== nx + 1 || v.height !== ny + 1 || v.depthOrArrayLayers !== nz + 1) throw new Error(`Water surface: the listed blocks' vertex field is ${v.width}x${v.height}x${v.depthOrArrayLayers}, not the contour's ${nx + 1}x${ny + 1}x${nz + 1}`);
+      const source = this.levelSetSource!, v = source.brickPhi ? source.brickPhi.cells.map(n => n + 1) : [source.vertexPhi!.width, source.vertexPhi!.height, source.vertexPhi!.depthOrArrayLayers];
+      if (v[0] !== nx + 1 || v[1] !== ny + 1 || v[2] !== nz + 1) throw new Error(`Water surface: the listed blocks' vertex field is ${v.join("x")}, not the contour's ${nx + 1}x${ny + 1}x${nz + 1}`);
       pass.setPipeline(pipeline); pass.dispatchWorkgroupsIndirect(blocks, 0); return;
     }
+    // The extraction reads a brick source inside presentReach's reach of its listed blocks (brickPhiWGSL reach).
+    if (this.levelSetSource?.brickPhi) throw new Error(`Water surface: a brick source (brickPhi) is read inside its surface blocks' reach; the ${classify} scan reads past it`);
     if (classify !== "windows") { pass.setPipeline(pipeline); pass.dispatchWorkgroups(Math.ceil((nx + 1) / 4), Math.ceil((ny + 1) / 4), Math.ceil((nz + 1) / 4)); return; }
     if (!this.mixedOwnership || !this.coarseVertexPhi) throw new Error("Water surface: the window scan strides a page pool's blocks and needs the mixed presentation bound");
     pass.setPipeline(collector ?? this.collectWindowsPipeline!);
@@ -3605,11 +3677,14 @@ export class RasterWaterPipeline {
     // the independent solid domain. No dense h liquid expansion is needed
     // when all fluid owners are coarse.
     const mixedSurface = Boolean(this.mixedOwnership && this.coarseVertexPhi);
-    const contourField = this.levelSetSource?.contourVertexPhi ? this.levelSetSource.vertexPhi : this.volume;
-    if (this.extractLayout && this.volume && this.vertexBuffer && this.indirectBuffer && this.activeCubeBuffer && this.fallbackSparseControl && this.fallbackField && this.surfaceWindows) {
+    // A brick source binds its sparse vertices (30-32, 23) and the vertex textures' slots stand in (brickFieldBound).
+    const brick = this.levelSetSource?.brickPhi;
+    const contourField = brick ? this.fallbackField : this.levelSetSource?.contourVertexPhi ? this.levelSetSource.vertexPhi : this.volume;
+    if (this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 0, brickFieldWords(brick));
+    if (this.extractLayout && this.volume && this.vertexBuffer && this.indirectBuffer && this.activeCubeBuffer && this.fallbackSparseControl && this.fallbackField && this.brickFieldBuffer && this.surfaceWindows) {
     const entries: GPUBindGroupEntry[] = [
       { binding: 0, resource: { buffer: this.uniformBuffer } }, { binding: 1, resource: (mixedSurface ? this.fallbackField : contourField!).createView({ dimension: "3d" }) }, { binding: 3, resource: { buffer: this.vertexBuffer } }, { binding: 4, resource: { buffer: this.indirectBuffer } }, { binding: 5, resource: { buffer: this.activeCubeBuffer } },
-      { binding: 13, resource: (this.denseNormalPhi ?? (mixedSurface ? this.fallbackField : this.volume)).createView({ dimension: "3d" }) },
+      { binding: 13, resource: (this.denseNormalPhi ?? (mixedSurface || brick ? this.fallbackField : this.volume)).createView({ dimension: "3d" }) },
       { binding: 14, resource: this.mixedOwnership ?? { buffer: this.fallbackSparseControl, size: 4 } },
       { binding: 15, resource: (this.coarseVertexPhi ?? this.fallbackField).createView({ dimension: "3d" }) },
       { binding: 16, resource: { buffer: this.surfaceWindows } },
@@ -3619,11 +3694,14 @@ export class RasterWaterPipeline {
       { binding: 20, resource: (this.levelSetSource?.solidBoundary?.terrain ?? this.fallbackSolidTerrain!).createView() },
       { binding: 21, resource: this.levelSetSource?.solidBoundary?.bodies ?? {buffer:this.fallbackSolidUniform!} },
       { binding: 22, resource: this.levelSetSource?.solidBoundary?.analyticTerrain ?? {buffer:this.fallbackSolidUniform!} },
-      { binding: 23, resource: this.mixedBulk?.binding ?? { buffer: this.fallbackSparseControl, size: 4 } },
+      { binding: 23, resource: brick ? { buffer: brick.store } : this.mixedBulk?.binding ?? { buffer: this.fallbackSparseControl, size: 4 } },
       { binding: 24, resource: (this.levelSetSource?.solidBoundary?.bodyCuts??this.fallbackSolidTerrain!).createView() },
       { binding: 25, resource: (this.contourStaticGrid ?? this.fallbackField).createView({ dimension: "3d" }) },
       { binding: 27, resource: {buffer:this.sampleOrigin!} },
       { binding: 29, resource: { buffer: this.surfaceBlocks ?? this.fallbackSparseControl } },
+      { binding: 30, resource: { buffer: this.brickFieldBuffer } },
+      { binding: 31, resource: brick ? { buffer: brick.dir } : { buffer: this.fallbackSparseControl, size: 4 } },
+      { binding: 32, resource: brick ? { buffer: brick.pool } : { buffer: this.fallbackSparseControl, size: 4 } },
     ];
     const build = (samples:GPUTexture) => this.device.createBindGroup({layout:this.extractLayout!,
       entries:[...entries,{binding:28,resource:samples.createView({dimension:"3d"})}]});
@@ -3655,11 +3733,14 @@ export class RasterWaterPipeline {
     const cache = world ? this.worldCompositeBindGroups : this.compositeBindGroups;
     const cached = cache.get(sceneView);
     if (cached) return cached;
-    if (!this.compositeLayout || !this.frontReflections || !this.rearReflections || !this.frontPosition || !this.frontNormal || !this.backPosition || !this.backNormal || !this.rearFrontPosition || !this.rearFrontNormal || !this.rearBackPosition || !this.rearBackNormal || !this.sampler || !this.volume || !this.causticTexture || !this.waterSceneOpticsBuffer || !this.causticReceiver || !this.fallbackSparseControl || !this.fallbackField) return undefined;
+    if (!this.compositeLayout || !this.frontReflections || !this.rearReflections || !this.frontPosition || !this.frontNormal || !this.backPosition || !this.backNormal || !this.rearFrontPosition || !this.rearFrontNormal || !this.rearBackPosition || !this.rearBackNormal || !this.sampler || !this.volume || !this.causticTexture || !this.waterSceneOpticsBuffer || !this.causticReceiver || !this.fallbackSparseControl || !this.fallbackField || !this.brickFieldBuffer) return undefined;
     // Under the mixed presentation the contact band samples the nodal level
-    // set (17-19) and the cell field at 8 is not read.
+    // set (17-19) and the cell field at 8 is not read; a brick source's
+    // vertices (24-27) stand in for it.
     const mixedSurface = Boolean(this.mixedOwnership && this.coarseVertexPhi);
-    const contourField = this.levelSetSource?.contourVertexPhi ? this.levelSetSource.vertexPhi : this.volume;
+    const brick = this.levelSetSource?.brickPhi;
+    const contourField = brick ? this.fallbackField : this.levelSetSource?.contourVertexPhi ? this.levelSetSource.vertexPhi : this.volume;
+    const unbound = { buffer: this.fallbackSparseControl, size: 4 };
     const bindGroup = this.device.createBindGroup({ layout: this.compositeLayout, entries: [
       { binding: 0, resource: { buffer: this.uniformBuffer } }, { binding: 1, resource: sceneView }, { binding: 2, resource: this.frontPosition.createView() }, { binding: 3, resource: this.frontNormal.createView() }, { binding: 4, resource: this.backPosition.createView() }, { binding: 5, resource: this.backNormal.createView() }, { binding: 6, resource: this.sampler }, { binding: 7, resource: { buffer: this.bodyBuffer } }, { binding: 8, resource: (mixedSurface ? this.fallbackField : contourField!).createView({ dimension: "3d" }) }, { binding: 10, resource: this.rearFrontPosition.createView() }, { binding: 11, resource: this.rearFrontNormal.createView() }, { binding: 12, resource: this.rearBackPosition.createView() }, { binding: 13, resource: this.rearBackNormal.createView() }, { binding: 14, resource: this.causticTexture.createView() }, { binding: 15, resource: { buffer: this.waterSceneOpticsBuffer } }, { binding: 16, resource: this.causticReceiver.createView() },
       { binding: 9, resource: this.rigidSurfaceCuts ?? this.fallbackRigidSurfaceCuts!.view },
@@ -3667,6 +3748,8 @@ export class RasterWaterPipeline {
       { binding: 18, resource: ((mixedSurface ? this.denseNormalPhi : undefined) ?? this.fallbackField).createView({ dimension: "3d" }) },
       { binding: 19, resource: (this.coarseVertexPhi ?? this.fallbackField).createView({ dimension: "3d" }) },
       { binding: 20, resource: this.mixedFrame ?? { buffer: this.uniformBuffer, size: 48 } },
+      { binding: 24, resource: { buffer: this.brickFieldBuffer } }, { binding: 25, resource: brick ? { buffer: brick.store } : unbound },
+      { binding: 26, resource: brick ? { buffer: brick.dir } : unbound }, { binding: 27, resource: brick ? { buffer: brick.pool } : unbound },
       { binding: 21, resource: (world ? this.frontWorldReflections! : this.frontReflections).createView({dimension:"2d-array"}) }, { binding: 22, resource: (world ? this.rearWorldReflections! : this.rearReflections).createView({dimension:"2d-array"}) }
     ] });
     cache.set(sceneView, bindGroup);
@@ -3982,6 +4065,6 @@ export class RasterWaterPipeline {
     this.frontWorldReflections?.destroy(); this.rearWorldReflections?.destroy();
     this.particleWater?.destroy(); this.particleWater = undefined;
     this.surfaceClipBuffer?.destroy(); this.surfaceNoClipBuffer?.destroy(); this.surfaceClipNone?.destroy();
-    for (const resource of [this.vertexBuffer,this.indirectBuffer,this.activeCubeBuffer,this.polygoniseDispatchBuffer,this.bulkWindowsDispatchBuffer,this.reflectionBounds,this.frontReflections,this.rearReflections,this.sceneTexture,this.frontPosition,this.frontNormal,this.frontDepth,this.backPosition,this.backNormal,this.backDepth,this.rearFrontPosition,this.rearFrontNormal,this.rearFrontDepth,this.rearBackPosition,this.rearBackNormal,this.rearBackDepth,this.causticTexture,this.causticReceiver,this.waterSceneOpticsBuffer,this.fallbackSparseControl,this.fallbackField,this.fallbackSolidTerrain,this.fallbackSolidUniform,this.surfaceWindows,this.surfaceDiagnosticReadback]) { try { resource?.destroy(); } catch { /* device loss */ } }
+    for (const resource of [this.vertexBuffer,this.indirectBuffer,this.activeCubeBuffer,this.polygoniseDispatchBuffer,this.bulkWindowsDispatchBuffer,this.reflectionBounds,this.frontReflections,this.rearReflections,this.sceneTexture,this.frontPosition,this.frontNormal,this.frontDepth,this.backPosition,this.backNormal,this.backDepth,this.rearFrontPosition,this.rearFrontNormal,this.rearFrontDepth,this.rearBackPosition,this.rearBackNormal,this.rearBackDepth,this.causticTexture,this.causticReceiver,this.waterSceneOpticsBuffer,this.fallbackSparseControl,this.brickFieldBuffer,this.fallbackField,this.fallbackSolidTerrain,this.fallbackSolidUniform,this.surfaceWindows,this.surfaceDiagnosticReadback]) { try { resource?.destroy(); } catch { /* device loss */ } }
   }
 }

@@ -1,13 +1,18 @@
 import { uniformMixedPresentationWGSL } from "../methods/uniform/uniform-mixed-presentation.wgsl";
 import type { DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
 import { brickFillWGSL } from "../methods/narrow-band/brick-present-fill.wgsl";
+import { brickPhiWGSL } from "../methods/narrow-band/brick-present-phi.wgsl";
 
-/** Dense publication enable flag, the on-the-fly cell fill's flag (DenseLevelSetVolumeConsumerSource.cellFill) and
- * the cell size used by field views. */
+/** global: the dense publication enable flag (x), the on-the-fly cell fill's flag (y,
+ * DenseLevelSetVolumeConsumerSource.cellFill), the brick vertices' flag (z, brickPhi); reserved: the cell size used by
+ * field views (x, f32), the brick presentation's presented cells (yzw). */
 export const GRID_OVERLAY_LSV_UNIFORM_WORDS = 8;
 export function gridOverlayLevelSetVolumeUniform(source?: DenseLevelSetVolumeConsumerSource): Uint32Array<ArrayBuffer> {
   const words = new Uint32Array(GRID_OVERLAY_LSV_UNIFORM_WORDS);
-  if (source) { words[0] = 2; words[1] = source.cellFill ? 1 : 0; new Float32Array(words.buffer)[4] = Math.min(...source.cellSize_m); }
+  if (source) {
+    words[0] = 2; words[1] = source.cellFill ? 1 : 0; new Float32Array(words.buffer)[4] = Math.min(...source.cellSize_m);
+    if (source.brickPhi) { words[2] = 1; words.set(source.brickPhi.cells, 5); }
+  }
   return words;
 }
 
@@ -25,18 +30,26 @@ struct GridOverlayLevelSetVolumeParams { global:vec4u, reserved:vec4u, }
 @group(0) @binding(28) var<uniform> sliceFillP:BrickFillParams;
 @group(0) @binding(29) var<storage,read> sliceFillDir:array<u32>;
 @group(0) @binding(30) var<storage,read> sliceFillPool:array<u32>;
-${brickFillWGSL({ vertex: "sliceDensePhi", dir: "sliceFillDir", pool: "sliceFillPool", params: "sliceFillP" })}
+// 31: the brick presentation's sparse vertex store (brickPhi) in place of the vertex texture at 21; its directory and
+// phi pool are 29-30, the engine's (an empty buffer otherwise).
+@group(0) @binding(31) var<storage,read> sliceBrickStore:array<u32>;
+${brickPhiWGSL({ store: "sliceBrickStore", dir: "sliceFillDir", pool: "sliceFillPool" })}
+fn sliceBrickOn()->bool{return sliceLsvP.global.z!=0u;}
+// A raw nodal source's vertex (metres) and its vertex extent: the texel at 21, or the brick vertex that texel held.
+fn sliceDenseVertex(v:vec3i)->f32{if(sliceBrickOn()){return brickPhiAt(v);}return textureLoad(sliceDensePhi,v,0).x;}
+fn sliceDenseVertexDims()->vec3i{if(sliceBrickOn()){return vec3i(sliceLsvP.reserved.yzw)+vec3i(1);}return vec3i(textureDimensions(sliceDensePhi));}
+${brickFillWGSL({ vertex: "sliceDenseVertex", dir: "sliceFillDir", pool: "sliceFillPool", params: "sliceFillP" })}
 // The source publishes no cell volume: fluidSample, densitySample and sliceVolumeFill read brickCellFill.
 fn sliceFillOn()->bool{return sliceLsvP.global.y!=0u;}
 ${uniformMixedPresentationWGSL(17,"sliceDensePhi","sliceCoarsePhi","mixedTopology")}
 fn sliceDenseLevelSetPhi(position:vec3f)->vec2f{
   // The mixed lattice is the base's; a raw nodal field's is its texture's.
-  var dims=vec3i(textureDimensions(sliceDensePhi))-vec3i(1);
+  var dims=sliceDenseVertexDims()-vec3i(1);
   if(umPresentationEnabled()){let phi=umSampleVertex(position);return vec2f(phi/max(bitcast<f32>(sliceLsvP.reserved.x),1e-12),select(0.0,1.0,sliceLsvFinite(phi)));}
   if(any(position<vec3f(0))||any(position>vec3f(dims))){return vec2f(0);}
   let base=min(vec3i(floor(position)),dims-vec3i(1));let t=position-vec3f(base);var phi=0.0;
   for(var k=0u;k<8u;k++){let o=vec3i(i32(k&1u),i32((k>>1u)&1u),i32((k>>2u)&1u));
-    let w=select(vec3f(1)-t,t,o==vec3i(1));phi+=w.x*w.y*w.z*textureLoad(sliceDensePhi,base+o,0).x;}
+    let w=select(vec3f(1)-t,t,o==vec3i(1));phi+=w.x*w.y*w.z*sliceDenseVertex(base+o);}
   return vec2f(phi/max(bitcast<f32>(sliceLsvP.reserved.x),1e-12),select(0.0,1.0,sliceLsvFinite(phi)));
 }
 fn sliceLsvFinite(value:f32)->bool{return value==value&&abs(value)<=3.402823466e38;}

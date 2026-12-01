@@ -85,7 +85,7 @@ try {
   const columnsAt = opt("columns"), columnStep = columnsAt ? Number(columnsAt.split(":")[0]) : -1;
   const columns = async (k: number) => {
     await e.fence();
-    const tex = solver.brickPresentation.vertexPhi, [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
+    const tex = await solver.brickPresentation.densify(), [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
     const buf = device.createBuffer({ size: bpr * hgt * dep, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const enc = device.createCommandEncoder(); enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: hgt }, [w, hgt, dep]); device.queue.submit([enc.finish()]);
     await buf.mapAsync(GPUMapMode.READ); const phi = new Float32Array(buf.getMappedRange().slice(0)); buf.unmap(); buf.destroy();

@@ -79,7 +79,7 @@ test("brick engine: an open top's run-up climbs past the container's top into th
       assert.equal(e.layout.openTop, true);
       const v0 = await volumes(device, solver, 16);
       assert.deepEqual(v0.dims, [32, 64, 32], "the lattice's presentation covers the headroom");
-      const shown = solver.brickPresentation.vertexPhi;
+      const shown = await solver.brickPresentation.densify();
       assert.deepEqual([shown.width, shown.height, shown.depthOrArrayLayers], [33, 17, 33], "the renderer's presentation spans the container");
       assert.deepEqual(solver.info.tankCells, [32, 16, 32]);
       assert.ok(Math.abs(v0.total - 8 * 15 * 32) <= 0.02 * 8 * 15 * 32, `the column's volume ${v0.total}`);

@@ -44,7 +44,9 @@ try {
     await solver.awaitFrameCompletion!();
     assert.equal(solver.info.simulationPipelineError, undefined);
   }
-  const field = solver.denseLevelSetVolumeSource?.vertexPhi;
+  // A brick solver's source keeps sparse vertices (brickPhi): its presentation densifies them.
+  const brick = (solver as { brickPresentation?: { densify(): Promise<GPUTexture> } }).brickPresentation;
+  const field = solver.denseLevelSetVolumeSource?.vertexPhi ?? await brick?.densify();
   assert.ok(field, "Missing production vertex level set");
   const dims = [field.width, field.height, field.depthOrArrayLayers] as const;
   const rowBytes = Math.ceil(dims[0] * 4 / 256) * 256;

@@ -563,7 +563,7 @@ test("brick engine (GPU): the app adapter steps, reports, and presents the pool 
     assert.equal(info.brickEngine?.step, 1);
     assert.ok(info.pressureIterations > 0);
     assert.deepEqual(solver.fluidDomain?.dimensions, [64, 32, 64]);
-    let phi = await readSlice(device, solver.denseLevelSetVolumeSource.vertexPhi, 8), vol = await readSlice(device, await solver.cellFillTexture(), 8);
+    let phi = await readSlice(device, await solver.brickPresentation.densify(), 8), vol = await readSlice(device, await solver.cellFillTexture(), 8);
     assert.ok(Math.abs(phi(8, 4) - boxDistance([8, 4, 8], sheet(20, 10.3, 20)) * H_M) < 1e-6, `phi ${phi(8, 4)}`);
     assert.equal(vol(8, 4), 1); assert.equal(vol(8, 20), 0);
     const surface = vol(8, 10);
@@ -582,7 +582,7 @@ test("brick engine (GPU): the app adapter steps, reports, and presents the pool 
     const narrow = await snapshot(e);
     const left = [...wide.bricks.keys()].filter(k => !narrow.bricks.has(k)).map(k => brickKeyCoord(k)).filter(b => b[2] === 1 && 8 * b[1] + 3 < 32);
     assert.ok(left.length > 0, "bricks on the slice leave");
-    phi = await readSlice(device, solver.denseLevelSetVolumeSource.vertexPhi, 8); vol = await readSlice(device, await solver.cellFillTexture(), 8);
+    phi = await readSlice(device, await solver.brickPresentation.densify(), 8); vol = await readSlice(device, await solver.cellFillTexture(), 8);
     for (const b of left) {
       assert.equal(phi(8 * b[0] + 3, 8 * b[1] + 3), far, `brick ${b} left: far phi`);
       assert.equal(vol(8 * b[0] + 3, 8 * b[1] + 3), 0);

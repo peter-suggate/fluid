@@ -668,7 +668,7 @@ test("calm columns (GPU): the presentation draws the slab's η: over the HF colu
       assert.ok(cols.size >= 48, `${cols.size} HF page columns`);
       const enc = device.createCommandEncoder(); pa.encode(enc); pb.encode(enc); device.queue.submit([enc.finish()]);
       // the vertex φ (metres) along y at one lattice vertex column: its zero crossing in cells, from the top down
-      const V = pa.vertexPhi, w = V.width, hh = V.height, row = Math.ceil(4 * w / 256) * 256;
+      const da = await pa.densify(), db = await pb.densify(), V = da, w = V.width, hh = V.height, row = Math.ceil(4 * w / 256) * 256;
       const slice = async (t: GPUTexture, z: number) => {
         const buf = device.createBuffer({ size: row * hh, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
         const c = device.createCommandEncoder(); c.copyTextureToBuffer({ texture: t, origin: [0, 0, z] }, { buffer: buf, bytesPerRow: row, rowsPerImage: hh }, [w, hh, 1]);
@@ -686,7 +686,7 @@ test("calm columns (GPU): the presentation draws the slab's η: over the HF colu
       const amplitude = 1; // the swell's 0.25 tiles, in cells
       let worst = 0, n = 0;
       for (let z = 2; z < cells[2]!; z += 4) {
-        const fa = await slice(pa.vertexPhi, z), fb = await slice(pb.vertexPhi, z);
+        const fa = await slice(da, z), fb = await slice(db, z);
         for (let x = 2; x < cells[0]!; x += 4) {
           if (!cols.has((x >> 5) + 1024 * (z >> 5))) continue;
           const ya = cross(fa, x), yb = cross(fb, x);

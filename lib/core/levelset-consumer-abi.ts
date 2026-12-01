@@ -275,8 +275,14 @@ export interface DenseLevelSetVolumeConsumerSource {
    * window scan lists their surface windows from it. capacity: its slots. */
   readonly mixedBulkPages?: { readonly binding: GPUBufferBinding; readonly capacity: number };
   /** Shared vertices; logical dimensions are cell dimensions plus one on
-   * every axis (vertex class when packed). */
-  readonly vertexPhi: GPUTexture;
+   * every axis (vertex class when packed). Absent with `brickPhi`. */
+  readonly vertexPhi?: GPUTexture;
+  /** The brick presentation's sparse vertices (lib/methods/narrow-band/brick-present-phi.wgsl.ts), in place of a
+   * `vertexPhi` texture: vertex v's phi (metres) is `brickPhiAt(v)` of `brickPhiWGSL` over these three buffers, bit
+   * for bit the texel a dense copy would hold; `cells` the presented cells (the vertices are 0 .. cells on each axis,
+   * far air beyond). The store's leading words carry the pools' layout, so one compiled consumer reads any engine.
+   * Valid from one presented copy to the next (the solver presents after every step). */
+  readonly brickPhi?: { readonly store: GPUBuffer; readonly dir: GPUBuffer; readonly pool: GPUBuffer; readonly cells: readonly [number, number, number]; readonly params: Uint32Array<ArrayBuffer> };
   /** Contour this dense nodal field instead of the solver's cell-volume publication. */
   readonly contourVertexPhi?: boolean;
   /** The source publishes no cell volume (the brick presentation): a cell's liquid fraction is brickCellFill of

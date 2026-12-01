@@ -26,6 +26,6 @@ test("the volume gauge skips closed cells and weighs a cut cell by its open frac
 });
 
 test("the presentation's cell fill is 0 in a closed F cell", () => {
-  const code = brickFillWGSL({ vertex: "v", dir: "d", pool: "p", params: "P" });
+  const code = brickFillWGSL({ vertex: "w", dir: "d", pool: "p", params: "P" });
   assert.match(code, /if\(s<P\.pool\.w&&\(p\[P\.pool\.z\+P\.pool\.y\*s\+u32\(\(v\.x&7\)\|\(\(v\.y&7\)<<3u\)\|\(\(v\.z&7\)<<6u\)\)\]&P\.flag\.x\)==0u\)\{f=0\.0;\}/);
 });

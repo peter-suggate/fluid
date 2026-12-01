@@ -6,8 +6,8 @@ function normalFunction(){
  const start=surfaceExtractionShader.indexOf("fn uniformPhiNormal(");
  assert.ok(start>=0);
  return surfaceExtractionShader.slice(start,surfaceExtractionShader.indexOf("\n}",start)+2)
-  .replaceAll("vec3i(textureDimensions(denseVertexPhi))","vec3i(65)")
-  .replaceAll("textureLoad(denseVertexPhi,q,0).x","fixturePhi(vec3f(q))");
+  .replaceAll("vec3i(normalFieldDims())","vec3i(65)")
+  .replaceAll("normalFieldAt(q)","fixturePhi(vec3f(q))");
 }
 function oldGaussian(fn:string){
  return fn.replace("fn uniformPhiNormal(","fn oldGaussianNormal(")

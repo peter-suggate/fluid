@@ -442,6 +442,8 @@ export class WebGPUUniformReferenceSolver implements GPUSolverInstance {
     }
     const from = this.mixedSource ?? this.executionDenseLevelSetVolumeSource;
     if (!from || !this.detailStorage) return from;
+    // Uniform Geometric always publishes its vertex texture (only the brick presentation publishes brickPhi instead).
+    if (!from.vertexPhi) throw new Error("Uniform reference: the level-set source names no vertexPhi");
     const vertexPhi = this.live(from.vertexPhi);
     if (this.liveSource?.from !== from || this.liveSource.vertexPhi !== vertexPhi)
       this.liveSource = { from, vertexPhi, source: vertexPhi === from.vertexPhi ? from : { ...from, vertexPhi, detailVertexPhi: from.detailVertexPhi && vertexPhi, openFraction: from.openFraction && this.live(from.openFraction) } };

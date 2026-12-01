@@ -64,8 +64,9 @@ export class BrickDetailSkin implements GPUDetailSurface {
     const C = GPUShaderStage.COMPUTE, ro = { type: "read-only-storage" as const }, rw = { type: "storage" as const };
     const layout = device.createBindGroupLayout({ label, entries: [
       { binding: 0, visibility: C, buffer: ro }, { binding: 1, visibility: C, buffer: ro }, { binding: 2, visibility: C, buffer: ro }, { binding: 3, visibility: C, buffer: ro },
-      { binding: 4, visibility: C, texture: { sampleType: "unfilterable-float", viewDimension: "3d" } },
-      { binding: 5, visibility: C, buffer: rw }, { binding: 6, visibility: C, buffer: rw }, { binding: 7, visibility: C, buffer: rw }, { binding: 8, visibility: C, buffer: rw }] });
+      { binding: 4, visibility: C, buffer: ro },
+      { binding: 5, visibility: C, buffer: rw }, { binding: 6, visibility: C, buffer: rw }, { binding: 7, visibility: C, buffer: rw }, { binding: 8, visibility: C, buffer: rw },
+      { binding: 9, visibility: C, buffer: ro }] });
     const words = brickSkinWords(L, s), maxBytes = Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
     const capacity = Math.max(3, Math.min(Math.floor(maxBytes / VERTEX_BYTES / 3) * 3, SKIN_TILE_VERTICES * s.budget));
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -80,8 +81,9 @@ export class BrickDetailSkin implements GPUDetailSurface {
     const group = device.createBindGroup({ label, layout, entries: [
       { binding: 0, resource: { buffer: parent.buffer("set") } }, { binding: 1, resource: { buffer: parent.buffer("dir") } },
       { binding: 2, resource: { buffer: parent.buffer("fcell") } }, { binding: 3, resource: { buffer: parent.buffer("parts") } },
-      { binding: 4, resource: presentation.vertexPhi.createView() },
-      { binding: 5, resource: { buffer: state } }, { binding: 6, resource: { buffer: field } }, { binding: 7, resource: { buffer: args } }, { binding: 8, resource: { buffer: vertices } }] });
+      { binding: 4, resource: { buffer: presentation.phiStore } },
+      { binding: 5, resource: { buffer: state } }, { binding: 6, resource: { buffer: field } }, { binding: 7, resource: { buffer: args } }, { binding: 8, resource: { buffer: vertices } },
+      { binding: 9, resource: { buffer: parent.buffer("phi") } }] });
     const mask = { buffer: state, word: words.on, tiles: skinTiles(s), origin_m: spec.origin_m, tile_m: 4 * h };
     return new BrickDetailSkin(spec, state, field, vertices, args, capacity, pipelines, group, mask);
   }

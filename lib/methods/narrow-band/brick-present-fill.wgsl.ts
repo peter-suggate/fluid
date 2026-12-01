@@ -1,7 +1,8 @@
 /**
  * A brick presentation cell's liquid fraction, from the presented vertices (lane P1, 2026-12-01; brick-present.ts).
  * The presentation keeps no volume texture: the grid overlay fills on the fly and tools densify (BrickPresentation.fill).
- * The value is the one presentVolume wrote until then, bit for bit (brick-present.test.ts):
+ * The value is the one presentVolume wrote until then, bit for bit (brick-present.test.ts), its corners the presented
+ * vertices (brickPhiAt):
  * - the six-tetrahedron fill (level-set-fill.wgsl.ts) of the cell's eight corner texels;
  * - 0 past the box on a padded lattice (those cells are wall);
  * - 0 in a closed F cell (FLAGS.OPEN clear: a static mask voxel, a body), as the gauge.
@@ -18,7 +19,7 @@ import { levelSetFillWGSL } from "../../core/level-set-fill.wgsl";
  * FLAGS channel's first word, w SEAM); flag (x FLAGS.OPEN). */
 export const BRICK_FILL_PARAM_WORDS = 20;
 
-/** Names: the vertex texture (texture_3d<f32>, metres), the directory and the phi pool (array<u32>), the params
+/** Names: the vertex function (fn(v:vec3i)->f32, metres: brickPhiAt, brick-present-phi.wgsl.ts), the directory and the phi pool (array<u32>), the params
  * (a BrickFillParams). The fill's functions are renamed bf* so the module includes beside another copy. */
 export const brickFillWGSL = (n: { vertex: string; dir: string; pool: string; params: string }) => `
 struct BrickFillParams { cells:vec4u, box:vec4u, flat:vec4u, pool:vec4u, flag:vec4u }
@@ -30,7 +31,7 @@ fn brickCellFill(v:vec3i)->f32{
   var f=0.0;
   if(P.cells.w==0u||all(vec3u(v)<P.box.xyz)){
     var c:array<f32,8>;var lo=1e30;var hi=-1e30;
-    for(var k=0u;k<8u;k++){c[k]=textureLoad(${n.vertex},v+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)),0).x;lo=min(lo,c[k]);hi=max(hi,c[k]);}
+    for(var k=0u;k<8u;k++){c[k]=${n.vertex}(v+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));lo=min(lo,c[k]);hi=max(hi,c[k]);}
     if(hi<0.0){f=1.0;}else if(lo<0.0){f=bfFill(c);}
     // The closed F cell: brick v >> 3's F slot (FLAT, nbFSlotOfBrick), its FLAGS word at v.
     if(f>0.0){

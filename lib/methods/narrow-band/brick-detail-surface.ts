@@ -25,6 +25,7 @@
  * cheap): the work follows the fine engine's liquid, not the box. A workgroup counts its triangles, reserves its
  * vertices once (a reservation past the pool is dropped whole, so the drawn vertices stay a prefix) and then writes.
  */
+import { brickPhiWGSL } from "./brick-present-phi.wgsl";
 import { marchingCubesLookupWGSL } from "../../core/marching-cubes-lookup.wgsl";
 import type { BrickPresentation } from "./brick-present";
 
@@ -74,18 +75,21 @@ const DS_H:f32=${o.h_m};const DS_FAR:f32=${o.far_m};
 const DS_ORIGIN:vec3f=vec3f(${o.origin_m.join(",")});
 const DS_TILES:vec3i=vec3i(${o.mask.tiles.join(",")});const DS_SHIFT:u32=${Math.log2(o.mask.unit)}u;const DS_ON:u32=${o.mask.word}u;
 override capacity:u32=3u;
-@group(0) @binding(0) var phi:texture_3d<f32>;
+@group(0) @binding(0) var<storage,read> dsPhiStore:array<u32>;
 @group(0) @binding(1) var<storage,read> shown:array<u32>;
 @group(0) @binding(2) var<storage,read_write> args:array<atomic<u32>,8>;
 @group(0) @binding(3) var<storage,read_write> vertices:array<SurfaceVertex>;
 @group(0) @binding(4) var<storage,read> dtl:array<u32>;
+@group(0) @binding(5) var<storage,read> dsPhiDir:array<u32>;
+@group(0) @binding(6) var<storage,read> dsPhiPool:array<u32>;
+${brickPhiWGSL({ store: "dsPhiStore", dir: "dsPhiDir", pool: "dsPhiPool" })}
 var<workgroup> wgCount:atomic<u32>;
 var<workgroup> wgBase:u32;
 var<workgroup> wgLive:u32;
 // Vertex v's φ (m): past the presented cells, air on a capped face and the edge's value on any other.
 fn dsPhi(v:vec3i)->f32{
   if(any((v<vec3i(0))&DS_CLOSED_LO)||any((v>DS_CELLS)&DS_CLOSED_HI)){return DS_FAR;}
-  return textureLoad(phi,clamp(v,vec3i(0),DS_CELLS),0).x;
+  return brickPhiAt(clamp(v,vec3i(0),DS_CELLS));
 }
 fn dsGrad(v:vec3i)->vec3f{
   return vec3f(dsPhi(v+vec3i(1,0,0))-dsPhi(v-vec3i(1,0,0)),dsPhi(v+vec3i(0,1,0))-dsPhi(v-vec3i(0,1,0)),dsPhi(v+vec3i(0,0,1))-dsPhi(v-vec3i(0,0,1)));
@@ -181,18 +185,20 @@ export class BrickDetailSurface {
     if (errors.length) throw new Error(`Detail surface WGSL: ${errors.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join("; ")}`);
     const B = GPUShaderStage.COMPUTE;
     const layout = device.createBindGroupLayout({ label: "nb-brick.detailSurface", entries: [
-      { binding: 0, visibility: B, texture: { sampleType: "unfilterable-float", viewDimension: "3d" } },
+      { binding: 0, visibility: B, buffer: { type: "read-only-storage" } },
       { binding: 1, visibility: B, buffer: { type: "read-only-storage" } },
       { binding: 2, visibility: B, buffer: { type: "storage" } },
       { binding: 3, visibility: B, buffer: { type: "storage" } },
-      { binding: 4, visibility: B, buffer: { type: "read-only-storage" } }] });
+      { binding: 4, visibility: B, buffer: { type: "read-only-storage" } },
+      { binding: 5, visibility: B, buffer: { type: "read-only-storage" } }, { binding: 6, visibility: B, buffer: { type: "read-only-storage" } }] });
     const pipeline = await device.createComputePipelineAsync({ label: "nb-brick.detailSurface", layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module, entryPoint: "detailSurface", constants: { capacity } } });
     const vertices = device.createBuffer({ label: "nb-brick.detailSurface.vertices", size: VERTEX_BYTES * capacity, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const args = device.createBuffer({ label: "nb-brick.detailSurface.args", size: ARGS_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     device.queue.writeBuffer(args, 0, new Uint32Array([0, 1, 0, 0, 0, 0, 0, 0]));
-    const group = device.createBindGroup({ label: "nb-brick.detailSurface", layout, entries: [
-      { binding: 0, resource: presentation.vertexPhi.createView() }, { binding: 1, resource: { buffer: presentation.shown } },
-      { binding: 2, resource: { buffer: args } }, { binding: 3, resource: { buffer: vertices } }, { binding: 4, resource: { buffer: dir } }] });
+    const phi = presentation.phiSource, group = device.createBindGroup({ label: "nb-brick.detailSurface", layout, entries: [
+      { binding: 0, resource: { buffer: phi.store } }, { binding: 1, resource: { buffer: presentation.shown } },
+      { binding: 2, resource: { buffer: args } }, { binding: 3, resource: { buffer: vertices } }, { binding: 4, resource: { buffer: dir } },
+      { binding: 5, resource: { buffer: phi.dir } }, { binding: 6, resource: { buffer: phi.pool } }] });
     const groups = o.cells.map(n => Math.ceil((n + 2) / 8)) as unknown as [number, number, number];
     const mask = { buffer: dir, word: o.mask.word, tiles: o.mask.tiles, origin_m: o.origin_m, tile_m: o.mask.unit * o.h_m };
     return new BrickDetailSurface(vertices, args, capacity, pipeline, group, groups, mask);

@@ -117,6 +117,9 @@ export const FAIL = {
   PIVOT: 1 << 9, SEGMENTS: 1 << 10,
   /** A tier change needs storage no resident brick or page holds (brick-abi.md §2.5). */
   TIER: 1 << 11,
+  /** The presentation's h block pool (brick-present.ts; scene.fluid.brickPools.present) is full: a brick off the
+   * pools' plain read found no block (info: the vertex brick's key). */
+  PRESENT: 1 << 12,
 } as const;
 export const FAIL_POOL = FAIL.POOL_F | FAIL.POOL_C | FAIL.POOL_B | FAIL.POOL_K;
 /** Reported, non-fatal state bits (H.STATE). */

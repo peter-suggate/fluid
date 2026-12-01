@@ -40,7 +40,7 @@ import { FAIL, H, STATE } from "./brick-abi";
 import { SimulationFailureError, type SimulationFailure } from "../../core/simulation-failure";
 import { BrickEngine } from "./brick-engine";
 import type { BrickCensusHold } from "./brick-census.wgsl";
-import { BrickPresentation } from "./brick-present";
+import { BrickPresentation, brickPresentFullDefault } from "./brick-present";
 import { BrickDetail, type BrickDetailSpec } from "./brick-detail";
 import { BrickDetailSkin, type BrickSkinSpec } from "./brick-detail-skin";
 import type { GPUDetailSurface } from "../../core/method-contract";
@@ -80,6 +80,8 @@ export interface BrickSolverOptions {
   readonly skin?: BrickSkinSpec;
   /** The water mesh's vertex capacity (the scene's brickPools.mesh); absent, the renderer's grid rule. */
   readonly surfaceVertices?: number;
+  /** The presentation's h block pool (the scene's brickPools.present); absent, brickPresentBlocks' rule. */
+  readonly presentBlocks?: number;
 }
 
 /** Whether `scene` differs from `running` in its solid voxels alone (each other field the same object, or the same
@@ -171,7 +173,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     if (options.setup.boundary) this.boundary = options.setup.boundary;
     const s = options.setup, h = s.h_m;
     this.fluidDomain = { origin_m: s.origin_m, cellSize_m: [h, h, h], dimensions: s.lattice };
-    this.denseLevelSetVolumeSource = { vertexPhi: presentation.vertexPhi, contourVertexPhi: true, cellFill: { params: presentation.fillParams, dir: engine.buffer("dir"), pool: engine.buffer("phi") }, surfaceBlocks: presentation.surfaceBlocks,
+    this.denseLevelSetVolumeSource = { brickPhi: presentation.phiSource, contourVertexPhi: true, cellFill: { params: presentation.fillParams, dir: engine.buffer("dir"), pool: engine.buffer("phi") }, surfaceBlocks: presentation.surfaceBlocks,
       ...(options.surfaceVertices !== undefined ? { surfaceVertexCapacity: options.surfaceVertices } : {}), cellSize_m: [h, h, h] };
     this.info = { ...this.makeInfo(), submittedTime_s: 0, completedTime_s: 0, encodedSteps: 0, pipelineGraph: "brick" };
     const device = engine.device, o = s.origin_m;
@@ -219,7 +221,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
       ...(s.staticMask ? { staticMask: s.staticMask } : {}), ...(s.staticsDeferred ? { staticsDeferred: true } : {}), ...(s.terrain ? { terrain: s.terrain } : {}), ...(s.boundary ? { boundary: s.boundary } : {}),
       ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}),
     });
-    const presentation = await BrickPresentation.create(engine, options.farPhi_m, options.setup.presentCells);
+    const presentation = await BrickPresentation.create(engine, options.farPhi_m, options.setup.presentCells, true, true, brickPresentFullDefault(), options.presentBlocks);
     const details: BrickDetail[] = [];
     let skin: BrickDetailSkin | undefined;
     try {
