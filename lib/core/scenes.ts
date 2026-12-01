@@ -1973,12 +1973,19 @@ export const SCENE_CATALOG: readonly SceneDefinition[] = Object.freeze([
     // against an *unchanged camera*, and a stress scene that reframed itself
     // could not discharge it. The factory composes the blocking layout itself,
     // so unlike the hero above there is nothing to append here.
-    build: () => createHeroGardenHoseStressScene({
-      recordMultiplier: HERO_GARDEN_STRESS_MAXIMUM_MULTIPLIER,
-      detailCellSize_m: HERO_GARDEN_POND_CELL_M,
-      water: true,
-      pondTank: true,
-    }),
+    build: () => {
+      const scene = createHeroGardenHoseStressScene({
+        recordMultiplier: HERO_GARDEN_STRESS_MAXIMUM_MULTIPLIER,
+        detailCellSize_m: HERO_GARDEN_POND_CELL_M,
+        water: true,
+        pondTank: true,
+      });
+      // Brick engine pools (2026-12-01), 1.5x the peaks of the authored 20 s (F 8197, C 379, K 4989, particles 1104227;
+      // 384x256x288 cells). The rule's particles (75045233, three times the boot's seeds) wanted a 7.2 GB parts buffer,
+      // over the device's 4 GB (brick-buffer-limits.test.ts). The setup raises k to the terrain's cut bricks, here f.
+      scene.fluid.brickPools = { f: 12296, c: 569, b: 16, k: 7484, particles: 1656341 };
+      return scene;
+    },
     buildAt: (lattice: SceneLattice) => createHeroGardenHoseStressScene({
       recordMultiplier: HERO_GARDEN_STRESS_MAXIMUM_MULTIPLIER,
       ...lattice,

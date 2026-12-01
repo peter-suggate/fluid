@@ -27,7 +27,10 @@ test("fitted pond increases water resolution fourfold while preserving the set a
   assert.equal(scene.container.height_m, 0.8);
   assert.equal(scene.container.height_m * scene.container.fillFraction,
     before.container.height_m * before.container.fillFraction);
-  assert.deepEqual(scene.fluid, before.fluid);
+  const { brickPools, ...fluid } = scene.fluid;
+  assert.deepEqual(fluid, before.fluid);
+  assert.deepEqual(brickPools, { f: 12296, c: 569, b: 16, k: 7484, particles: 1656341 },
+    "the fourfold tank authors its brick pools from the measured 20 s peak, inside the device's buffer limit");
   assert.deepEqual(scene.terrain, before.terrain);
   assert.deepEqual(scene.scenery, before.scenery);
   assert.deepEqual(scene.backdrop, before.backdrop);

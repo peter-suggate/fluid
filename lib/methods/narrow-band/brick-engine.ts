@@ -401,6 +401,33 @@ export function uploadWords(queue: GPUQueue, buffer: GPUBuffer, offsetBytes: num
   if (body < data.length) queue.writeBuffer(buffer, offsetBytes + 4 * body, data, body, data.length - body);
 }
 
+/** The engine's buffers that its layout sizes, in words, as allocate makes them (the lane buffers are the stage set's
+ * and the solver's `buffers`; the static, source and boot buffers follow the scene's mask, drops and liquid). */
+export function brickLayoutBufferWords(L: BrickLayout): [string, number][] {
+  return [["set", L.set.words], ["dir", L.dir.words], ["args", ARGS.WORDS], ["vel", L.poolWords.vel], ["phi", L.poolWords.phi], ["pres", L.poolWords.pres],
+    ["cut", L.poolWords.cut], ["parts", L.partsWords], ["xfer", L.xferWords], ["census", brickCensusBuffers(L).census]];
+}
+
+/** The largest buffer a device holds and binds whole as storage: every engine buffer is one binding. */
+export const brickBufferLimit = (limits: Pick<GPUSupportedLimits, "maxBufferSize" | "maxStorageBufferBindingSize">): number =>
+  Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+
+/** The buffers (name, words) over `limit` bytes, as "name N GB". */
+export function brickBuffersOver(buffers: Iterable<readonly [string, number]>, limit: number): string[] {
+  const out: string[] = [];
+  for (const [name, words] of buffers) if (4 * Math.max(words, 4) > limit) out.push(`${name} ${(4 * words / 1e9).toFixed(2)} GB`);
+  return out;
+}
+
+/** Fails, naming each buffer and the capacity that sizes the largest ones, when any is over the device's limit: a
+ * WebGPU device refuses such a buffer, and the scene's pools are authored from its measured peak instead (2026-12-01:
+ * hero-garden-hose-x10's rule-sized particles, 75045233, wanted a 7.2 GB parts buffer). */
+export function assertBrickBuffersFit(label: string, L: BrickLayout, buffers: Iterable<readonly [string, number]>, limits: Pick<GPUSupportedLimits, "maxBufferSize" | "maxStorageBufferBindingSize">): void {
+  const limit = brickBufferLimit(limits), over = brickBuffersOver(buffers, limit);
+  if (over.length) throw new Error(`Brick engine: ${label}'s ${over.join(", ")} exceed the device's ${(limit / 1e9).toFixed(2)} GB buffer limit `
+    + `(pools f ${L.cap.f}, c ${L.cap.c}, k ${L.cap.k}, particles ${L.cap.particles}, t ${L.cap.t}); author scene.fluid.brickPools from the scene's measured peak`);
+}
+
 /** The static binding the kernels are built from: the mask's words and walls, the terrain's columns in the walls
  * (BrickStaticWalls: they follow the mask's words in `solid`). Terrain without a mask, or deferred, fails explicitly. */
 function brickStaticBinding(o: Pick<BrickEngineOptions, "staticMask" | "terrain" | "boundary" | "staticsDeferred">): BrickStaticMaskBinding | undefined {
@@ -647,6 +674,8 @@ export class BrickEngine {
     const solverFor = (cuts?: false) => options.solver(layout, { ...(options.bodies ? { bodies: { frame_m: options.bodies.frame_m, h_m: options.bodies.h_m, density_kg_m3: options.bodies.density_kg_m3 } } : {}), ...(cuts === false ? { cuts } : {}), ...(stages.deep16 ? { deep16: true } : {}) });
     const solver = solverFor(kPlain || !deferred ? undefined : false);
     validatePressureSolver(solver);
+    // Every buffer the pools size, before any compile: one over the device's limit fails here, by name.
+    assertBrickBuffersFit(options.label ?? "the scene", layout, [...brickLayoutBufferWords(layout), ...Object.entries(solver.buffers), ...Object.entries(stages.buffers)], device.limits);
     // The boot's candidates (an f-long list): tiered, bootTieredSet's bricks and page-only keys; all-h, bootBricks.
     const boot = stages.tiered === true ? options.bootSet ?? bootTieredSet(options) : { bricks: bootBricks(options), pages: [] };
     const initial = boot.bricks;
@@ -829,6 +858,7 @@ export class BrickEngine {
   private allocate(initial: readonly number[]) {
     const L = this.layout, d = this.device, U = GPUBufferUsage;
     const make = (name: string, words: number, usage = 0) => {
+      assertBrickBuffersFit(this.options.label ?? "the scene", L, [[name, words]], d.limits);
       const b = d.createBuffer({ label: `nb-brick.${name}`, size: 4 * Math.max(words, 4), usage: U.STORAGE | U.COPY_SRC | U.COPY_DST | usage });
       this.buffers.set(name, b); return b;
     };

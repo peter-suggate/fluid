@@ -8,9 +8,12 @@
 // brick-kernel-expansion.test.ts holds that shape on the CPU, and this runs the compiler.
 //
 // A kernel's compiled size follows its text's structure (the physics and layout switches: surface tension, viscosity,
-// APIC, statics, bodies, sources, an open top or sides, detail), not its baked sizes, so by default one scene of each
-// distinct switch set compiles (the first in catalog order). NB_CATALOG_COMPILE=all compiles every catalog scene the
-// brick engine runs; NB_CATALOG_COMPILE=<id>,<id> those scenes. GPU only.
+// APIC, statics, bodies, sources, an open top or sides, padding, detail), not its baked sizes. By default one scene a
+// switch value compiles: walking the catalog in order, a scene compiles when its document holds a switch value no
+// compiled scene has yet (sceneSwitches, read from the document, so only those scenes pay the brick setup). Every
+// value is then compiled at least once, in a few scenes and a few minutes; the full catalog held the GPU lock for
+// 29 minutes (46 switch sets of 30 s each, after 7 minutes of setups; lane W2, 2026-12-01). NB_CATALOG_COMPILE=all
+// compiles every catalog scene the brick engine runs; NB_CATALOG_COMPILE=<id>,<id> those scenes. GPU only.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resolve } from "node:path";
@@ -20,43 +23,55 @@ import type { GPUQuality } from "../../core/gpu-quality";
 import { resolveMethodValues } from "../../core/method-contract";
 import { sceneDocument } from "../../core/scene-definition";
 import { SCENE_CATALOG } from "../../core/scenes";
+import { sceneLatticeDimensions } from "../../core/scene-lattice-dimensions";
+import { sceneHasTerrain } from "../../core/terrain";
 import { requiredFluidDeviceLimits } from "../../core/webgpu-device-limits";
 import { managedGPUDevice } from "../../core/gpu-compilation-manager";
 import { createProcessRetainedDawnGPU } from "../../harness/node-dawn-provider";
 import { brickEngineGaps } from "./brick-method";
-import { brickSceneSetup } from "./brick-scene";
 import type { BrickNBFlipSolver } from "./brick-solver";
 import "../index";
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
 const METHOD = "uniform-narrow-band-flip";
 
-/** The catalog scenes the brick engine runs, with the switch set that shapes their kernels' text. */
-function brickCatalog() {
-  const method = getMethod(METHOD), out: { id: string; signature: string; scene: ReturnType<typeof sceneDocument>; quality: GPUQuality; values: ReturnType<typeof resolveMethodValues> }[] = [];
+type CatalogScene = { id: string; scene: ReturnType<typeof sceneDocument>; quality: GPUQuality; values: ReturnType<typeof resolveMethodValues> };
+
+/** A scene's kernel switches, as "name=value", from its document and method values alone (no brick setup). */
+function sceneSwitches(scene: ReturnType<typeof sceneDocument>, values: Readonly<Record<string, unknown>>): string[] {
+  const f = scene.fluid, c = scene.container, cells = sceneLatticeDimensions(scene);
+  const boundary = scene.solidBoundary !== undefined && scene.solidBoundary.collision !== "voxels";
+  return Object.entries({
+    tension: (f.surfaceTension_N_m ?? 0) > 0, viscous: (f.dynamicViscosity_Pa_s ?? 0) > 0, apic: values.particleTransfer, detail: values.detailPolicy,
+    bodies: (scene.rigidBodies?.length ?? 0) > 0, sources: (f.scheduledDrops?.length ?? 0) > 0 || f.inflow !== undefined,
+    top: c.top, openWorld: c.walls === "none", terrain: sceneHasTerrain(scene), boundary, voxels: (scene.solidVoxels?.length ?? 0) > 0 && !boundary,
+    padded: cells.some(n => n % 32 !== 0),
+  }).map(([k, v]) => `${k}=${String(v)}`);
+}
+
+/** The catalog scenes the brick engine runs: every one (`all`), those named, or by default the first in catalog order
+ * to hold each switch value (sceneSwitches). */
+function brickCatalog(pick: string | undefined): CatalogScene[] {
+  const method = getMethod(METHOD), out: CatalogScene[] = [], seen = new Set<string>(), named = pick && pick !== "all" ? new Set(pick.split(",")) : undefined;
   for (const definition of SCENE_CATALOG) {
+    if (named && !named.has(definition.id)) continue;
     let scene: ReturnType<typeof sceneDocument>;
     try { scene = sceneDocument(definition); } catch { continue; }
     const profile = definition.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
     const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
+    const switches = sceneSwitches(scene, values);
+    if (!pick && switches.every(v => seen.has(v))) continue;
     if (brickEngineGaps(scene, values).length) continue;
-    const s = brickSceneSetup(scene, values).setup!;
-    const signature = JSON.stringify({
-      tension: s.surfaceTension_N_m > 0, viscous: s.viscosity_Pa_s > 0, apic: values.particleTransfer, bodies: (scene.rigidBodies?.length ?? 0) > 0,
-      statics: s.staticMask ? (s.staticsDeferred ? "deferred" : s.terrain ? "terrain" : s.boundary ? "boundary" : "mask") : "none",
-      sources: s.sources !== undefined, openTop: s.openTop === true, openSides: s.openSides === true, padded: s.box !== undefined,
-      detail: values.detailPolicy,
-    });
-    out.push({ id: definition.id, signature, scene, quality, values });
+    switches.forEach(v => seen.add(v));
+    out.push({ id: definition.id, scene, quality, values });
   }
   return out;
 }
 
-test("brick catalog compile (GPU): every brick scene's pipelines build (one scene a kernel switch set; NB_CATALOG_COMPILE=all for all)", GPU, async t => {
-  const all = brickCatalog(), pick = process.env.NB_CATALOG_COMPILE;
-  const seen = new Set<string>();
-  const scenes = pick === "all" ? all : pick ? all.filter(s => pick.split(",").includes(s.id)) : all.filter(s => !seen.has(s.signature) && seen.add(s.signature));
+test("brick catalog compile (GPU): the brick scenes' pipelines build (one scene a kernel switch value; NB_CATALOG_COMPILE=all for all)", GPU, async t => {
+  const scenes = brickCatalog(process.env.NB_CATALOG_COMPILE);
   assert.ok(scenes.length > 0, "the catalog holds brick scenes");
+  t.diagnostic(`compiling ${scenes.length} scenes: ${scenes.map(s => s.id).join(", ")}`);
   const dawn = await import(pathToFileURL(process.env.WEBGPU_NODE_MODULE ?? resolve("node_modules/webgpu/index.js")).href);
   Object.assign(globalThis, dawn.globals);
   const adapter = await createProcessRetainedDawnGPU(dawn, ["backend=metal"]).requestAdapter();
