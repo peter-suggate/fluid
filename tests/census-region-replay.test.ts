@@ -58,7 +58,7 @@ function tank(drop: boolean, steps: number): SceneDescription {
 test("a replayed deep COLD region publishes its classification bit for bit", gpu, async () => {
   await withUniformDevice("census region replay", async device => {
     const steps = 32, scene = tank(true, steps);
-    const solver = await createUniformSolver(device, scene, getSceneDefinition(BULK_REST_TANK_ID).methodProfile?.overrides ?? {});
+    const solver = await createUniformSolver(device, scene, { ...getSceneDefinition(BULK_REST_TANK_ID).methodProfile?.overrides, engine: "uniform" });
     try {
       for (let step = 1; step <= steps; step++) await advanceUniform(solver, step * scene.numerics.fixedDt_s);
       const s = solver as unknown as { mixedDynamic: Census; mixedCensusPolicy: UniformMixedDynamicPolicy };
@@ -111,7 +111,7 @@ type Ownership = { counts: GPUBuffer; adoptionTargets: { topology: GPUBuffer; su
 test("a repeated build leaves the live ownership the generation it would adopt", gpu, async () => {
   await withUniformDevice("census repeated build", async device => {
     const steps = 24, scene = tank(false, steps);
-    const solver = await createUniformSolver(device, scene, getSceneDefinition(BULK_REST_TANK_ID).methodProfile?.overrides ?? {});
+    const solver = await createUniformSolver(device, scene, { ...getSceneDefinition(BULK_REST_TANK_ID).methodProfile?.overrides, engine: "uniform" });
     try {
       const s = solver as unknown as { mixedBuilder: Builder; mixedFrame: { ownership: Ownership }; mixedDynamic: Census };
       const b = s.mixedBuilder.level, live = s.mixedFrame.ownership, N = s.mixedDynamic.ownership.capacity.tiles;

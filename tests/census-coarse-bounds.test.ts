@@ -41,7 +41,7 @@ test("classifyCoarse's spread face bounds give the serial loop's census bit for 
     await withUniformDevice("census coarse bounds", async device => {
       const scene = createUniformTroughScene("dam-break");
       scene.fluid.tiers = { ...scene.fluid.tiers, start: "census" };
-      const solver = await createUniformSolver(device, scene, {});
+      const solver = await createUniformSolver(device, scene, { engine: "uniform" });
       try {
         const c = (solver as unknown as { mixedDynamic: Classifier }).mixedDynamic;
         assert.ok(c.serialCoarse, "the reference is compiled");
