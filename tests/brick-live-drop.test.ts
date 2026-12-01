@@ -11,6 +11,7 @@ import { getSceneDefinition } from "../lib/core/scenes";
 import { resolveMethodValues } from "../lib/core/method-contract";
 import { uniformNarrowBandMethod as method } from "../lib/methods/uniform/uniform-narrow-band-method";
 import { createBrickSolver } from "../lib/methods/narrow-band/brick-method";
+import { BrickPresentation } from "../lib/methods/narrow-band/brick-present";
 import { brickDropRefusal, type BrickSceneSetup } from "../lib/methods/narrow-band/brick-scene";
 import { brickLiveDrop } from "../lib/methods/narrow-band/brick-source";
 import { withUniformDevice } from "./helpers/uniform-geometric";
@@ -25,9 +26,16 @@ test("brick engine: a ball dropped into the running dam is in the field the next
     const dt = method.effectiveStep_s?.(scene, values) ?? scene.numerics.fixedDt_s!;
     const solver = await createBrickSolver(device, scene, values, quality), e = solver.brickEngine;
     const setup = (solver as unknown as { options: { setup: BrickSceneSetup } }).options.setup, h = setup.h_m;
+    // The liquid's volume in cells: a plain presentation (smooth off), the tier authority's own surface. The drawn
+    // copy's C1 tricubic (77895309) rounds a 4h surface and is no volume of the physics (2026-12-01: it read the ball's
+    // step as 94.9 of 113.1 cells).
+    let plain: BrickPresentation | undefined;
     const volume = async () => {
       await e.fence();
-      const tex = await solver.brickPresentation.fill(), [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
+      const o = (solver as unknown as { options: { farPhi_m: number; setup: { presentCells?: readonly number[] } } }).options;
+      plain ??= await BrickPresentation.create(e, o.farPhi_m, o.setup.presentCells ?? e.layout.lattice, true, false);
+      const enc0 = device.createCommandEncoder(); plain.encode(enc0); device.queue.submit([enc0.finish()]);
+      const tex = await plain.fill(), [w, hgt, dep] = [tex.width, tex.height, tex.depthOrArrayLayers], bpr = Math.ceil(4 * w / 256) * 256;
       const buf = device.createBuffer({ size: bpr * hgt * dep, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       const enc = device.createCommandEncoder(); enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: hgt }, [w, hgt, dep]); device.queue.submit([enc.finish()]);
       await buf.mapAsync(GPUMapMode.READ); const f = new Float32Array(buf.getMappedRange().slice(0)); buf.unmap(); buf.destroy();
@@ -70,6 +78,6 @@ test("brick engine: a ball dropped into the running dam is in the field the next
       const edit = await solver.editFluid({ operation: "add", shape: "ball", center_m: whole, radius_m: cells[0] * h });
       assert.equal(edit.accepted, false);
       await run(2);
-    } finally { solver.destroy(); }
+    } finally { plain?.destroy(); solver.destroy(); }
   }, ["subgroups"]);
 });
