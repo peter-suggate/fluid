@@ -1148,7 +1148,9 @@ fn lodSegment(k1:u32,k2:u32){
   let i=lodVertex(k1);let j=lodVertex(k2);
   if(!lodBad){lodAttach(i,j);lodAttach(j,i);}
 }
-fn lodAir(base:vec3i,q:vec3i)->bool{return latticeValue(base+q)<0.5;}
+// The LOD reads lodCoarseValue alone: a coarse block's lattice points are off the halo planes and the floor, where
+// latticeValue is its clamp (the same < 0.5), and each read site inlines brickPhiAt (fewer sites, a small compile).
+fn lodAir(base:vec3i,q:vec3i)->bool{return lodCoarseValue(base+q)<0.5;}
 // A face marched at h: 4 x 4 squares, corners in cycle order (i,j), (i+1,j), (i+1,j+1), (i,j+1); side k joins corner
 // k to corner k + 1. Two crossed sides make one segment; four (a saddle) cut off each air corner with its two sides.
 fn lodFineFace(base:vec3i,a:u32,s:u32){
@@ -1173,13 +1175,14 @@ fn lodFineFace(base:vec3i,a:u32,s:u32){
 }
 // A face between coarse cubes: its boundary cycle (0,0) -> (4,0) -> (4,4) -> (0,4), each of its four edges in h
 // steps where split; each crossing into air pairs with the next crossing along the cycle.
-fn lodCoarseFace(base:vec3i,a:u32,s:u32,flags:u32){
+fn lodCoarseFace(base:vec3i,a:u32,s:u32,flags:u32,corners:ptr<function,array<f32,8>>){
   let b=(a+1u)%3u;let c=(a+2u)%3u;let ea=lodAxis(a);let eb=lodAxis(b);let ec=lodAxis(c);
   let plane=ea*(4*i32(s));
   var start=array<vec3i,4>(plane,plane+4*eb,plane+4*eb+4*ec,plane+4*ec);
   var dir=array<vec3i,4>(eb,ec,-eb,-ec);var axis=array<u32,4>(b,c,b,c);
   var keys:array<u32,16>;var into:array<bool,16>;var n=0u;
-  var p=start[0];var pAir=lodAir(base,p);
+  // The cycle's start is the coarse cube's corner a * s (its value in corners, MC order).
+  let o=vec3u(ea)*s;var p=start[0];var pAir=(*corners)[array<u32,8>(0u,1u,3u,2u,4u,5u,7u,6u)[o.x+2u*o.y+4u*o.z]]<0.5;
   for(var e=0u;e<4u;e++){
     // The cube edge's index: its axis and the sides of the other two at its lower end.
     let lo=min(start[e],start[(e+1u)%4u]);let x=axis[e];
@@ -1197,9 +1200,9 @@ fn lodCoarseFace(base:vec3i,a:u32,s:u32,flags:u32){
 fn lodSurfaceVertex(base:vec3i,key:u32,corners:ptr<function,array<f32,8>>,dims:vec3f)->SurfaceVertex{
   let q=vec3i(i32(key&7u),i32((key>>3u)&7u),i32((key>>6u)&7u));let x=(key>>9u)&3u;let coarse=(key&2048u)!=0u;
   let a=base+q;let b=a+lodAxis(x)*select(1,4,coarse);
-  var va=0.0;var vb=0.0;
-  if(coarse){va=lodCoarseValue(a);vb=lodCoarseValue(b);}else{va=latticeValue(a);vb=latticeValue(b);}
-  return crossing(0u,1u,vec3f(a),vec3f(b),va,vb,vec3f(base),4.0,corners,dims);
+  var v=array<f32,2>();
+  for(var e=0u;e<2u;e++){let raw=lodCoarseValue(select(a,b,e==1u));v[e]=select(clamp(raw,0.0,1.0),raw,coarse);}
+  return crossing(0u,1u,vec3f(a),vec3f(b),v[0],v[1],vec3f(base),4.0,corners,dims);
 }
 fn lodNext(i:u32,prev:u32)->u32{let l=lodLinks[i];let x=l&0xffffu;return select(x,l>>16u,x==prev);}
 // A bad cube (more than 64 crossings, or a crossing without two segments) fails the mesh loudly: the allocator is
@@ -1215,7 +1218,8 @@ fn polygoniseTransitionMain(@builtin(global_invocation_id) gid:vec3u){
   let entry=activeCubes[capacity-1u-gid.x];
   let base=vec3i(i32(entry.x&0xffffu),i32(entry.y&0xfffu),i32(entry.x>>16u));let flags=entry.y>>12u;
   lodCount=0u;lodBad=false;
-  for(var f=0u;f<6u;f++){if((flags&(1u<<f))!=0u){lodFineFace(base,f>>1u,f&1u);}else{lodCoarseFace(base,f>>1u,f&1u,flags);}}
+  var corners=lodCoarseCube(base);
+  for(var f=0u;f<6u;f++){if((flags&(1u<<f))!=0u){lodFineFace(base,f>>1u,f&1u);}else{lodCoarseFace(base,f>>1u,f&1u,flags,&corners);}}
   for(var i=0u;i<lodCount;i++){if((lodLinks[i]>>16u)==0xffffu){lodBad=true;}}
   if(lodBad){atomicAdd(&drawArgs.vertexAllocator,LOD_FAIL);return;}
   if(lodCount==0u){return;}
@@ -1232,24 +1236,26 @@ fn polygoniseTransitionMain(@builtin(global_invocation_id) gid:vec3u){
   let fitted=u32(clamp(i32(usable)-i32(slot),0,i32(3u*triangles)));
   if(fitted>0u){atomicAdd(&drawArgs.vertexCount,fitted);}
   emitSlot=slot;emitLimit=usable;
-  var corners=lodCoarseCube(base);let dims=u.gridInfo.xyz;
+  let dims=u.gridInfo.xyz;
   seen=vec2u(0u);
   for(var s=0u;s<lodCount;s++){
     if(((seen[s>>5u]>>(s&31u))&1u)!=0u){continue;}
-    var prev=0xffffu;var at=s;var n=0u;var sum=vec3f(0.0);var normal=vec3f(0.0);
-    loop{seen[at>>5u]|=1u<<(at&31u);n++;let v=lodSurfaceVertex(base,lodKeys[at],&corners,dims);sum+=v.position.xyz;normal+=v.normal.xyz;let next=lodNext(at,prev);prev=at;at=next;if(at==s||n>LOD_MAXV){break;}}
-    let first=lodSurfaceVertex(base,lodKeys[s],&corners,dims);
-    if(n==3u){
-      let second=lodNext(s,0xffffu);let third=lodNext(second,s);
-      emitTriangle(first,lodSurfaceVertex(base,lodKeys[second],&corners,dims),lodSurfaceVertex(base,lodKeys[third],&corners,dims));
-      continue;
-    }
-    let centre=SurfaceVertex(vec4f(sum/f32(n),1.0),vec4f(normalize(normal),0.0));
-    var last=first;prev=0xffffu;at=s;
-    for(var k=0u;k<n;k++){
+    var prev=0xffffu;var at=s;var n=0u;
+    loop{seen[at>>5u]|=1u<<(at&31u);n++;let next=lodNext(at,prev);prev=at;at=next;if(at==s||n>LOD_MAXV){break;}}
+    // One walk with one vertex site and one triangle site (inlined crossing()s made the Metal compile run for minutes):
+    // a loop longer than three sums its n vertices for the centre, then goes round again (n + 1 vertices) fanning
+    // about it; a loop of three is one triangle.
+    var sum=vec3f(0.0);var normal=vec3f(0.0);var centre:SurfaceVertex;var first:SurfaceVertex;var last:SurfaceVertex;
+    for(var i=select(0u,n,n==3u);i<2u*n+1u;i++){
+      if(i==n){prev=0xffffu;at=s;if(n!=3u){centre=SurfaceVertex(vec4f(sum/f32(n),1.0),vec4f(normalize(normal),0.0));}}
+      let v=lodSurfaceVertex(base,lodKeys[at],&corners,dims);
       let next=lodNext(at,prev);prev=at;at=next;
-      var v=first;if(at!=s){v=lodSurfaceVertex(base,lodKeys[at],&corners,dims);}
-      emitTriangle(centre,last,v);last=v;
+      if(i<n){sum+=v.position.xyz;normal+=v.normal.xyz;continue;}
+      let k=i-n;var hub=centre;var emit=k>0u;
+      if(n==3u){hub=first;emit=k==2u;}
+      if(emit){emitTriangle(hub,last,v);}
+      if(k==0u){first=v;}
+      last=v;
     }
   }
 }
