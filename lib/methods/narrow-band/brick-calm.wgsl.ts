@@ -208,7 +208,9 @@ const kernel = (L: BrickLayout, label: string, body: string, vel = false, cert =
   return { label, entry: label, code: resolveBox(L, code), bindings };
 };
 
-/** The slab velocity's shared helpers (brickCalmVelocityKernels). */
+/** The slab velocity's shared helpers (brickCalmVelocityKernels). Past the box is past the lattice (nbCVertex's rule,
+ * 242e7c4f; lane W3 2026-12-01): hvCorner reads far and hvLive is false past the box's walls (BOX_TOKEN), so a
+ * padded lattice's padding is no surface; an unpadded lattice's text is unchanged (the token resolves to NB_LATTICE). */
 const HV_WGSL = /* wgsl */`
 fn hvDt()->f32{return nbRingF(cfg.x,NB_RING_DT);}
 fn hvH()->f32{return nbRingF(cfg.x,NB_RING_H);}
@@ -223,14 +225,14 @@ fn hvOpen(T:vec3i,a:u32)->bool{var t=T;t[a]=0;return hvInBox(t)&&T[a]>0&&T[a]<hv
 // tile T's corner k (h): the C vertex (foCVertex's: PHI, far past the lattice, air where no page holds it)
 fn hvCorner(T:vec3i,k:u32)->f32{
   let v=T+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u));
-  if(any(v<vec3i(0))||any(4*v>NB_LATTICE)){return NB_PHI_FAR;}
+  if(any(v<vec3i(0))||any(4*v>${BOX_TOKEN})){return NB_PHI_FAR;}
   let q=nbCSlotOfPage(v>>vec3u(3u));if(q==NB_NONE){return NB_PHI_AIR_C;}
   return bitcast<f32>(phi[NB_PHI_C_PHI+NB_STRIDE*q+nbLocal(v)]);
 }
 fn hvCentre(T:vec3i)->f32{var m=0.0;for(var k=0u;k<8u;k++){m+=hvCorner(T,k);}return 0.125*m;}
 // vLive4: in the lattice, a corner (or so the centre) under 0
 fn hvLive(T:vec3i)->bool{
-  if(any(T<vec3i(0))||any(4*T>=NB_LATTICE)){return false;}
+  if(any(T<vec3i(0))||any(4*T>=${BOX_TOKEN})){return false;}
   var m=hvCorner(T,0u);for(var k=1u;k<8u;k++){m=min(m,hvCorner(T,k));}
   return m<0.0;
 }

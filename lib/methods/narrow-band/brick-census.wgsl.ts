@@ -1032,7 +1032,9 @@ fn xTileOf(cs:u32,i:u32)->vec3i{return 8*nbKeyCoord(nbCRec(cs,NB_REC_KEY))+vec3i
 /** The region words (RG) and the old deep pass (uniform-region-heat.ts rhDeep), for a module that binds dir and census
  * (array<u32>) and set (atomic). A region is the old 16h region: an octant of a C page, r = x | y << 1 | z << 2 of
  * its 4x4x4 tile block; its coordinate R = 2 page + octant. A region of no resident page in the lattice is not
- * stored (the old umTileKey of its first tile fails umKeyStored), and every loop over neighbours skips it. */
+ * stored (the old umTileKey of its first tile fails umKeyStored), and every loop over neighbours skips it.
+ * Past the box is past the lattice (nbTileInLattice's rule, 242e7c4f; lane W3 2026-12-01): rgInLattice's walls are the
+ * box's (BOX_TOKEN), so a region wholly in a padded lattice's padding holds no tile; unpadded, the text is unchanged. */
 const REGION = /* wgsl */`
 ${Object.entries(RG).map(([k, v]) => `const RG_${k}:u32=${v}u;`).join("")}
 const RG_REG:u32=${CENSUS.REG}u;const RG_HEAT4:u32=${CENSUS.HEAT4}u;const RG_TC:u32=${CENSUS.TC}u;
@@ -1040,7 +1042,7 @@ fn rgAt(cs:u32,r:u32)->u32{return ${CENSUS.STRIDE}u*cs+RG_REG+RG_WORDS*r;}
 fn rgCoord(cs:u32,r:u32)->vec3i{return 2*nbKeyCoord(nbCRec(cs,NB_REC_KEY))+vec3i(i32(r&1u),i32((r>>1u)&1u),i32(r>>2u));}
 // A region inside the lattice. A page beyond it (the reach ring across a closed wall) holds no lattice tile: its
 // regions are none of the heat's (no heat, tier, deep or count), as the old region lattice's.
-fn rgInLattice(R:vec3i)->bool{return all(R>=vec3i(0))&&all(16*R<NB_LATTICE);}
+fn rgInLattice(R:vec3i)->bool{return all(R>=vec3i(0))&&all(16*R<${BOX_TOKEN});}
 fn rgOf(R:vec3i)->u32{
   if(!rgInLattice(R)){return NB_NONE;}
   let cs=nbCSlotOfPage(R>>vec3u(1u));if(cs==NB_NONE){return NB_NONE;}
@@ -1877,7 +1879,7 @@ fn cdNormal4(v:array<f32,8>)->vec4f{
 // trilinear at v (weights (1 - c) exactly 1, the rest 0) is C's vertex T itself; with none, F's vertex.
 fn cdCornerPhi(T:vec3i)->f32{
   let v=4*T;
-  if(any(v<vec3i(0))||any(v>NB_LATTICE)){return NB_PHI_FAR*cH;}
+  if(any(v<vec3i(0))||any(v>${BOX_TOKEN})){return NB_PHI_FAR*cH;}
   var h=false;var c4=false;
   for(var k=0u;k<8u;k++){
     let q=T-vec3i(vec3u(k&1u,(k>>1u)&1u,k>>2u));

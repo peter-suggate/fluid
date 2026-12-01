@@ -45,10 +45,11 @@
  * - Open masks are all cells (no solids at M2, as the census's umCensusOpenCells): the reader is the support closure.
  * - Counters only where they feed a decision or a gate (HEAT_DEEP, HEAT_COLD); the diagnostic state words 9..15 drop.
  * - Regions are the lattice's (rgInLattice): a page beyond it (the reach ring across a closed wall) holds no lattice
- *   tile, and its regions take no heat, spread, deep or count, as the old region lattice had none there.
+ *   tile, and its regions take no heat, spread, deep or count, as the old region lattice had none there. Past the box's
+ *   walls is past the lattice (lane W3, 2026-12-01): a region wholly in a padded lattice's padding is none either.
  */
 import { BRICK_SOURCE_BINDING, BRICK_SOURCE_WGSL } from "./brick-source.wgsl";
-import { ARGS, BrickLayout, LIST } from "./brick-abi";
+import { ARGS, BOX_TOKEN, BrickLayout, LIST } from "./brick-abi";
 import { brickCalmCertSchedule } from "./brick-calm.wgsl";
 import type { BrickBodiesFrame } from "./bodies-binding.wgsl";
 import { CFG, type BrickBinding, type BrickKernel } from "./brick-kernel";
@@ -171,7 +172,7 @@ fn rhInterior(cs:u32,i:u32)->bool{
   }}
   workgroupBarrier();${BRICK_DEEP && lean ? `
   // The corners, the even vertices and then the odd, each half only while the region is not already hollow.
-  {let o=xTileOf(cs,rgTile(r,0u));let n=clamp((NB_LATTICE+vec3i(3))/4-o,vec3i(0),vec3i(4));
+  {let o=xTileOf(cs,rgTile(r,0u));let n=clamp((${BOX_TOKEN}+vec3i(3))/4-o,vec3i(0),vec3i(4));
    for(var b=0u;b<2u;b++){
      if(lane==0u){hStop=atomicLoad(&hHollow);}
      if(workgroupUniformLoad(&hStop)!=0u){break;}
@@ -306,6 +307,12 @@ fn rhLevel(at:u32)->f32{
   // COLD (RG_TIER 0) and still (RH_STILL: nothing triggered, the still test held) and none of those pages has an F
   // child: the C record's COLD class bit, which setLists turns into STILL (off C_ACT) on a page with no F child that
   // is not entering.
+  // Past the box is past the lattice (lane W3, 2026-12-01, as 242e7c4f's tiles): the deep pass's walls are the box's
+  // (BOX_TOKEN; NB_LATTICE where the box is the lattice, the text unchanged). A region wholly past the box's walls is
+  // past a closed wall (rsBeyond 1, rgInLattice false), and a face on or past the box's plane is the wall's 0 (rsFace).
+  // regionHeat's interior bit takes a region's corners up to the box's plane, not the lattice's. Before, a padded box
+  // wall's page never went DEEP: its hood's straddling region read corners past the box (far: not interior), and the
+  // region wholly past it was a lattice region with no interior bit (brick-deep-hold.test.ts, the padded lake).
   const regionStill = censusKernel(L, "regionStill", [CFG, setRW, lean ? dirPlainRW : dirRW, velRO, phiRO, censusRW], SHARED + /* wgsl */`
 var<workgroup> wgGo:u32;
 var<workgroup> wgWarm:atomic<u32>;${BRICK_DEEP ? `
@@ -316,7 +323,7 @@ var<workgroup> wgError16:atomic<u32>;
 var<workgroup> wgSpeed16:atomic<u32>;
 // Region R beyond the lattice: 0 inside, 1 past a closed wall, 2 past an open side${L.openTop || L.openSides ? "" : " (none here)"}.
 fn rsBeyond(R:vec3i)->u32{
-  let lo=R<vec3i(0);let hi=16*R>=NB_LATTICE;
+  let lo=R<vec3i(0);let hi=16*R>=${BOX_TOKEN};
   if(!any(lo)&&!any(hi)){return 0u;}${L.openTop ? `
   if(hi.y){return 2u;}` : ""}${L.openSides ? `
   if(lo.x||hi.x||lo.z||hi.z){return 2u;}` : ""}
@@ -325,7 +332,7 @@ fn rsBeyond(R:vec3i)->u32{
 // U along a at tile T's lower face (m/s), cs the slot of T's page (nbCSlotOfPage(T / 8), the caller's lookup); a face
 // on the lattice's upper plane is the closed wall's, 0.
 fn rsFace(T:vec3i,a:u32,cs:u32)->f32{
-  if(4*T[a]>=NB_LATTICE[a]){return 0.0;}
+  if(4*T[a]>=${BOX_TOKEN}[a]){return 0.0;}
   if(cs==NB_NONE){return 3.0e38;}
   let q=vec3u(T&vec3i(7));
   return vel[NB_VEL_C_U0+NB_STRIDE*(cs+a*NB_CCAP)+(q.x|(q.y<<3u)|(q.z<<6u))];

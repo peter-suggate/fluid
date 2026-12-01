@@ -312,3 +312,78 @@ test("deep hold (GPU): the flat lake at rest and with its drop hold DEEP pages b
     } finally { e.destroy(); }
   });
 });
+
+// Past the box as past the lattice (lane W3, 2026-12-01): a padded lake (its x walls at 0 and 48 in a 64-wide lattice,
+// half a page short of the storage edge) holds DEEP pages at its box wall as at its storage edge. The deep hold's region
+// words read the regions 16 cells wide from the lattice's 0, so the box wall's page (x 32..63) holds the box's last
+// region (32..47) and a region wholly past it (48..63). Each read past the box: the interior bit took that page's
+// corners up to the lattice's plane (NB_PHI_FAR past the box: never interior), the region wholly past the box was a
+// lattice region (its hood bit 0, not a closed wall's), and the BULK16 test read faces past the wall. So no page of the
+// box wall's column was ever DEEP, while the storage edge's column (a region past the lattice is a closed wall's) was.
+// Now regions, corners and faces stop at the box's walls.
+test("deep hold: past the box as past the lattice in the region words, the census's corner and the calm columns' slab velocity (padded text; unpadded unchanged)", async () => {
+  const { BOX_TOKEN } = await import("./brick-abi");
+  const { brickCensusKernels } = await import("./brick-census.wgsl");
+  const { brickCalmVelocityKernels } = await import("./brick-calm.wgsl");
+  const opts = { lattice: [32, 32, 32] as const, f: 125, c: 8, b: 0, k: 0, particles: 1024, calm: true };
+  const P = new BrickLayout({ ...opts, box: [24, 16, 24] }), U = new BrickLayout({ ...opts });
+  const kernels = (L: BrickLayout) => ([...Object.values(brickRegionHeatSchedule(L, {}).kernels), ...Object.values(brickCensusKernels(L)), ...Object.values(brickCalmVelocityKernels(L))] as unknown[])
+    .filter((k): k is { label: string; code: string } => typeof (k as { code?: unknown })?.code === "string");
+  const padded = kernels(P), plain = kernels(U), code = (label: string) => padded.find(k => k.label === label)!.code;
+  for (const k of padded) assert.ok(!k.code.includes(BOX_TOKEN), `${k.label}: token unresolved`);
+  for (const k of plain) assert.ok(!k.code.includes("NB_BOX") && !k.code.includes(BOX_TOKEN), `${k.label}: an unpadded kernel names the box`);
+  // A region wholly past the box holds no tile (rgInLattice), the interior bit's corners stop at the box's plane, and the
+  // deep pass's regions past it are past a closed wall, its faces on and past the box's plane the wall's 0.
+  for (const label of ["regionHeat", "regionSpread", "regionStill", "certError"]) assert.match(code(label), /fn rgInLattice\(R:vec3i\)->bool\{return all\(R>=vec3i\(0\)\)&&all\(16\*R<NB_BOX\);\}/, label);
+  assert.match(code("regionHeat"), /let n=clamp\(\(NB_BOX\+vec3i\(3\)\)\/4-o,vec3i\(0\),vec3i\(4\)\);/);
+  assert.match(code("regionStill"), /let lo=R<vec3i\(0\);let hi=16\*R>=NB_BOX;/);
+  assert.match(code("regionStill"), /fn rsFace\(T:vec3i,a:u32,cs:u32\)->f32\{\n  if\(4\*T\[a\]>=NB_BOX\[a\]\)\{return 0\.0;\}/);
+  // censusDecide's corner reads far past the box, as nbCVertex and nbFVertex do (242e7c4f).
+  assert.match(code("censusDecide"), /fn cdCornerPhi\(T:vec3i\)->f32\{\n  let v=4\*T;\n  if\(any\(v<vec3i\(0\)\)\|\|any\(v>NB_BOX\)\)\{return NB_PHI_FAR\*cH;\}/);
+  // The calm columns' slab velocity: a corner past the box is far and a tile past it is not live, as past the lattice.
+  for (const label of ["hfAdvect", "hfTransfer", "hfExtend"]) {
+    assert.match(code(label), /if\(any\(v<vec3i\(0\)\)\|\|any\(4\*v>NB_BOX\)\)\{return NB_PHI_FAR;\}/, label);
+    assert.match(code(label), /fn hvLive\(T:vec3i\)->bool\{\n  if\(any\(T<vec3i\(0\)\)\|\|any\(4\*T>=NB_BOX\)\)\{return false;\}/, label);
+  }
+  // Unpadded, the same rules at the lattice (the text before the box: NB_WALL_BOX resolves to NB_LATTICE).
+  const plainCode = (label: string) => plain.find(k => k.label === label)!.code;
+  assert.match(plainCode("regionHeat"), /all\(16\*R<NB_LATTICE\)/);
+  assert.match(plainCode("hfExtend"), /any\(4\*T>=NB_LATTICE\)\)\{return false;\}/);
+});
+
+test("deep hold (GPU): a padded lake's box wall holds DEEP pages as its storage edge does (the regions past the box are past a closed wall)", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  await withUniformDevice("deep hold padded", async device => {
+    const method = getMethod(METHOD), definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
+    (scene.fluid.initialHeightField as { amplitude_m: number }).amplitude_m = 0;
+    (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+    // A small lake (64 x 64 in x and z, 128 cells tall, the surface 24 cells into its third page, the open top's headroom above):
+    // two page columns in x, the box wall's and the storage edge's, each a page's hood from the other.
+    const cell = scene.voxelDomain.finestCellSize_m;
+    scene.container = { ...scene.container, width_m: 48 * cell, height_m: 128 * cell, depth_m: 64 * cell };
+    (scene.fluid.initialHeightField as { baseHeight_m: number }).baseHeight_m = 88 * cell;
+    delete (scene.fluid as { brickPools?: unknown }).brickPools;
+    const profile = definition.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
+    const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
+    const { setup: s, gaps } = brickSceneSetup(scene, values);
+    assert.ok(s, gaps.join("; "));
+    assert.deepEqual([s.lattice[0], s.lattice[2]], [64, 64]); assert.deepEqual([s.box?.[0], s.box?.[2]], [48, 64]);
+    const e = await BrickEngine.create(device, {
+      lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2,
+      capacities: s.capacities, liquid: s.liquid, initial: s.initial, ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}),
+      solver: compositeMGPCG(), stages: fluidStagesAt(true), values, label: "deep-hold-padded", particles: { bandDepth: s.particleBandDepth },
+      fluid: { density_kg_m3: s.density_kg_m3, viscosity_Pa_s: s.viscosity_Pa_s, surfaceTension_N_m: s.surfaceTension_N_m },
+    });
+    try {
+      // The heat fades in 30 heads and the dwell takes 30 more (the rest test's 2 x dwell).
+      e.advance(2 * DEEP_HOLD.dwell + 6); await e.assertHealthy(); await e.fence();
+      const x = await snapshot(e), L = e.layout;
+      const column = (px: number) => [...x.pages].filter(([k, cs]) => (k & 1023) === px && (x.dir[L.dir.crec + 32 * cs + REC.CLASS]! & F_CLASS.DEEP) !== 0)
+        .map(([k]) => `${(k >>> 10) & 1023},${(k >>> 20) & 1023}`).sort();
+      const edge = column(0), wall = column(1);
+      console.log(`padded lake: DEEP pages (y,z) at the storage edge [${edge.join(" ")}], at the box wall [${wall.join(" ")}]`);
+      assert.ok(edge.length > 0, "the storage edge's column holds DEEP pages");
+      assert.deepEqual(wall, edge, "the box wall's column holds the storage edge's DEEP pages");
+    } finally { e.destroy(); }
+  });
+});
