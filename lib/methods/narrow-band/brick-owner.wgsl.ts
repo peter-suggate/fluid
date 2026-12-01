@@ -88,7 +88,11 @@ export const RESOLVED_OWNER_KERNELS: readonly string[] = [];
 export const resolvedOwnerKernel = <K extends { readonly label: string; readonly code: string }>(k: K): K => ({ ...k, code: resolvedOwnerReads(k.label, k.code) });
 
 const ownerCode = (n: BrickOwnerNames) => /* wgsl */`
-fn nbTileInLattice(t:vec3i)->bool{return all(t>=vec3i(0))&&all(4*t<NB_LATTICE);}
+// A tile past the walls (a lattice padded to whole pages past the container's box) is no tile, as one past the
+// lattice (b44ef043's census rule): the padding's tiles sit in a page, so without this a vertex on the box plane took
+// the past-box tile's 4h interpolant (nbVertexRead4) where the storage edge's vertex is F's, and the padded dam's box
+// wall filled at half the storage edge's rate (lane W2, 2026-12-01).
+fn nbTileInLattice(t:vec3i)->bool{return all(t>=vec3i(0))&&all(4*t<NB_WALL_BOX);}
 fn nbTileIndex(t:vec3i)->u32{let q=vec3u(t&vec3i(7));return q.x|(q.y<<3u)|(q.z<<6u);}
 fn nbTileOwnerH(t:vec3i)->bool{
   if(!nbTileInLattice(t)){return false;}
@@ -130,15 +134,17 @@ fn nbVertexCoarse(v:vec3i)->vec3i{
   return nbVertexRead4(v);
 }
 fn nbVertexOwnerH(v:vec3i)->bool{return nbVertexCoarse(v).x<0;}
-// The C vertex at tile coordinate T (h vertex 4T): NB_PHI_FAR outside the lattice; NB_PHI_AIR_C (16 h, the old stored
+// The C vertex at tile coordinate T (h vertex 4T): NB_PHI_FAR outside the lattice or past the box; NB_PHI_AIR_C (16 h, the old stored
 // far air, box-independent) where no page holds it.
 fn nbCVertex(T:vec3i)->f32{
-  if(any(T<vec3i(0))||any(4*T>NB_LATTICE)){return NB_PHI_FAR;}
+  if(any(T<vec3i(0))||any(4*T>NB_WALL_BOX)){return NB_PHI_FAR;}
   let cs=nbCSlotOfPage(T>>vec3u(3u));if(cs==NB_NONE){return NB_PHI_AIR_C;}
   return bitcast<f32>(${n.phi}[NB_PHI_C_PHI+NB_STRIDE*cs+nbTileIndex(T)]);
 }
 ${n.view ? "fn nbFPhiBase(s:u32)->u32{return select(NB_PHI_F_PHI,NB_PHI_F_PHI1,(nbFRec(s,NB_REC_CLASS)&NB_CLASS_NEAR_SOLID)!=0u);}" : "fn nbFPhiBase(s:u32)->u32{return NB_PHI_F_PHI;}"}
+// Past the box F's vertex is NB_PHI_FAR, as past the lattice: a ring brick behind the wall holds no level set.
 fn nbFVertex(v:vec3i)->f32{
+  if(any(v>NB_WALL_BOX)){return NB_PHI_FAR;}
   let s=nbFSlotOfBrick(v>>vec3u(3u));if(s>=NB_SEAM){return NB_PHI_AIR_C;}
   return bitcast<f32>(${n.phi}[nbFPhiBase(s)+NB_STRIDE*s+nbLocal(v)]);
 }

@@ -1,6 +1,6 @@
 // The tier-resolving readers (brick-owner.wgsl.ts, brick-abi.md §2.5) on the
 // GPU against a CPU oracle of the same rules, on an engine whose CMASK makes
-// a block of tiles 4h-owned, with known C corners and C faces. GPU only.
+// a block of tiles 4h-owned, with known C corners and C faces (GPU); and the padded box form of the readers (CPU).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BRICK_CELLS, BRICK_STRIDE, CMASK_WORDS, PHI_AIR_C, brickAbiWGSL, phiFar } from "./brick-abi";
@@ -216,3 +216,12 @@ ${brickOwnerWGSL()}
     e.destroy();
   });
 });
+
+test("brick owner: past a padded box, tiles are no tiles and vertices read far, as past the lattice (the box's walls once)", () => {
+  const padded = brickOwnerWGSL({ phi: "phi", vel: "vel", box: "NB_BOX" }), plain = brickOwnerWGSL({ phi: "phi", vel: "vel" });
+  assert.ok(padded.includes("fn nbTileInLattice(t:vec3i)->bool{return all(t>=vec3i(0))&&all(4*t<NB_BOX);}"), "a tile past the box is no 4h authority");
+  assert.ok(padded.includes("if(any(T<vec3i(0))||any(4*T>NB_BOX)){return NB_PHI_FAR;}"), "a C vertex past the box reads far");
+  assert.ok(padded.includes("fn nbFVertex(v:vec3i)->f32{\n  if(any(v>NB_BOX)){return NB_PHI_FAR;}"), "an F vertex past the box reads far");
+  assert.ok(plain.includes("all(4*t<NB_LATTICE)") && !plain.includes("NB_BOX"), "an unpadded lattice reads as before");
+});
+

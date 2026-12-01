@@ -295,8 +295,9 @@ const V_EXT4_WGSL = /* wgsl */`
 fn x4At(cs:u32,region:u32,j:u32,a:u32)->u32{return cs*${2 * 512 * 3 * 3}u+region*4608u+9u*j+3u*a;}
 fn x4Load(cs:u32,region:u32,j:u32,a:u32)->vec3f{let i=x4At(cs,region,j,a);return vec3f(fext4[i],fext4[i+1u],fext4[i+2u]);}
 fn x4Store(cs:u32,region:u32,j:u32,a:u32,s:vec3f){let i=x4At(cs,region,j,a);fext4[i]=s.x;fext4[i+1u]=s.y;fext4[i+2u]=s.z;}
-// The C slot of tile T's page, where a page of the lattice's faces holds it (the vertex-row pages included).
-fn x4Slot(T:vec3i)->u32{if(any(T<vec3i(0))||any(4*T>NB_LATTICE)){return NB_NONE;}return fgTileCSlot(T);}
+// The C slot of tile T's page, where a page of the lattice's faces holds it (the vertex-row pages included), up to the
+// box's plane as up to the lattice's: a tile past the walls has no extension stencil.
+fn x4Slot(T:vec3i)->u32{if(any(T<vec3i(0))||any(4*T>NB_WALL_BOX)){return NB_NONE;}return fgTileCSlot(T);}
 // umTileSupport bit 1: lDilate's frame-plan dilation (FT_DIST bit 12). A tile no F slot holds runs that
 // dilation's z pass here over the y pass's kept pairs (FT_DB bits 12..13 of an F tile, DIL4 bits 29..30 of an
 // absent one; none where no page holds the tile).
