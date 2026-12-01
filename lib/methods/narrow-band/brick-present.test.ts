@@ -205,14 +205,39 @@ async function classifier(device: GPUDevice, p: BrickPresentation, cells: readon
   const stub = device.createTexture({ size: [1, 1, 1], dimension: "3d", format: "r32float", usage: GPUTextureUsage.TEXTURE_BINDING });
   // Two pipelines: one on the densified vertices (the texture path every other source takes), one on the sparse
   // vertices as the solver binds them (brickPhi): their meshes must be the same, bit for bit.
+  // A third, lod, contours the sparse vertices under the surface LOD (coarse blocks at 4h, transitions to h): its mesh
+  // must close where the h mesh closes. The bit-for-bit pair runs at h (setSurfaceLod(false)).
   const water = new RasterWaterPipeline(device, "rgba8unorm", uniform, bodies), sparse = new RasterWaterPipeline(device, "rgba8unorm", uniform, bodies);
-  await water.initialize(); await sparse.initialize();
+  const lod = new RasterWaterPipeline(device, "rgba8unorm", uniform, bodies);
+  sparse.setSurfaceLod(false); lod.setSurfaceLod(true);
+  await water.initialize(); await sparse.initialize(); await lod.initialize();
   const words = new Float32Array(108), [nx, ny, nz] = cells as [number, number, number];
   words.set([nx * h_m, ny * h_m, nz * h_m, 0], 12); words.set([nx, ny, nz, 1], 20);
   device.queue.writeBuffer(uniform, 0, words);
   // A capacity over any of these meshes (the comparison needs every triangle).
   water.setVolume(stub, { vertexPhi: p.vertexPhi ?? await p.densify(), contourVertexPhi: true, surfaceBlocks: p.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h_m, h_m, h_m] });
   sparse.setVolume(stub, { brickPhi: p.phiSource, contourVertexPhi: true, surfaceBlocks: p.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h_m, h_m, h_m] });
+  lod.setVolume(stub, { brickPhi: p.phiSource, contourVertexPhi: true, surfaceBlocks: p.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h_m, h_m, h_m] });
+  // The open edges of a mesh (welded at 1e-3 h): edges of non-degenerate triangles used once, and those used over twice.
+  const openEdges = (v: Float32Array) => {
+    const tol = 1e-3 * h_m, q = 1e-2 * h_m, cells = new Map<string, number[]>(), pts: number[] = [], id = new Int32Array(v.length / 8);
+    for (let i = 0; i < id.length; i++) {
+      const x = v[8 * i]!, y = v[8 * i + 1]!, z = v[8 * i + 2]!, cx = Math.round(x / q), cy = Math.round(y / q), cz = Math.round(z / q);
+      let found = -1;
+      for (let a = -1; a <= 1 && found < 0; a++) for (let b = -1; b <= 1 && found < 0; b++) for (let c = -1; c <= 1 && found < 0; c++)
+        for (const j of cells.get(`${cx + a},${cy + b},${cz + c}`) ?? []) if (Math.abs(pts[3 * j]! - x) < tol && Math.abs(pts[3 * j + 1]! - y) < tol && Math.abs(pts[3 * j + 2]! - z) < tol) { found = j; break; }
+      if (found < 0) { found = pts.length / 3; pts.push(x, y, z); const k = `${cx},${cy},${cz}`; (cells.get(k) ?? cells.set(k, []).get(k)!).push(found); }
+      id[i] = found;
+    }
+    const count = new Map<number, number>(), n = pts.length / 3;
+    for (let t = 0; t < id.length / 3; t++) {
+      const a = id[3 * t]!, b = id[3 * t + 1]!, c = id[3 * t + 2]!;
+      if (a === b || b === c || a === c) continue;
+      for (const [i, j] of [[a, b], [b, c], [c, a]] as const) { const k = Math.min(i, j) * n + Math.max(i, j); count.set(k, (count.get(k) ?? 0) + 1); }
+    }
+    let once = 0, over = 0; for (const c of count.values()) { if (c === 1) once++; else if (c > 2) over++; }
+    return { once, over };
+  };
   const fingerprint = (w: Uint32Array, stride: number) => {
     let a = 0, b = 0, c = 0;
     for (let i = 0; i < w.length; i += stride) {
@@ -222,6 +247,7 @@ async function classifier(device: GPUDevice, p: BrickPresentation, cells: readon
     }
     return `${w.length / stride} ${a} ${b} ${c}`;
   };
+  let lodSaved = 0;
   const extract = async (classify: "full" | "blocks", w = water) => {
     const enc = device.createCommandEncoder(); w.encodeDenseSurfaceExtractionForQA(enc, nx, ny, nz, classify); device.queue.submit([enc.finish()]);
     const m = await w.readDenseSurfaceExtractionForQA();
@@ -236,13 +262,22 @@ async function classifier(device: GPUDevice, p: BrickPresentation, cells: readon
       assert.deepEqual(blocks, full, `${name}: the block scan's crossing cubes and triangles are the full scan's`);
       // The sparse read meets FAR, F and BLOCK words alone (presentReach; a C word reads NaN): the same mesh.
       assert.deepEqual(sparseBlocks, full, `${name}: on the sparse vertices (brickPhi), the block scan's mesh is the texture's`);
+      // The LOD mesh: as closed as the h mesh (its only open edges the box's, the same count), no edge over two triangles.
+      const enc = device.createCommandEncoder(); lod.encodeDenseSurfaceExtractionForQA(enc, nx, ny, nz, "blocks"); device.queue.submit([enc.finish()]);
+      const m = await lod.readDenseSurfaceExtractionForQA(), h = await water.readDenseSurfaceExtractionForQA();
+      assert.equal(m.vertexAllocator, m.vertexCount, `${name}: the LOD mesh fits`);
+      const open = openEdges(m.vertices), reference = openEdges(h.vertices);
+      assert.deepEqual(open, reference, `${name}: the LOD mesh's open edges are the h mesh's (transitions close)`);
+      lodSaved = Math.max(lodSaved, h.vertexCount - m.vertexCount);
       return full.cubes;
     },
-    destroy() { water.destroy(); sparse.destroy(); uniform.destroy(); bodies.destroy(); stub.destroy(); },
+    /** The most vertices the LOD saved on a copy. */
+    get lodSaved() { return lodSaved; },
+    destroy() { water.destroy(); sparse.destroy(); lod.destroy(); uniform.destroy(); bodies.destroy(); stub.destroy(); },
   };
 }
 
-interface Tally { kinds?: number[]; steps: number; presented: number; freed: number; moved: number; claimed: number; fIn: number; fOut: number; hfIn: number; hfOut: number; listV: number; bricks: number; closed: number; boxed: number; contours: number; cubes: number; blocks?: number; blockCap?: number }
+interface Tally { kinds?: number[]; steps: number; presented: number; freed: number; moved: number; claimed: number; fIn: number; fOut: number; hfIn: number; hfOut: number; listV: number; bricks: number; closed: number; boxed: number; contours: number; cubes: number; lodSaved?: number; blocks?: number; blockCap?: number }
 
 /** Step `steps`, copying both presentations after each presented step and comparing them bit for bit. */
 async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickPresentation, list: BrickPresentation, steps: number,
@@ -262,7 +297,7 @@ async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickP
       assert.equal(r.volume[0], 0, `${name} step ${k}: ${r.volume[0]} fill texels differ from presentVolume's (first at ${where(r.volume[1], cmp.reference.volume)})`);
       assert.equal(r.shown[0], 0, `${name} step ${k}: ${r.shown[0]} shown words differ from the full rewrite (first brick ${r.shown[1]})`);
       t.presented++;
-      if (contour && (k % o.contour!.every === 0 || k === steps)) { t.contours++; t.cubes = Math.max(t.cubes, await contour.run(`${name} step ${k}`)); }
+      if (contour && (k % o.contour!.every === 0 || k === steps)) { t.contours++; t.cubes = Math.max(t.cubes, await contour.run(`${name} step ${k}`)); t.lodSaved = contour.lodSaved; }
       if (k > 0) t.listV += (await list.listSize())!;
       // the slots' moves since the last copy
       const next = (await list.slotKeys())!, prev = keys!;
@@ -304,7 +339,7 @@ async function run(name: string, device: GPUDevice, e: BrickEngine, full: BrickP
 const summary = (name: string, t: Tally) => `present list, ${name}: ${t.presented} copies over ${t.steps} steps bit-equal to the full rewrite, the fill to presentVolume's; ` +
   `pages claimed ${t.claimed}, freed ${t.freed}, moved ${t.moved}; F bricks in ${t.fIn}, out ${t.fOut}; HF entries ${t.hfIn}, leaves ${t.hfOut}; ` +
   `mean list ${(t.listV / t.steps).toFixed(0)} bricks of ${t.bricks}; closed cells zeroed ${t.closed}, liquid corners past the box ${t.boxed}; ` +
-  `block scan equal to the full scan on ${t.contours} copies (up to ${t.cubes} crossing cubes); h blocks at most ${t.blocks} of ${t.blockCap}; table FAR/C/F/BLOCK ${t.kinds?.join('/')}`;
+  `block scan equal to the full scan on ${t.contours} copies (up to ${t.cubes} crossing cubes; the LOD mesh closed, up to ${t.lodSaved} vertices fewer); h blocks at most ${t.blocks} of ${t.blockCap}; table FAR/C/F/BLOCK ${t.kinds?.join('/')}`;
 
 /** The small lake (3 x 3 pages, two liquid layers under one of air): deep C pages, the calm swell's 4h surface, a ball
  * falling into the middle page (F bricks and the seam about them) and a static pillar through the surface in an edge

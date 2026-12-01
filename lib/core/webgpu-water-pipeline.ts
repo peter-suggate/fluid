@@ -45,7 +45,7 @@ import { terrainContentStamp, terrainHeightAt, type TerrainDescription } from ".
 import { fluidOnlyRigidSceneShader, rigidBodyRaymarchShaderLibrary } from "./webgpu-rigid-raymarch";
 import { cameraApertureShaderLibrary } from "./webgpu-camera";
 import { SIMPLE_WATER_MURK_LENGTH_FRACTION, simpleWaterShadingWGSL, type SimpleWaterInterfaces } from "./simple-water-shading";
-import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, type DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
+import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, surfaceCoarseHeader, type DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
 import { marchingCubesLookupWGSL } from "./marching-cubes-lookup.wgsl";
 import { brickPhiWGSL } from "../methods/narrow-band/brick-present-phi.wgsl";
 import type { RenderFrameSeam } from "./render-frame-stages";
@@ -287,13 +287,24 @@ const uniformNormalLoopWGSL = (sample: string, head = "let q=clamp(center+vec3i(
  * the source is the brick presentation (DenseLevelSetVolumeConsumerSource.brickPhi). One compiled module serves both
  * sources: each load site of the vertex texture branches on w (a uniform word) to brickPhiAt. */
 const BRICK_FIELD_WGSL = "struct BrickField { cells:vec4u, phi:array<vec4u,8> }";
+/** The surface LOD (lodCoarseCube, polygoniseTransitionMain): a brick source's coarse surface blocks are contoured by
+ * 4h cubes with crack-free transitions to the h cubes about them. On by default; setWaterSurfaceLod(false), or
+ * NB_LOD3D=0 in a Node process, keeps every block at h (the reference): a pipeline takes it when made
+ * (RasterWaterPipeline.setSurfaceLod sets one's own). */
+let surfaceLod: boolean | undefined;
+export function waterSurfaceLod(): boolean {
+  return surfaceLod ??= !(typeof process !== "undefined" && process.env?.NB_LOD3D === "0");
+}
+export function setWaterSurfaceLod(on: boolean) { surfaceLod = on; }
 /** brickFieldWords: the source's BrickField words (zero for every source but the brick presentation): the cells and
  * the flag, then the store's first 32 words (brickPhi.params), the layout words brickPhiAt reads from the uniform. */
-export function brickFieldWords(brick: DenseLevelSetVolumeConsumerSource["brickPhi"]): Uint32Array<ArrayBuffer> {
+export function brickFieldWords(brick: DenseLevelSetVolumeConsumerSource["brickPhi"], lod = false): Uint32Array<ArrayBuffer> {
   const w = new Uint32Array(36);
   if (brick) {
     if (brick.params.length !== 32) throw new Error(`Water surface: the brick source's params hold ${brick.params.length} words, not 32`);
-    w.set([...brick.cells, 1], 0); w.set(brick.params, 4);
+    // The transition cubes pack base y in 12 bits (lodAppendTransition).
+    if (lod && brick.cells[1]! >= 4095) throw new Error(`Water surface: the surface LOD packs lattice y in 12 bits; the brick source is ${brick.cells[1]} cells high`);
+    w.set([...brick.cells, 1 | (lod ? 2 : 0)], 0); w.set(brick.params, 4);
   }
   return w;
 }
@@ -932,6 +943,7 @@ fn loadCubeCornersScaled(base: vec3i, scale: i32) -> array<f32, 8> {
 }
 fn loadCubeCorners(base: vec3i) -> array<f32, 8> { return loadCubeCornersScaled(base, 1); }
 
+
 // Must classify vertices exactly as polygoniseCube does: the polygonise pass
 // writes into per-thread blocks sized by this count, so a mismatch corrupts a
 // neighbouring thread's triangles.
@@ -1011,7 +1023,9 @@ fn polygoniseMain(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invo
     // and every crossing's normal stencil below.
     if (cubeScale == 1u) { uniformNormalCube(base); }
     if (uniformCubeMemo && (normalCube == 1u || normalCube == 3u)) { cubeMemo = normalCube; }
-    if(surfaceHasSolids()){value=loadSolidCube(base,i32(cubeScale));}
+    // A brick source's 4h cube (surface LOD): unclamped corners (lodCoarseCube).
+    if(brickFieldBound()&&cubeScale==4u){value=lodCoarseCube(base);}
+    else if(surfaceHasSolids()){value=loadSolidCube(base,i32(cubeScale));}
     else{value=loadCubeCornersScaled(base,i32(cubeScale));}
     cubeMemo = 0u;
     vertexCount = 3u * cubeTriangleCount(&value);
@@ -1042,6 +1056,202 @@ fn polygoniseMain(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invo
   // Section 3.8: the rendered surface is the classic marching-cubes mesh of
   // the density field's 0.5 isocontour.
   polygoniseCube(&p,&value,vec3f(base),f32(cubeScale),fieldDimensions);
+}
+
+// ---- Surface LOD (a brick source; brickField.cells.w bit 1) ----
+// A coarse block (the source's surface block key bit 30: it and its 26 neighbours C-native, so its field is the 4h
+// presentation's smooth interpolant) is contoured by one 4h cube an octant: lattice base 8K + 4o, its corners the h
+// scan's own lattice points 4 apart. A coarse cube's corner is lodCoarseValue, freeFieldCell's value without the
+// occupancy clamp: the clamp saturates past 2h, and a 4h edge's linear crossing between saturated corners is off by
+// up to half its length. Its side of 0.5 is the h value's (the same expression before the clamp).
+// Transitions (Cubical Marching Squares): a coarse cube with an h cube across a face or about an edge is a transition
+// cube. Every edge an h cube touches is split into its 4 h edges and every face an h cube lies across is marched at h,
+// with the h scan's values and crossings, so the coarse and h sides share each face's segments (marching squares with
+// the marching-cubes table's own face rule: below-0.5 corners are cut off alone). A face between two coarse cubes
+// pairs the crossings of its boundary cycle, h and 4h, by the same rule (each crossing into air with the next one).
+// The segments close into loops in the cube; a loop is fanned about its centroid.
+fn lodCoarseValue(p:vec3i)->f32{
+  // Coarse blocks lie off the halo planes and the floor: the cell is p - 1 (latticeValue's, freeFieldCell's).
+  let cell=p-vec3i(1);
+  if(u.gridInfo.w<1.5){
+    let dims=vec3i(u.gridInfo.xyz);
+    if(all(contourFieldDims()==vec3u(dims)+1u)){
+      var phi=0.0;for(var k=0u;k<8u;k++){phi+=contourFieldAt(cell+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
+      return 0.5-0.125*phi/(u.container.y/u.gridInfo.y);
+    }
+    return contourFieldAt(cell);
+  }
+  let samplesY = u.gridInfo.y;
+  let band = 4.0 * u.container.y / max(samplesY, 1.0);
+  return 0.5 - contourFieldAt(cell) / band;
+}
+fn lodCoarseCube(base:vec3i)->array<f32,8>{
+  let offsets = array<vec3i, 8>(
+    vec3i(0,0,0), vec3i(1,0,0), vec3i(1,1,0), vec3i(0,1,0),
+    vec3i(0,0,1), vec3i(1,0,1), vec3i(1,1,1), vec3i(0,1,1)
+  );
+  var value = array<f32, 8>();
+  for (var i = 0; i < 8; i += 1) { value[i] = lodCoarseValue(base + offsets[i] * 4); }
+  return value;
+}
+fn lodAxis(a:u32)->vec3i{return vec3i(select(0,1,a==0u),select(0,1,a==1u),select(0,1,a==2u));}
+// The cube at offset n (in cubes) from octant o of a coarse block: in an h block when it leaves the block toward a
+// neighbour whose mask bit is clear.
+fn lodCubeFine(o:vec3u,n:vec3i,mask:u32)->bool{
+  let q=vec3i(o)+n;
+  let d=select(vec3i(0),select(vec3i(-1),vec3i(1),q>vec3i(1)),(q<vec3i(0))|(q>vec3i(1)));
+  if(all(d==vec3i(0))){return false;}
+  let k=u32(d.x+1+3*(d.y+1)+9*(d.z+1));
+  return ((mask>>k)&1u)==0u;
+}
+// Bit 2a + s: face (axis a, side s) has h cubes across; bit 6 + 4a + sb + 2sc: the edge along axis a at side sb of
+// axis (a + 1) mod 3 and sc of (a + 2) mod 3 has an h cube about it.
+fn lodTransitionFlags(o:vec3u,mask:u32)->u32{
+  var f=0u;
+  for(var a=0u;a<3u;a++){
+    let ea=lodAxis(a);let eb=lodAxis((a+1u)%3u);let ec=lodAxis((a+2u)%3u);
+    if(lodCubeFine(o,-ea,mask)){f|=1u<<(2u*a);}
+    if(lodCubeFine(o,ea,mask)){f|=1u<<(2u*a+1u);}
+    for(var k=0u;k<4u;k++){
+      let nb=eb*(2*i32(k&1u)-1);let nc=ec*(2*i32(k>>1u)-1);
+      if(lodCubeFine(o,nb,mask)||lodCubeFine(o,nc,mask)||lodCubeFine(o,nb+nc,mask)){f|=1u<<(6u+4u*a+k);}
+    }
+  }
+  return f;
+}
+// Transition cubes go to the worklist's end (the mixed cubes' place, which a brick source's scan never uses): base x
+// and z in x, base y in y's low 12 bits and the flags above (the source's lattice is under 4096 high).
+fn lodAppendTransition(base:vec3i,flags:u32){
+  let slot=atomicAdd(&drawArgs.mixedCubeCount,1u);let capacity=arrayLength(&activeCubes);
+  if(slot<capacity){activeCubes[capacity-1u-slot]=vec2u(u32(base.x)|(u32(base.z)<<16u),u32(base.y)|(flags<<12u));}
+}
+// A crossing's key: its edge's local lower end q in [0, 4]^3 (3 bits an axis), the axis, and bit 11 for a 4h edge.
+fn lodKey(q:vec3i,axis:u32,coarse:bool)->u32{return u32(q.x)|(u32(q.y)<<3u)|(u32(q.z)<<6u)|(axis<<9u)|select(0u,2048u,coarse);}
+const LOD_MAXV=64u;
+var<private> lodKeys:array<u32,64>;
+var<private> lodLinks:array<u32,64>;
+var<private> lodCount:u32;
+var<private> lodBad:bool;
+fn lodVertex(key:u32)->u32{
+  for(var i=0u;i<lodCount;i++){if(lodKeys[i]==key){return i;}}
+  if(lodCount==LOD_MAXV){lodBad=true;return 0u;}
+  lodKeys[lodCount]=key;lodLinks[lodCount]=0xffffffffu;lodCount++;
+  return lodCount-1u;
+}
+fn lodAttach(i:u32,j:u32){
+  let l=lodLinks[i];
+  if((l&0xffffu)==0xffffu){lodLinks[i]=(l&0xffff0000u)|j;}
+  else if((l>>16u)==0xffffu){lodLinks[i]=(l&0xffffu)|(j<<16u);}
+  else{lodBad=true;}
+}
+fn lodSegment(k1:u32,k2:u32){
+  let i=lodVertex(k1);let j=lodVertex(k2);
+  if(!lodBad){lodAttach(i,j);lodAttach(j,i);}
+}
+fn lodAir(base:vec3i,q:vec3i)->bool{return latticeValue(base+q)<0.5;}
+// A face marched at h: 4 x 4 squares, corners in cycle order (i,j), (i+1,j), (i+1,j+1), (i,j+1); side k joins corner
+// k to corner k + 1. Two crossed sides make one segment; four (a saddle) cut off each air corner with its two sides.
+fn lodFineFace(base:vec3i,a:u32,s:u32){
+  let b=(a+1u)%3u;let c=(a+2u)%3u;let ea=lodAxis(a);let eb=lodAxis(b);let ec=lodAxis(c);
+  let plane=ea*(4*i32(s));
+  var air=0u;
+  for(var j=0;j<5;j++){for(var i=0;i<5;i++){if(lodAir(base,plane+eb*i+ec*j)){air|=1u<<u32(i+5*j);}}}
+  for(var j=0;j<4;j++){for(var i=0;i<4;i++){
+    let at=u32(i+5*j);
+    let corner=vec4u((air>>at)&1u,(air>>(at+1u))&1u,(air>>(at+6u))&1u,(air>>(at+5u))&1u);
+    let q=plane+eb*i+ec*j;
+    var side=array<u32,4>(lodKey(q,b,false),lodKey(q+eb,c,false),lodKey(q+ec,b,false),lodKey(q,c,false));
+    var crossed=0u;var n=0u;
+    for(var k=0u;k<4u;k++){if(corner[k]!=corner[(k+1u)%4u]){crossed|=1u<<k;n++;}}
+    if(n==2u){
+      var first=0xffffffffu;
+      for(var k=0u;k<4u;k++){if((crossed&(1u<<k))!=0u){if(first==0xffffffffu){first=k;}else{lodSegment(side[first],side[k]);}}}
+    }else if(n==4u){
+      for(var k=0u;k<4u;k++){if(corner[k]==1u){lodSegment(side[(k+3u)%4u],side[k]);}}
+    }
+  }}
+}
+// A face between coarse cubes: its boundary cycle (0,0) -> (4,0) -> (4,4) -> (0,4), each of its four edges in h
+// steps where split; each crossing into air pairs with the next crossing along the cycle.
+fn lodCoarseFace(base:vec3i,a:u32,s:u32,flags:u32){
+  let b=(a+1u)%3u;let c=(a+2u)%3u;let ea=lodAxis(a);let eb=lodAxis(b);let ec=lodAxis(c);
+  let plane=ea*(4*i32(s));
+  var start=array<vec3i,4>(plane,plane+4*eb,plane+4*eb+4*ec,plane+4*ec);
+  var dir=array<vec3i,4>(eb,ec,-eb,-ec);var axis=array<u32,4>(b,c,b,c);
+  var keys:array<u32,16>;var into:array<bool,16>;var n=0u;
+  var p=start[0];var pAir=lodAir(base,p);
+  for(var e=0u;e<4u;e++){
+    // The cube edge's index: its axis and the sides of the other two at its lower end.
+    let lo=min(start[e],start[(e+1u)%4u]);let x=axis[e];
+    let edge=4u*x+u32(lo[(x+1u)%3u]/4)+2u*u32(lo[(x+2u)%3u]/4);
+    let split=(flags&(1u<<(6u+edge)))!=0u;
+    let steps=select(1,4,split);let len=select(4,1,split);
+    for(var k=0;k<steps;k++){
+      let next=p+dir[e]*len;let nextAir=lodAir(base,next);
+      if(nextAir!=pAir){keys[n]=lodKey(min(p,next),x,!split);into[n]=nextAir;n++;}
+      p=next;pAir=nextAir;
+    }
+  }
+  for(var k=0u;k<n;k++){if(into[k]){lodSegment(keys[k],keys[(k+1u)%n]);}}
+}
+fn lodSurfaceVertex(base:vec3i,key:u32,corners:ptr<function,array<f32,8>>,dims:vec3f)->SurfaceVertex{
+  let q=vec3i(i32(key&7u),i32((key>>3u)&7u),i32((key>>6u)&7u));let x=(key>>9u)&3u;let coarse=(key&2048u)!=0u;
+  let a=base+q;let b=a+lodAxis(x)*select(1,4,coarse);
+  var va=0.0;var vb=0.0;
+  if(coarse){va=lodCoarseValue(a);vb=lodCoarseValue(b);}else{va=latticeValue(a);vb=latticeValue(b);}
+  return crossing(0u,1u,vec3f(a),vec3f(b),va,vb,vec3f(base),4.0,corners,dims);
+}
+fn lodNext(i:u32,prev:u32)->u32{let l=lodLinks[i];let x=l&0xffffu;return select(x,l>>16u,x==prev);}
+// A bad cube (more than 64 crossings, or a crossing without two segments) fails the mesh loudly: the allocator is
+// pushed past any capacity, so the frame's diagnostics report a mesh overflow.
+const LOD_FAIL=0x40000000u;
+@compute @workgroup_size(64)
+fn polygoniseTransitionMain(@builtin(global_invocation_id) gid:vec3u){
+  udrInit();
+  let capacity=arrayLength(&activeCubes);
+  let tail=atomicLoad(&drawArgs.mixedCubeCount);let front=atomicLoad(&drawArgs.activeCubeCount);
+  if(gid.x>=tail){return;}
+  if(front+tail>capacity){if(gid.x==0u){atomicAdd(&drawArgs.vertexAllocator,LOD_FAIL);}return;}
+  let entry=activeCubes[capacity-1u-gid.x];
+  let base=vec3i(i32(entry.x&0xffffu),i32(entry.y&0xfffu),i32(entry.x>>16u));let flags=entry.y>>12u;
+  lodCount=0u;lodBad=false;
+  for(var f=0u;f<6u;f++){if((flags&(1u<<f))!=0u){lodFineFace(base,f>>1u,f&1u);}else{lodCoarseFace(base,f>>1u,f&1u,flags);}}
+  for(var i=0u;i<lodCount;i++){if((lodLinks[i]>>16u)==0xffffu){lodBad=true;}}
+  if(lodBad){atomicAdd(&drawArgs.vertexAllocator,LOD_FAIL);return;}
+  if(lodCount==0u){return;}
+  // Loops: a loop of three is one triangle, a longer one (or a two-vertex sliver) n about its centroid.
+  var seen=vec2u(0u);var triangles=0u;
+  for(var s=0u;s<lodCount;s++){
+    if(((seen[s>>5u]>>(s&31u))&1u)!=0u){continue;}
+    var prev=0xffffu;var at=s;var n=0u;
+    loop{seen[at>>5u]|=1u<<(at&31u);n++;let next=lodNext(at,prev);prev=at;at=next;if(at==s||n>LOD_MAXV){break;}}
+    triangles+=select(n,1u,n==3u);
+  }
+  let usable=arrayLength(&vertices)-arrayLength(&vertices)%3u;
+  let slot=atomicAdd(&drawArgs.vertexAllocator,3u*triangles);
+  let fitted=u32(clamp(i32(usable)-i32(slot),0,i32(3u*triangles)));
+  if(fitted>0u){atomicAdd(&drawArgs.vertexCount,fitted);}
+  emitSlot=slot;emitLimit=usable;
+  var corners=lodCoarseCube(base);let dims=u.gridInfo.xyz;
+  seen=vec2u(0u);
+  for(var s=0u;s<lodCount;s++){
+    if(((seen[s>>5u]>>(s&31u))&1u)!=0u){continue;}
+    var prev=0xffffu;var at=s;var n=0u;var sum=vec3f(0.0);var normal=vec3f(0.0);
+    loop{seen[at>>5u]|=1u<<(at&31u);n++;let v=lodSurfaceVertex(base,lodKeys[at],&corners,dims);sum+=v.position.xyz;normal+=v.normal.xyz;let next=lodNext(at,prev);prev=at;at=next;if(at==s||n>LOD_MAXV){break;}}
+    let first=lodSurfaceVertex(base,lodKeys[s],&corners,dims);
+    if(n==3u){
+      let second=lodNext(s,0xffffu);let third=lodNext(second,s);
+      emitTriangle(first,lodSurfaceVertex(base,lodKeys[second],&corners,dims),lodSurfaceVertex(base,lodKeys[third],&corners,dims));
+      continue;
+    }
+    let centre=SurfaceVertex(vec4f(sum/f32(n),1.0),vec4f(normalize(normal),0.0));
+    var last=first;prev=0xffffu;at=s;
+    for(var k=0u;k<n;k++){
+      let next=lodNext(at,prev);prev=at;at=next;
+      var v=first;if(at!=s){v=lodSurfaceVertex(base,lodKeys[at],&corners,dims);}
+      emitTriangle(centre,last,v);last=v;
+    }
+  }
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -1106,13 +1316,32 @@ fn extractBlocksMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_
     let entry=wid.y*${SURFACE_BLOCK_FOLD}u+(wid.x>>3u);var g=vec4u(0u);
     if(entry<surfaceBlocks[3]){
       let key=surfaceBlocks[${SURFACE_BLOCK_HEADER_WORDS}u+entry];let o=wid.x&7u;
-      g=vec4u(2u*vec3u(key&1023u,(key>>10u)&1023u,key>>20u)+vec3u(o&1u,(o>>1u)&1u,o>>2u),1u);
+      // A coarse block (key bit 30) under the surface LOD is extractCoarseMain's.
+      if((key&0x40000000u)==0u||!lodSurface()){g=vec4u(2u*vec3u(key&1023u,(key>>10u)&1023u,(key>>20u)&1023u)+vec3u(o&1u,(o>>1u)&1u,o>>2u),1u);}
     }
     surfaceBlockGroup=g;
   }
   let g=workgroupUniformLoad(&surfaceBlockGroup);
   if(g.w==0u){return;}
   denseClassifyGroup(g.xyz,local,lane);
+}
+// The surface LOD on: a brick source's (brickField.cells.w bit 1); solids clip the h scan's values (surfaceClipValue),
+// and the count-only benchmark counts h cubes.
+fn lodSurface()->bool{return (brickField.cells.w&2u)!=0u&&!surfaceHasSolids()&&!countOnly;}
+// The coarse blocks (surfaceCoarseHeader: the coarse list after the keys), a lane an octant: one 4h cube, or a
+// transition cube where an h cube lies across a face or about an edge (the block's 27-bit coarse mask). Its own
+// kernel, so the h scan (extractBlocksMain) keeps its registers and occupancy.
+@compute @workgroup_size(64)
+fn extractCoarseMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
+  udrInit();
+  if(!lodSurface()){return;}
+  let header=${SURFACE_BLOCK_HEADER_WORDS}u+(arrayLength(&surfaceBlocks)-2u*${SURFACE_BLOCK_HEADER_WORDS}u)/3u;
+  let i=(wid.y*${SURFACE_BLOCK_FOLD}u+wid.x)*64u+lane;let entry=i>>3u;
+  if(entry>=surfaceBlocks[header+3u]){return;}
+  let at=header+${SURFACE_BLOCK_HEADER_WORDS}u+2u*entry;let key=surfaceBlocks[at];let o=i&7u;
+  let g=2u*vec3u(key&1023u,(key>>10u)&1023u,(key>>20u)&1023u)+vec3u(o&1u,(o>>1u)&1u,o>>2u);
+  let base=vec3i(4u*g);let flags=lodTransitionFlags(g&vec3u(1u),surfaceBlocks[at+1u]);
+  if(flags!=0u){lodAppendTransition(base,flags);}else{var value=lodCoarseCube(base);classifyCubeValues(base,4u,&value);}
 }
 
 // Uniform Geometric: an exact test that a window of cubes holds no surface,
@@ -1637,15 +1866,17 @@ fn orderSurfaceWorklistMain(@builtin(local_invocation_index) index: u32) {
 // while it is consumed by dispatchWorkgroupsIndirect (WebGPU forbids a
 // writable-storage binding and indirect use in the same dispatch scope).
 export const extractionPrepareShader = /* wgsl */ `
-struct IndirectArgs { vertexCount: u32, instanceCount: u32, firstVertex: u32, firstInstance: u32, activeCubeCount: u32 }
+struct IndirectArgs { vertexCount: u32, instanceCount: u32, firstVertex: u32, firstInstance: u32, activeCubeCount: u32, vertexAllocator: u32, reservedAuthority: u32, meshGeneration: u32, mixedCubeCount: u32 }
 struct DispatchArgs { x: u32, y: u32, z: u32 }
 @group(0) @binding(0) var<storage, read> drawArgs: IndirectArgs;
 @group(0) @binding(1) var<storage, read> activeCubes: array<vec2u>;
-@group(0) @binding(2) var<storage, read_write> dispatchArgs: DispatchArgs;
+@group(0) @binding(2) var<storage, read_write> dispatchArgs: array<DispatchArgs, 2>;
 @compute @workgroup_size(1)
 fn prepareMain() {
   let activeTotal = min(drawArgs.activeCubeCount, arrayLength(&activeCubes));
-  dispatchArgs = DispatchArgs((activeTotal + ${EXTRACTION_POLYGONISE_WORKGROUP - 1}u) / ${EXTRACTION_POLYGONISE_WORKGROUP}u, 1u, 1u);
+  dispatchArgs[0] = DispatchArgs((activeTotal + ${EXTRACTION_POLYGONISE_WORKGROUP - 1}u) / ${EXTRACTION_POLYGONISE_WORKGROUP}u, 1u, 1u);
+  // The surface LOD's transition cubes (the worklist's end; a window scan has folded its mixed cubes in by now).
+  dispatchArgs[1] = DispatchArgs(min((drawArgs.mixedCubeCount + 63u) / 64u, 65535u), 1u, 1u);
 }
 `;
 
@@ -2538,6 +2769,11 @@ export class RasterWaterPipeline {
   private countOnlyPipelines = new Map<WaterSurfaceClassify, GPUComputePipeline>();
   private preparePipeline?: GPUComputePipeline;
   private polygonisePipeline?: GPUComputePipeline;
+  private transitionPipeline?: GPUComputePipeline;
+  private coarsePipeline?: GPUComputePipeline;
+  /** The surface LOD (waterSurfaceLod) for a brick source bound after this; setSurfaceLod before setVolume. */
+  private surfaceLod = waterSurfaceLod();
+  setSurfaceLod(on: boolean) { this.surfaceLod = on; }
   private surfaceFrontPipeline?: GPURenderPipeline;
   private surfaceBackPipeline?: GPURenderPipeline;
   private surfaceRearFrontPipeline?: GPURenderPipeline;
@@ -3024,6 +3260,8 @@ export class RasterWaterPipeline {
     compute("Ordering the surface worklist",{ label: "Order the liquid surface worklist", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "orderSurfaceWorklistMain" } },pipeline=>{this.orderWorklistPipeline=pipeline;});
     this.extractionModule = extract; this.extractionPipelineLayout = extractionPipelineLayout;
     compute("Building water surface mesh",{ label: "Polygonise surface cubes", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "polygoniseMain" } },pipeline=>{this.polygonisePipeline=pipeline;});
+    compute("Classifying coarse surface blocks",{ label: "Classify coarse surface blocks (surface LOD)", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "extractCoarseMain" } },pipeline=>{this.coarsePipeline=pipeline;});
+    compute("Building water surface transitions",{ label: "Polygonise surface LOD transitions", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "polygoniseTransitionMain" } },pipeline=>{this.transitionPipeline=pipeline;});
     compute("Preparing surface dispatch",{ label: "Prepare polygonise dispatch", layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.prepareLayout] }), compute: { module: prepare, entryPoint: "prepareMain" } },pipeline=>{this.preparePipeline=pipeline;});
     render("Rendering front water interfaces",surfaceDescriptor("Raster water front interfaces", WATER_INTERFACE_CULL_MODES.front),pipeline=>{this.surfaceFrontPipeline=pipeline;});
     render("Rendering back water interfaces",surfaceDescriptor("Raster water back interfaces", WATER_INTERFACE_CULL_MODES.back),pipeline=>{this.surfaceBackPipeline=pipeline;});
@@ -3189,6 +3427,13 @@ export class RasterWaterPipeline {
    * has zeroed the list's count word), a fixed launch shares the list out, a
    * workgroup a window at a time, then one workgroup puts the mixed cubes
    * last in the worklist. */
+  /** The surface LOD's transition cubes (polygoniseTransitionMain), after polygonise: a brick source's block scan. */
+  private dispatchTransitions(pass: GPUComputePassEncoder, classify: WaterSurfaceClassify) {
+    if (classify !== "blocks" || !this.levelSetSource?.brickPhi || !this.surfaceLod) return;
+    if (!this.transitionPipeline) throw new Error("Water surface: the surface LOD's transition pipeline is not ready");
+    pass.setPipeline(this.transitionPipeline); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!, 12);
+  }
+
   private dispatchDenseClassify(pass: GPUComputePassEncoder, nx: number, ny: number, nz: number, classify: WaterSurfaceClassify, countOnly: boolean, classifier?: GPUComputePipeline, collector?: GPUComputePipeline) {
     const pipeline = classifier ?? (countOnly ? this.countOnlyPipeline(classify)
       : classify === "windows" ? this.extractWindowsPipeline! : classify === "blocks" ? this.extractBlocksPipeline! : this.extractPipeline!);
@@ -3198,7 +3443,15 @@ export class RasterWaterPipeline {
       // The blocks describe the nodal field the full scan reads (its n + 1 vertices an axis), or none.
       const source = this.levelSetSource!, v = source.brickPhi ? source.brickPhi.cells.map(n => n + 1) : [source.vertexPhi!.width, source.vertexPhi!.height, source.vertexPhi!.depthOrArrayLayers];
       if (v[0] !== nx + 1 || v[1] !== ny + 1 || v[2] !== nz + 1) throw new Error(`Water surface: the listed blocks' vertex field is ${v.join("x")}, not the contour's ${nx + 1}x${ny + 1}x${nz + 1}`);
-      pass.setPipeline(pipeline); pass.dispatchWorkgroupsIndirect(blocks, 0); return;
+      pass.setPipeline(pipeline); pass.dispatchWorkgroupsIndirect(blocks, 0);
+      // The surface LOD's coarse blocks (extractCoarseMain), their own list and dispatch after the keys.
+      if (source.brickPhi && this.surfaceLod && !countOnly && !classifier) {
+        const keys = (blocks.size / 4 - 2 * SURFACE_BLOCK_HEADER_WORDS) / 3;
+        if (!Number.isInteger(keys)) throw new Error(`Water surface: the surface LOD reads a brick source's coarse block list (surfaceBlockWords), and its surface blocks hold ${blocks.size / 4} words`);
+        if (!this.coarsePipeline) throw new Error("Water surface: the surface LOD's coarse block pipeline is not ready");
+        pass.setPipeline(this.coarsePipeline); pass.dispatchWorkgroupsIndirect(blocks, 4 * surfaceCoarseHeader(keys));
+      }
+      return;
     }
     // The extraction reads a brick source inside presentReach's reach of its listed blocks (brickPhiWGSL reach).
     if (this.levelSetSource?.brickPhi) throw new Error(`Water surface: a brick source (brickPhi) is read inside its surface blocks' reach; the ${classify} scan reads past it`);
@@ -3259,6 +3512,7 @@ export class RasterWaterPipeline {
       pass.end();
       pass = encoder.beginComputePass({ label: "Polygonise water isosurface", timestampWrites: options?.timestampQuerySet ? { querySet: options.timestampQuerySet, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined });
       pass.setPipeline(polygoniser ?? this.polygonisePipeline); pass.setBindGroup(0, this.extractBindGroup); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer, 0);
+      this.dispatchTransitions(pass, classify);
     }
     pass.end();
     this.invalidateExtraction("QA extraction replaced the mesh");
@@ -3680,7 +3934,7 @@ export class RasterWaterPipeline {
     // A brick source binds its sparse vertices (30-32, 23) and the vertex textures' slots stand in (brickFieldBound).
     const brick = this.levelSetSource?.brickPhi;
     const contourField = brick ? this.fallbackField : this.levelSetSource?.contourVertexPhi ? this.levelSetSource.vertexPhi : this.volume;
-    if (this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 0, brickFieldWords(brick));
+    if (this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 0, brickFieldWords(brick, this.surfaceLod));
     if (this.extractLayout && this.volume && this.vertexBuffer && this.indirectBuffer && this.activeCubeBuffer && this.fallbackSparseControl && this.fallbackField && this.brickFieldBuffer && this.surfaceWindows) {
     const entries: GPUBindGroupEntry[] = [
       { binding: 0, resource: { buffer: this.uniformBuffer } }, { binding: 1, resource: (mixedSurface ? this.fallbackField : contourField!).createView({ dimension: "3d" }) }, { binding: 3, resource: { buffer: this.vertexBuffer } }, { binding: 4, resource: { buffer: this.indirectBuffer } }, { binding: 5, resource: { buffer: this.activeCubeBuffer } },
@@ -3839,6 +4093,7 @@ export class RasterWaterPipeline {
           compute.end();
           compute=encoder.beginComputePass({label:"Polygonise water isosurface"});
           compute.setPipeline(pipeline);compute.setBindGroup(0,group);compute.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!,0);
+          this.dispatchTransitions(compute, this.surfaceClassify);
         };
         this.dispatchDenseClassify(compute, nx, ny, nz, this.surfaceClassify, false);
         prepareAndPolygonise(this.polygonisePipeline,this.extractBindGroup);

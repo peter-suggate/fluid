@@ -85,7 +85,7 @@ import type { BrickEngine } from "./brick-engine";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
 import { BRICK_FILL_PARAM_WORDS, brickFillWGSL } from "./brick-present-fill.wgsl";
 import { BRICK_PHI_KIND, BRICK_PHI_PARAM_WORDS, BRICK_PHI_REACH, BRICK_PHI_SLOT_MASK, brickPhiWGSL } from "./brick-present-phi.wgsl";
-import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS } from "../../core/levelset-consumer-abi";
+import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, surfaceBlockWords, surfaceCoarseHeader } from "../../core/levelset-consumer-abi";
 
 const bricksPerAxis = (L: BrickLayout) => L.lattice.map(n => n >> 3) as unknown as readonly [number, number, number];
 
@@ -255,15 +255,20 @@ const WGSL_BLOCKS = (cells: readonly number[]) => /* wgsl */`
 const NB_PV:vec3i=vec3i(${coverVertices(cells).join(",")});
 const NB_PRESENT_CELLS:vec3i=vec3i(${cells.join(",")});
 const SB_FOLD:u32=${SURFACE_BLOCK_FOLD}u;
+// The coarse list's header (surfaceCoarseHeader: past every vertex brick's key), its entries after it.
+const SB_COARSE:u32=${surfaceCoarseHeader(coverVertices(cells).reduce((a, b) => a * b, 1))}u;
+const PRESENT_C_NATIVE:u32=0x40000000u;
 fn presentVIndex(b:vec3i)->u32{return u32(b.x+NB_PV.x*(b.y+NB_PV.y*b.z));}
 @group(0) @binding(0) var<storage,read> signs:array<u32>;
 @group(0) @binding(1) var<storage,read_write> blocks:array<atomic<u32>>;
 var<workgroup> pbCount:atomic<u32>;
 var<workgroup> pbBase:u32;
+var<workgroup> pbCoarseCount:atomic<u32>;
+var<workgroup> pbCoarseBase:u32;
 @compute @workgroup_size(4,4,4) fn presentBlocks(@builtin(global_invocation_id) g:vec3u,@builtin(local_invocation_index) lid:u32){
-  if(lid==0u){atomicStore(&pbCount,0u);}
+  if(lid==0u){atomicStore(&pbCount,0u);atomicStore(&pbCoarseCount,0u);}
   workgroupBarrier();
-  let K=vec3i(g);var listed=false;
+  let K=vec3i(g);var listed=false;var coarseBit=0u;var coarseMask=0u;
   if(all(K<NB_PV)){
     var c=signs[presentVIndex(K)]&3u;
     for(var k=0;k<27;k++){
@@ -278,9 +283,28 @@ var<workgroup> pbBase:u32;
     let hi=8*K+vec3i(8)>=NB_PRESENT_CELLS+vec3i(1);
     if(K.x==0||K.z==0||any(hi)){c|=2u;}
     listed=c==3u;
+    if(listed){
+      // The water's 4h cubes (webgpu-water-pipeline.ts, surface LOD): block N is coarse when N and its 26 neighbours
+      // are C-native (no F slot, all 4h-owned, no solid tile about them; presentVertices), N off the halo planes and
+      // the floor. The key's bit 30 is K's; the mask a bit for each of the 27 about K (offset d + 1, x fastest), from
+      // the C-native bits of K - 2 .. K + 2 (past the cover counts as C-native, as N's own test is in the cover).
+      var cn=array<u32,4>();
+      for(var k=0;k<125;k++){
+        let N=K+vec3i(k%5,(k/5)%5,k/25)-vec3i(2);
+        if(any(N<vec3i(0))||any(N>=NB_PV)||(signs[presentVIndex(N)]&PRESENT_C_NATIVE)!=0u){cn[k>>5u]|=1u<<(u32(k)&31u);}
+      }
+      for(var d=0;d<27;d++){
+        let o=vec3i(d%3,(d/3)%3,d/9)-vec3i(1);let N=K+o;
+        var ok=all(N>vec3i(0,0,0))&&all(N<NB_PV)&&!any(8*N+vec3i(8)>=NB_PRESENT_CELLS+vec3i(1));
+        for(var e=0;e<27&&ok;e++){let m=o+vec3i(e%3,(e/3)%3,e/9)+vec3i(1);let k=u32(m.x+5*(m.y+5*m.z));if(((cn[k>>5u]>>(k&31u))&1u)==0u){ok=false;}}
+        if(ok){coarseMask|=1u<<u32(d);}
+      }
+      if((coarseMask&(1u<<13u))!=0u){coarseBit=PRESENT_C_NATIVE;}
+    }
   }
-  var slot=0u;
+  var slot=0u;var coarseSlot=0u;
   if(listed){slot=atomicAdd(&pbCount,1u);}
+  if(coarseBit!=0u){coarseSlot=atomicAdd(&pbCoarseCount,1u);}
   workgroupBarrier();
   if(lid==0u){
     let n=atomicLoad(&pbCount);var base=0u;
@@ -289,9 +313,22 @@ var<workgroup> pbBase:u32;
       atomicMax(&blocks[0],8u*min(end,SB_FOLD));atomicMax(&blocks[1],(end-1u)/SB_FOLD+1u);
     }
     pbBase=base;
+    // The coarse list's dispatch: a 64-lane workgroup for eight coarse blocks (an octant a lane), rows of SB_FOLD.
+    let m=atomicLoad(&pbCoarseCount);var coarseBase=0u;
+    if(m>0u){
+      coarseBase=atomicAdd(&blocks[SB_COARSE+3u],m);let groups=(coarseBase+m+7u)/8u;
+      atomicMax(&blocks[SB_COARSE],min(groups,SB_FOLD));atomicMax(&blocks[SB_COARSE+1u],(groups-1u)/SB_FOLD+1u);
+    }
+    pbCoarseBase=coarseBase;
   }
   workgroupBarrier();
-  if(listed){atomicStore(&blocks[${SURFACE_BLOCK_HEADER_WORDS}u+pbBase+slot],u32(K.x)|(u32(K.y)<<10u)|(u32(K.z)<<20u));}
+  if(listed){
+    atomicStore(&blocks[${SURFACE_BLOCK_HEADER_WORDS}u+pbBase+slot],u32(K.x)|(u32(K.y)<<10u)|(u32(K.z)<<20u)|coarseBit);
+  }
+  if(coarseBit!=0u){
+    let at=SB_COARSE+${SURFACE_BLOCK_HEADER_WORDS}u+2u*(pbCoarseBase+coarseSlot);
+    atomicStore(&blocks[at],u32(K.x)|(u32(K.y)<<10u)|(u32(K.z)<<20u));atomicStore(&blocks[at+1u],coarseMask);
+  }
 }`;
 
 /**
@@ -318,6 +355,7 @@ const PR_CAP:u32=${blockCap}u;
 const PR_TABLE:u32=${BRICK_PHI_PARAM_WORDS}u;
 const PR_BLOCKS:u32=${phiBlockBase(cells)}u;
 const PR_REACH:u32=${BRICK_PHI_REACH}u;
+const PRESENT_C_NATIVE:u32=0x40000000u;
 const PR_NONE:u32=0xffffffffu;
 const PR_CLAIM:u32=${(BRICK_PHI_KIND.BLOCK << 30 | BRICK_PHI_REACH | BRICK_PHI_SLOT_MASK) >>> 0}u;
 var<workgroup> reachBlock:vec4i;
@@ -388,6 +426,7 @@ const PRESENT_SKIP:f32=4.001;
 const PR_TABLE:u32=${BRICK_PHI_PARAM_WORDS}u;
 const PR_BLOCKS:u32=${phiBlockBase(cells)}u;
 const PR_REACH:u32=${BRICK_PHI_REACH}u;
+const PRESENT_C_NATIVE:u32=0x40000000u;
 var<workgroup> presentLive:atomic<u32>;
 var<workgroup> presentSkipAny:atomic<u32>;
 var<workgroup> presentSkip:u32;
@@ -419,6 +458,7 @@ fn presentPlace(b:vec3i,live:bool,surface:bool,fs:u32,walked:bool)->u32{
 }
 var<workgroup> presentState:u32;
 var<workgroup> presentSignsAny:atomic<u32>;
+var<workgroup> presentSolidNear:atomic<u32>;
 var<workgroup> presentSlot:u32;
 // Catmull-Rom weights of the four taps about a cell at fraction t.
 fn presentCR(t:f32)->vec4f{let t2=t*t;let t3=t2*t;return 0.5*vec4f(-t3+2.0*t2-t,3.0*t3-5.0*t2+2.0,-3.0*t3+4.0*t2+t,t3-t2);}
@@ -583,7 +623,7 @@ ${directF && list ? `  // A lattice brick no F slot holds: nbVertexPhi's walk wi
     for(var j=0u;j<8u;j++){let v=8*b+nbLocalCoord(lid+64u*j);if(all(v<=NB_PRESENT_CELLS)){bits|=presentSignBits(p,v-8*b);}}
     atomicOr(&presentSignsAny,bits);
     workgroupBarrier();
-    if(lid==0u){signs[presentVIndex(b)]=atomicLoad(&presentSignsAny);}
+    if(lid==0u){signs[presentVIndex(b)]=atomicLoad(&presentSignsAny)|PRESENT_C_NATIVE;}
     return;
   }
 ` : ""}  var qs:array<f32,8>;var near=false;var live=false;
@@ -607,6 +647,7 @@ ${smooth ? `  // The brick's tiles' coarse bits first; the corners and the cubic
   if(lid==0u){presentSurface=atomicLoad(&presentSurfaceAny);presentCoarse=vec2u(atomicLoad(&presentCoarseAny[0]),atomicLoad(&presentCoarseAny[1]));}
   let mask=workgroupUniformLoad(&presentCoarse);
   let surface=workgroupUniformLoad(&presentSurface)==3u;
+  let nearB=(workgroupUniformLoad(&presentSurface)&1u)!=0u;
   if(surface){
     // The authority, not the C word: no C kernel writes a corner only h tiles touch (levelset-coarse.wgsl.ts: such a
     // vertex is F's and never read as C), so its C word is stale. The cubic's taps and its clamp reach such corners in an
@@ -631,8 +672,13 @@ ${smooth ? `  // The brick's tiles' coarse bits first; the corners and the cubic
     bits|=presentSignBits(p,v-8*b);
   }
   atomicOr(&presentSignsAny,bits);
+  ${smooth ? `// A coarse cube reads the C lattice linearly: a closed or inexact 4h tile in or about the brick (its 4^3 tiles from
+  // 2b - 1) keeps it h (a solid's face is sharp at h).
+  ${L.staticTiles ? `{let t=2*b-vec3i(1)+vec3i(i32(lid&3u),i32((lid>>2u)&3u),i32(lid>>4u));if(all(t>=vec3i(0))&&all(t<NB_TILES)&&(nbTileClosed(t)||nbTileInexact(t))){atomicOr(&presentSolidNear,1u);}}` : ""}` : ""}
   workgroupBarrier();
-  if(lid==0u){signs[presentVIndex(b)]=atomicLoad(&presentSignsAny);}
+  // 3D go/no-go: the brick is C-native (no F slot, not an edge brick, and a near brick's tiles about it all 4h-owned).
+  let cn=${smooth ? "fs==NB_NONE&&!edge&&(!nearB||all(mask==vec2u(0xffffffffu)))&&atomicLoad(&presentSolidNear)==0u" : "false"};
+  if(lid==0u){signs[presentVIndex(b)]=atomicLoad(&presentSignsAny)|select(0u,PRESENT_C_NATIVE,cn);}
 }`;
 
 /** The cell fill's parameters (brick-present-fill.wgsl.ts BrickFillParams) for a layout and its presented cells. */
@@ -781,7 +827,7 @@ export class BrickPresentation {
     // Far everywhere at first: every vertex above the margin.
     this.signs = d.createBuffer({ label: "nb-brick.present.signs", size: 4 * pvBricks, usage: B.STORAGE | B.COPY_DST | B.COPY_SRC });
     d.queue.writeBuffer(this.signs, 0, new Uint32Array(pvBricks).fill(0b10101010101010));
-    this.surfaceBlocks = d.createBuffer({ label: "nb-brick.present.surfaceBlocks", size: 4 * (SURFACE_BLOCK_HEADER_WORDS + pvBricks), usage: B.STORAGE | B.INDIRECT | B.COPY_DST | B.COPY_SRC });
+    this.surfaceBlocks = d.createBuffer({ label: "nb-brick.present.surfaceBlocks", size: 4 * surfaceBlockWords(pvBricks), usage: B.STORAGE | B.INDIRECT | B.COPY_DST | B.COPY_SRC });
     this.blocksReset = d.createBuffer({ label: "nb-brick.present.surfaceBlocksReset", size: 16, usage: B.COPY_SRC | B.COPY_DST });
     d.queue.writeBuffer(this.blocksReset, 0, new Uint32Array([0, 0, 1, 0]));
     this.blocks = { pipeline: pipelines[list ? 3 : 1]!, group: d.createBindGroup({ label: "nb-brick.presentBlocks", layout: layouts[list ? 2 : 1]!, entries: [
@@ -814,7 +860,7 @@ export class BrickPresentation {
       this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared,
         { binding: 7, resource: { buffer: this.signs } }, { binding: 8, resource: { buffer: listV } }, { binding: 9, resource: { buffer: stamps } }, ...phiEntries] })];
     } else this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared, { binding: 6, resource: this.vertexPhi!.createView() }, { binding: 7, resource: { buffer: this.signs } }, ...phiEntries] })];
-    this.bytes = 4 * ((list ? 0 : texels(size)) + bricks + BRICK_FILL_PARAM_WORDS + 3 * pvBricks + SURFACE_BLOCK_HEADER_WORDS + 4 + phiBlockBase(n) + 512 * blockCap - pvBricks + 4 + 2 * blockCap + 4 + BRICK_PHI_PARAM_WORDS) + listBytes;
+    this.bytes = 4 * ((list ? 0 : texels(size)) + bricks + BRICK_FILL_PARAM_WORDS + 5 * pvBricks + 2 * SURFACE_BLOCK_HEADER_WORDS + 4 + phiBlockBase(n) + 512 * blockCap - pvBricks + 4 + 2 * blockCap + 4 + BRICK_PHI_PARAM_WORDS) + listBytes;
   }
 
   /** `cells`: the presented cells from the lattice's corner (default the lattice), at most the lattice an axis. */
@@ -859,6 +905,7 @@ export class BrickPresentation {
   encode(encoder: GPUCommandEncoder) {
     const l = this.lists, [vx, vy, vz] = coverVertices(this.cells);
     encoder.copyBufferToBuffer(this.blocksReset, 0, this.surfaceBlocks, 0, 16);
+    encoder.copyBufferToBuffer(this.blocksReset, 0, this.surfaceBlocks, 4 * surfaceCoarseHeader((this.surfaceBlocks.size / 4 - 2 * SURFACE_BLOCK_HEADER_WORDS) / 3), 16);
     encoder.copyBufferToBuffer(this.phiRing, 4, this.params, 8, 4);
     const listBlocks = (pass: GPUComputePassEncoder) => {
       pass.setPipeline(this.blocks.pipeline); pass.setBindGroup(0, this.blocks.group); pass.dispatchWorkgroups(Math.ceil(vx! / 4), Math.ceil(vy! / 4), Math.ceil(vz! / 4));

@@ -79,6 +79,12 @@ export const OCTREE_COARSE_PHI_FLAG = Object.freeze({
  * stays under the 65535 dispatch limit), and the header words before the entries. */
 export const SURFACE_BLOCK_FOLD = 8191;
 export const SURFACE_BLOCK_HEADER_WORDS = 4;
+/** A brick source's surface blocks (BrickPresentation) for the surface LOD: past its `capacity` keys, a second header
+ * (the coarse list's indirect dispatch: 64-lane workgroups of eight coarse blocks, x at most SURFACE_BLOCK_FOLD;
+ * word 3 the count) and then the coarse blocks, two words each (the key, without bit 30, and its 27-bit coarse mask).
+ * The buffer holds surfaceBlockWords(capacity) words; the water reads capacity back from its length. */
+export const surfaceBlockWords = (capacity: number) => 2 * SURFACE_BLOCK_HEADER_WORDS + 3 * capacity;
+export const surfaceCoarseHeader = (capacity: number) => SURFACE_BLOCK_HEADER_WORDS + capacity;
 
 /** Compact background-octree phi presented without any Section-5 fine band. */
 export interface CoarseLevelSetConsumerSource {
