@@ -48,7 +48,14 @@
  *   directory names the slot) against the last copy's, then its 512 corner
  *   words and 16 tile-mask words against the copy's snapshot. A moved, freed
  *   or new page marks its bricks and their halo (6^3); a changed word marks
- *   its brick's 27. The snapshot is then the slot's words.
+ *   its brick's 27. A corner word whose old and new values lie on one side of
+ *   +-PRESENT_SKIP (both at or above 4.001, or both at or below -4.001: the
+ *   calm slab's deep drift, ~80% of the 16x lake's changed words) marks only
+ *   the 27 whose table word is a BLOCK or a walked FAR / C word: a brick that
+ *   took presentVertices' skip path wrote outputs that are functions of its
+ *   corners' classes alone, and the readers evaluate C bricks on demand (the
+ *   16x lake's list 131.9k -> ~83k bricks a copy). The snapshot is then the
+ *   slot's words.
  * - `presentDiffF`, a lane an F slot: a held F brick's words are not
  *   snapshotted, so a held F brick and its 27 are marked every frame, and a
  *   brick an F slot left since the last copy once.
@@ -157,6 +164,7 @@ fn presentVIndex(b:vec3i)->u32{return u32(b.x+NB_PV.x*(b.y+NB_PV.y*b.z));}
 @group(0) @binding(2) var<storage,read_write> snap:array<u32>;
 @group(0) @binding(3) var<storage,read_write> stamps:array<atomic<u32>>;
 @group(0) @binding(4) var<storage,read_write> listV:array<atomic<u32>>;
+@group(0) @binding(5) var<storage,read> phiStore:array<u32>;
 const PS_KEYF:u32=NB_CCAP;
 const PS_WORDS:u32=NB_CCAP+NB_FCAP;
 const PS_SLOT:u32=${PS_SLOT}u;
@@ -164,15 +172,28 @@ ${APPEND("presentAppendV", "listV")}
 fn presentMarkV(b:vec3i){if(any(b<vec3i(0))||any(b>=NB_PV)){return;}presentAppendV(b,presentVIndex(b));}
 // A brick's presented words read the bricks within one brick (presentDeps): a change at brick c marks its 27.
 fn presentHalo(c:vec3i){for(var k=0;k<27;k++){presentMarkV(c+vec3i(k%3,(k/3)%3,k/9)-vec3i(1));}}
+const PRESENT_SKIP:f32=${PRESENT_SKIP};
+const PR_TABLE:u32=${BRICK_PHI_PARAM_WORDS}u;
+const PR_WALKED:u32=${PRESENT_WALKED}u;
+// A corner word that stays on one side of +-PRESENT_SKIP moves only the bricks that hold values or walked: the 27's
+// BLOCK words and walked FAR / C words (the last copy's table). A skip-path brick's outputs are its corners' classes'.
+fn presentHaloB(c:vec3i){
+  for(var k=0;k<27;k++){
+    let b=c+vec3i(k%3,(k/3)%3,k/9)-vec3i(1);if(any(b<vec3i(0))||any(b>=NB_PV)){continue;}
+    let i=presentVIndex(b);let w=phiStore[PR_TABLE+i];
+    if((w>>30u)==${BRICK_PHI_KIND.BLOCK}u||(w&PR_WALKED)!=0u){presentAppendV(b,i);}
+  }
+}
 var<workgroup> dcKeys:vec2u;
 var<workgroup> dcMask:array<atomic<u32>,2>;
+var<workgroup> dcFar:array<atomic<u32>,2>;
 @compute @workgroup_size(64) fn presentDiffC(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   let s=nbGroup(wid);
   if(lid==0u){
     // The slot's page: live where the directory names this slot (a freed slot keeps a stale record).
     var cur=NB_NONE;var old=NB_NONE;
     if(s<NB_CCAP){let k=nbCRec(s,NB_REC_KEY);if(nbCSlotOfPage(nbKeyCoord(k))==s){cur=k;}old=snap[s];}
-    dcKeys=vec2u(cur,old);atomicStore(&dcMask[0],0u);atomicStore(&dcMask[1],0u);
+    dcKeys=vec2u(cur,old);atomicStore(&dcMask[0],0u);atomicStore(&dcMask[1],0u);atomicStore(&dcFar[0],0u);atomicStore(&dcFar[1],0u);
   }
   let keys=workgroupUniformLoad(&dcKeys);let cur=keys.x;let old=keys.y;
   if(cur==NB_NONE&&old==NB_NONE){return;}
@@ -191,10 +212,16 @@ var<workgroup> dcMask:array<atomic<u32>,2>;
     if(lid==0u){snap[s]=cur;}
     return;
   }
-  // The same page: a changed corner word (tile i's lower corner) or tile bit marks tile i's brick.
+  // The same page: a changed corner word (tile i's lower corner) or tile bit marks tile i's brick; a corner word that
+  // stayed on one side of +-PRESENT_SKIP (dcFar) only its value-holding bricks (presentHaloB).
   for(var i=lid;i<512u;i+=64u){
-    let w=phi[NB_PHI_C_PHI+NB_STRIDE*s+i];
-    if(snap[base+i]!=w){snap[base+i]=w;let t=vec3u(i&7u,(i>>3u)&7u,i>>6u)>>vec3u(1u);let j=t.x|(t.y<<2u)|(t.z<<4u);atomicOr(&dcMask[j>>5u],1u<<(j&31u));}
+    let w=phi[NB_PHI_C_PHI+NB_STRIDE*s+i];let o=snap[base+i];
+    if(o!=w){
+      snap[base+i]=w;let t=vec3u(i&7u,(i>>3u)&7u,i>>6u)>>vec3u(1u);let j=t.x|(t.y<<2u)|(t.z<<4u);
+      let a=bitcast<f32>(o);let n=bitcast<f32>(w);
+      if((a>=PRESENT_SKIP&&n>=PRESENT_SKIP)||(a<=-PRESENT_SKIP&&n<=-PRESENT_SKIP)){atomicOr(&dcFar[j>>5u],1u<<(j&31u));}
+      else{atomicOr(&dcMask[j>>5u],1u<<(j&31u));}
+    }
   }
   if(lid<16u){
     let w=dir[NB_D_CMASK+16u*s+lid];var d=w^snap[base+512u+lid];
@@ -206,7 +233,9 @@ var<workgroup> dcMask:array<atomic<u32>,2>;
     }
   }
   workgroupBarrier();
-  if(((atomicLoad(&dcMask[lid>>5u])>>(lid&31u))&1u)!=0u){presentHalo(4*nbKeyCoord(cur)+vec3i(i32(lid&3u),i32((lid>>2u)&3u),i32(lid>>4u)));}
+  let c=4*nbKeyCoord(cur)+vec3i(i32(lid&3u),i32((lid>>2u)&3u),i32(lid>>4u));let bit=1u<<(lid&31u);
+  if((atomicLoad(&dcMask[lid>>5u])&bit)!=0u){presentHalo(c);}
+  else if((atomicLoad(&dcFar[lid>>5u])&bit)!=0u){presentHaloB(c);}
 }
 // A held F brick's words are not snapshotted: it and its 27 every frame; a brick an F slot left, once.
 @compute @workgroup_size(64) fn presentDiffF(@builtin(global_invocation_id) g:vec3u){
@@ -219,6 +248,13 @@ var<workgroup> dcMask:array<atomic<u32>,2>;
 }`;
 
 const PS_SLOT = BRICK_CELLS + CMASK_WORDS;
+
+/** The skip threshold (h units): a C corner at or past +-PRESENT_SKIP reads as its side's class in presentVertices'
+ * skip test, and a change that keeps a corner word on one side of it moves no skip-path brick's outputs. */
+const PRESENT_SKIP = "4.001";
+/** A FAR or C table word's bit 28 (BLOCK words hold their slot there): presentVertices walked the brick (it did not take
+ * the skip path). The readers decode the kind alone (brick-present-phi.wgsl.ts). */
+const PRESENT_WALKED = 0x10000000;
 
 /** The surface blocks (BrickPresentation.surfaceBlocks; DenseLevelSetVolumeConsumerSource.surfaceBlocks). The water
  * pipeline's full scan contours vertexPhi's nodal field: the value at contour lattice point p is
@@ -422,7 +458,7 @@ ${list ? "" : "@group(0) @binding(6) var vertexPhi:texture_storage_3d<r32float,w
 @group(0) @binding(10) var<storage,read_write> phiStore:array<u32>;
 @group(0) @binding(12) var<storage,read_write> phiRing:array<atomic<u32>>;
 const PR_CAP:u32=${blockCap}u;
-const PRESENT_SKIP:f32=4.001;
+const PRESENT_SKIP:f32=${PRESENT_SKIP};
 const PR_TABLE:u32=${BRICK_PHI_PARAM_WORDS}u;
 const PR_BLOCKS:u32=${phiBlockBase(cells)}u;
 const PR_REACH:u32=${BRICK_PHI_REACH}u;
@@ -445,6 +481,8 @@ fn presentPlace(b:vec3i,live:bool,surface:bool,fs:u32,walked:bool)->u32{
     else if(walked&&had&&(old&PR_REACH)!=0u){w=${BRICK_PHI_KIND.BLOCK << 30 >>> 0}u;}
     else{w=${BRICK_PHI_KIND.C << 30 >>> 0}u;}
   }
+  // A walked FAR or C brick says so (presentDiffC's far-to-far marks reach it).
+  if(walked&&(w>>30u)<=${BRICK_PHI_KIND.C}u){w|=${PRESENT_WALKED}u;}
   if((w>>30u)==${BRICK_PHI_KIND.BLOCK}u){
     if(had){w=old&~PR_REACH;}
     else{
@@ -855,7 +893,8 @@ export class BrickPresentation {
       d.queue.writeBuffer(reset, 0, new Uint32Array([0, 0, 1, 0]));
       const diffGroup = d.createBindGroup({ label: "nb-brick.presentDiff", layout: layouts[1]!, entries: [
         { binding: 0, resource: { buffer: engine.buffer("dir") } }, { binding: 1, resource: { buffer: engine.buffer("phi") } },
-        { binding: 2, resource: { buffer: snap } }, { binding: 3, resource: { buffer: stamps } }, { binding: 4, resource: { buffer: listV } }] });
+        { binding: 2, resource: { buffer: snap } }, { binding: 3, resource: { buffer: stamps } }, { binding: 4, resource: { buffer: listV } },
+        { binding: 5, resource: { buffer: this.phiStore } }] });
       this.lists = { snap, stamps, listV, reset, diff: [pipelines[1]!, pipelines[2]!], diffGroup };
       this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared,
         { binding: 7, resource: { buffer: this.signs } }, { binding: 8, resource: { buffer: listV } }, { binding: 9, resource: { buffer: stamps } }, ...phiEntries] })];
@@ -882,7 +921,7 @@ export class BrickPresentation {
     const storage = (binding: number): GPUBindGroupLayoutEntry => ({ binding, visibility: B, storageTexture: { access: "write-only", format: "r32float", viewDimension: "3d" } });
     const layouts = [
       d.createBindGroupLayout({ label: "nb-brick.presentVertices", entries: [...shared, ...(list ? [] : [storage(6)]), rw(7), ...(list ? [ro(8), rw(9)] : []), rw(10), rw(12)] }),
-      ...(list ? [d.createBindGroupLayout({ label: "nb-brick.presentDiff", entries: [ro(0), ro(1), rw(2), rw(3), rw(4)] })] : []),
+      ...(list ? [d.createBindGroupLayout({ label: "nb-brick.presentDiff", entries: [ro(0), ro(1), rw(2), rw(3), rw(4), ro(5)] })] : []),
       d.createBindGroupLayout({ label: "nb-brick.presentBlocks", entries: [ro(0), rw(1)] }),
       d.createBindGroupLayout({ label: "nb-brick.presentReach", entries: [{ binding: 0, visibility: B, buffer: { type: "uniform" } }, rw(1), ro(2), ro(3), { binding: 4, visibility: B, buffer: { type: "uniform" } }, ro(5), rw(6), rw(7)] })];
     const [vertices, blocks, reach, diff] = await Promise.all([
