@@ -11,12 +11,13 @@
  *   (clamp(1/2 − φ̄, 0, 1), φ̄ the cell's eight presented vertices' mean in h), counted where it is
  *   DETAIL_THIN_SHARE of the particles' or more; its mean over τ = DETAIL_HEAT_TAU (an exponential average, the
  *   steps a tile is not listed count 0); a tile whose mean is DETAIL_THIN_MIN cells or more (a tile on last frame:
- *   down to 2^(−DETAIL_HOLD_BINS / 4) of it) is thin. Its positive part this frame (cells whose records exceed
- *   their fill), where it is DETAIL_THIN_SHARE of the particles' too, is kept beside the mean, for its neighbours'
- *   claim (a resolved surface's noise, a few per cent of its records, claims nothing). A resolved surface sums to its sampling noise and
- *   is never thin; a stream or sheet thinner than a cell is (its vertices straddle it, all air or nearly).
- * - skMark: a thread a thin tile: it and its neighbours (26) that hold undrawn liquid this frame on, so the skin
- *   carries a thin feature into the tiles where it meets the parent's drawn surface (a stream's notch and landing).
+ *   down to 2^(−DETAIL_HOLD_BINS / 4) of it) is thin. The same sum over its surface cells alone (a presented vertex
+ *   in air) this frame is kept beside the mean, for its neighbours' claim (SKIN_CLAIM_CELLS: a resolved surface's
+ *   sums to its sampling deficit and claims nothing). A resolved surface sums to its sampling noise and is never
+ *   thin; a stream or sheet thinner than a cell is (its vertices straddle it, all air or nearly).
+ * - skMark: a thread a thin tile: it and its neighbours (26) whose surface cells hold undrawn liquid this frame, net,
+ *   on, so the skin carries a thin feature into the tiles where it meets the parent's drawn surface (a stream's notch
+ *   and its landing in a pool).
  *   At most the budget's tiles (past it: counted, left off, so the parent's mesh draws them).
  * - skField: a workgroup an on tile. The tile's φ at h / 4 on its vertices and a vertex apron (−1 .. 4·4 + 1): the
  *   Zhu–Bridson surface of the undrawn particles (records outside the drawn liquid, φ > 0 at the record),
@@ -42,7 +43,9 @@
  * skThin (∝ the parent's F bricks) and three early-exit dispatches: 0.09 ms on the teaser (2026-11-29, M1 Max GPU
  * timestamps). The awning (its three weir streams, the bowls' spill and the canopy's rain splashes, 140–185 on
  * tiles): 1.1–1.3 ms, skField 3.2–3.3 µs a tile, skMesh 3.0–3.5 (2026-11-29; the isotropic kernel a vertex a lane was
- * 5.1–5.6 µs a tile).
+ * 5.1–5.6 µs a tile). The surface cells' claim (SKIN_CLAIM_CELLS, 2026-12-01): 86–119 on tiles at steps 120 and 300,
+ * 0.85–1.22 ms (least of the repeats; 1.00–1.27 at 122–179 on tiles under the claim before), the GPU 91 % busy with
+ * the app, two alternating rounds.
  */
 import { BrickLayout, brickAbiWGSL, foldArgs, resolveBox } from "./brick-abi";
 import { NBF_PARTICLE_STRUCT_APIC, NBF_PARTICLE_STRUCT_FLIP } from "./particles-formulas.wgsl";
@@ -67,6 +70,19 @@ export const SKIN_ANISO_RADIUS = 1.1;
  * Smaller spray is drawn by neither surface: at h / 4 its sphere (a record's is 0.31 h) is a few facets, which drew
  * as dark specks (2026-11-29, the teaser at t = 2). */
 export const SKIN_MIN_NEIGHBOURS = 3;
+/** The claim: the net undrawn volume (cells) of a thin tile's neighbour's surface cells (those with a presented vertex
+ * in air), Σ (n / 8 − clamp(1/2 − φ̄, 0, 1)), for it to be turned on with the thin tile: the trigger's hold level
+ * (DETAIL_THIN_MIN · 2^(−DETAIL_HOLD_BINS / 4)), as the neighbour continues a feature already found; a neighbour on last
+ * frame down to the hold of that. The surface cells' sum is the liquid the drawn surface misses there, net: a resolved
+ * surface's sampling noise sums to its deficit (−0.3 to −8 cells on the awning's canopy pond and bowls, a cell's
+ * records short of its fill), while a stream entering a pool keeps its excess over the pool's deficit (+0.8 to +2.3 at
+ * the side weir streams' landings, 2026-12-01 at step 300). The deep cells are left out: their noise is the pool's,
+ * not the surface's. The positive part with a quarter-of-the-records share, the claim before, drew a third of each
+ * side stream: their landings held 4.6–5.1 cells of positive excess beside the bowls' 26 cells of records (6.5 needed),
+ * so the skin stopped at the last thin tile and the landing tile's level set drew nothing below it. Counting undrawn
+ * records instead (8, a cell's) claimed the canopy pond's rain-splash tiles (10–27 records each) and drew their
+ * surface at h / 4: 2.4× the skin's vertices for nothing the parent did not draw. */
+export const SKIN_CLAIM_CELLS = DETAIL_THIN_MIN * Math.pow(2, -DETAIL_HOLD_BINS / 4);
 /** A kernel's longest radius (h): a stream's (one axis, the others lifted). */
 export const SKIN_REACH = SKIN_ANISO_RADIUS * Math.cbrt(1 + SKIN_ANISO_RATIO ** 2);
 if (SKIN_REACH > SKIN_RADIUS) throw new Error("the particle skin's anisotropic kernel reaches past its gather");
@@ -84,8 +100,8 @@ export const SKIN_LIST = 1024;
 export const SKIN_DEFAULT_BUDGET = 128;
 /** The state words: counters, then the frame's step and the last frame's. */
 export const SKIN_ST = { ACTIVE: 0, THIN: 1, OVER: 2, STEP: 3, PREV_STEP: 4, LIST_OVER: 5, MISMATCH: 6 } as const;
-/** Words a tile's trigger record: its mean (f32), the step it was taken, its tag (tile + 1), its positive undrawn
- * volume this step (f32), and the step it was last on. */
+/** Words a tile's trigger record: its mean (f32), the step it was taken, its tag (tile + 1), its surface cells' net
+ * undrawn volume this step (f32, SKIN_CLAIM_CELLS), and the step it was last on. */
 export const SKIN_TILE_WORDS = 5;
 const ST_WORDS = 16, FIXED = 256;
 
@@ -291,7 +307,7 @@ override capacity:u32=3u;
 const SK_CELLS:vec3i=${iv(s.cells)};const SK_TILES:vec3i=${iv(t)};const SK_B:u32=${s.budget}u;
 const SK_KEYS:u32=${w.keys}u;const SK_THIN:u32=${w.thin}u;const SK_ON:u32=${w.on}u;const SK_STORE:u32=${w.store}u;const SK_TW:u32=${SKIN_TILE_WORDS}u;
 const SK_HM:f32=${o.h_m};const SK_DT:f32=${o.dt_s};const SK_TAU:f32=${DETAIL_HEAT_TAU};const SK_TMIN:f32=${DETAIL_THIN_MIN.toFixed(4)};
-const SK_SHARE:f32=${DETAIL_THIN_SHARE};const SK_REC:f32=${DETAIL_THIN_RECORDS}.0;const SK_FIX:f32=${FIXED}.0;const SK_HOLD:f32=${Math.pow(2, -DETAIL_HOLD_BINS / 4).toFixed(6)};
+const SK_SHARE:f32=${DETAIL_THIN_SHARE};const SK_CLAIM:f32=${SKIN_CLAIM_CELLS.toFixed(6)};const SK_REC:f32=${DETAIL_THIN_RECORDS}.0;const SK_FIX:f32=${FIXED}.0;const SK_HOLD:f32=${Math.pow(2, -DETAIL_HOLD_BINS / 4).toFixed(6)};
 const SK_RUN:u32=${o.runAt}u;const SK_R:f32=${SKIN_RADIUS.toFixed(4)};const SK_RP:f32=${SKIN_RECORD_RADIUS.toFixed(6)};
 const SK_LIST:u32=${SKIN_LIST}u;const SK_DF:f32=${(1 / F).toFixed(6)};const SK_REACH:f32=${SKIN_REACH.toFixed(6)};const SK_KR:f32=${SKIN_ANISO_RATIO.toFixed(4)};const SK_WMIN:f32=${SKIN_MIN_NEIGHBOURS.toFixed(4)};const SK_RV:f32=${SKIN_ANISO_RADIUS.toFixed(4)};const SK_G:i32=${G};const SK_A:i32=${A};const SK_V:i32=${V};const SK_F:i32=${F};
 const SK_FC:vec3i=${F}*SK_CELLS;const SK_FH:f32=${o.h_m / F};const SK_ORIGIN:vec3f=vec3f(${o.origin_m.join(",")});const SK_FAR:f32=${o.far_m};
@@ -335,30 +351,33 @@ fn skRun(s:u32,l:u32)->vec2u{
 
 var<workgroup> wgGo:u32;
 var<workgroup> wgU:array<atomic<i32>,8>;
-var<workgroup> wgP:array<atomic<i32>,8>;
+var<workgroup> wgS:array<atomic<i32>,8>;
 var<workgroup> wgR:array<atomic<u32>,8>;
 @compute @workgroup_size(64) fn skThin(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   let g=nbGroup(wid);
   if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_F_ALL));}
-  if(lane<8u){atomicStore(&wgU[lane],0);atomicStore(&wgP[lane],0);atomicStore(&wgR[lane],0u);}
+  if(lane<8u){atomicStore(&wgU[lane],0);atomicStore(&wgS[lane],0);atomicStore(&wgR[lane],0u);}
   if(workgroupUniformLoad(&wgGo)==0u){return;}
   let s=nbListSlot(NB_LIST_F_ALL,g);let o=nbFOrigin(s);
   for(var j=0u;j<8u;j++){
     let l=lane+64u*j;let c=o+vec3i(i32(l&7u),i32((l>>3u)&7u),i32(l>>6u));
     if(any(c>=SK_CELLS)){continue;}
     let r=skRun(s,l);if(r.y<=r.x){continue;}
-    var mean=0.0;for(var k=0u;k<8u;k++){mean+=skVertexPhi(c+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
+    var mean=0.0;var top=-1e30;
+    for(var k=0u;k<8u;k++){let v=skVertexPhi(c+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));mean+=v;top=max(top,v);}
     let d=f32(r.y-r.x)/SK_REC-clamp(0.5-0.125*mean,0.0,1.0);
     let t=(l&7u)/4u+2u*(((l>>3u)&7u)/4u)+4u*((l>>6u)/4u);
-    atomicAdd(&wgR[t],r.y-r.x);atomicAdd(&wgU[t],i32(round(SK_FIX*d)));
-    if(d>0.0){atomicAdd(&wgP[t],i32(round(SK_FIX*d)));}
+    let fd=i32(round(SK_FIX*d));
+    atomicAdd(&wgR[t],r.y-r.x);atomicAdd(&wgU[t],fd);
+    // The surface cells' (a presented vertex in air) net undrawn volume, for the neighbours' claim.
+    if(top>0.0){atomicAdd(&wgS[t],fd);}
   }
   workgroupBarrier();
   if(lane>=8u){return;}
   let T=(o>>vec3u(2u))+vec3i(i32(lane&1u),i32((lane>>1u)&1u),i32(lane>>2u));
   if(!skTileIn(T)){return;}
   let i=skIdx(T);let step=skSt(${ST.STEP}u);let prev=skSt(${ST.PREV_STEP}u);
-  let u=f32(atomicLoad(&wgU[lane]))/SK_FIX;let pos=f32(atomicLoad(&wgP[lane]))/SK_FIX;
+  let u=f32(atomicLoad(&wgU[lane]))/SK_FIX;let surf=f32(atomicLoad(&wgS[lane]))/SK_FIX;
   var mean=select(0.0,u,u>=SK_SHARE*f32(atomicLoad(&wgR[lane]))/SK_REC)*(1.0-exp(-SK_DT/SK_TAU));
   var was=false;
   let at=skRecord(T);
@@ -368,7 +387,7 @@ var<workgroup> wgR:array<atomic<u32>,8>;
       if(last!=step){mean+=bitcast<f32>(atomicLoad(&sk[at]))*exp(-f32(step-last)*SK_DT/SK_TAU);}else{mean=bitcast<f32>(atomicLoad(&sk[at]));}
       was=atomicLoad(&sk[at+4u])==prev;
     }else{atomicStore(&sk[at+4u],0xffffffffu);}
-    atomicStore(&sk[at],bitcast<u32>(mean));atomicStore(&sk[at+1u],step);atomicStore(&sk[at+2u],i+1u);atomicStore(&sk[at+3u],bitcast<u32>(select(0.0,pos,pos>=SK_SHARE*f32(atomicLoad(&wgR[lane]))/SK_REC)));
+    atomicStore(&sk[at],bitcast<u32>(mean));atomicStore(&sk[at+1u],step);atomicStore(&sk[at+2u],i+1u);atomicStore(&sk[at+3u],bitcast<u32>(surf));
   }
   // Hysteresis: a tile on last frame stays thin down to 2^(−DETAIL_HOLD_BINS/4) of the least mean.
   if(!(mean>0.0&&mean>=SK_TMIN*select(1.0,SK_HOLD,was))){return;}
@@ -385,13 +404,15 @@ fn skActivate(Q:vec3i){
 }
 @compute @workgroup_size(64) fn skMark(@builtin(global_invocation_id) gid:vec3u){
   let j=gid.x;if(j>=min(skSt(${ST.THIN}u),SK_B)){return;}
-  let T=skTile(skSt(SK_THIN+j));let step=skSt(${ST.STEP}u);
+  let T=skTile(skSt(SK_THIN+j));let step=skSt(${ST.STEP}u);let prev=skSt(${ST.PREV_STEP}u);
   for(var k=0;k<27;k++){
     let Q=T+vec3i(k%3-1,(k/3)%3-1,k/9-1);if(!skTileIn(Q)){continue;}
     if(k!=13){
-      // A neighbour holds undrawn liquid this step: its records past their fill.
+      // A neighbour whose surface cells hold undrawn liquid this step, net (SKIN_CLAIM_CELLS; a tile on last frame
+      // down to SK_HOLD of it): a thin feature's continuation, its landing in a resolved pool among them.
       let at=skRecord(Q);
-      if(at==NB_NONE||atomicLoad(&sk[at+2u])!=skIdx(Q)+1u||atomicLoad(&sk[at+1u])!=step||bitcast<f32>(atomicLoad(&sk[at+3u]))<=0.0){continue;}
+      if(at==NB_NONE||atomicLoad(&sk[at+2u])!=skIdx(Q)+1u||atomicLoad(&sk[at+1u])!=step){continue;}
+      if(!(bitcast<f32>(atomicLoad(&sk[at+3u]))>=SK_CLAIM*select(1.0,SK_HOLD,atomicLoad(&sk[at+4u])==prev))){continue;}
     }
     skActivate(Q);
   }

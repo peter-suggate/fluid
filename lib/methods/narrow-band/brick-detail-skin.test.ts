@@ -4,8 +4,9 @@
  *   parent's drawn φ (mirrored here from the shader's text). A synthetic weir stream a cell across, the level set all air over it, encloses about the
  *   records' volume (h³ / 8 each); under a resolved surface (every record inside the drawn liquid) the field is the
  *   parent's φ, unchanged;
- * - the mask: a tile's undrawn volume and its positive part, gated by their share of the tile's records: a resolved
- *   surface's sampling noise turns nothing on, its own tile or a neighbour; a stream does;
+ * - the mask: a tile's undrawn volume, gated by its share of the tile's records, and its surface cells' net undrawn
+ *   volume, a thin tile's neighbours' claim: a resolved surface's sampling noise turns nothing on, its own tile or a
+ *   neighbour; a stream does, and its landing in a pool whose records outnumber its own;
  * - the mesh contract: the side walls and the lid capped, the floor open, the pool the budget's; each triangle wound
  *   as the table winds it (outward, never by its normals' vote), its normals' edge component the edge's own difference;
  * - the scene: the budget validates, the skin and a detail engine are refused together, a skin change re-seeds, the
@@ -22,9 +23,9 @@ import { detailRegionRefusal } from "../../core/refinement-regions";
 import { sceneEditRequiresReset } from "../../core/webgpu-renderer";
 import { BrickLayout } from "./brick-abi";
 import { fluidLayout } from "./fluid-grid.wgsl";
-import { DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
+import { DETAIL_HOLD_BINS, DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
 import { brickSkinSpec, SKIN_TILE_VERTICES } from "./brick-detail-skin";
-import { brickSkinDispatches, brickSkinWGSL, brickSkinWords, SKIN_ANISO_RADIUS, SKIN_ANISO_RATIO, SKIN_MIN_NEIGHBOURS, SKIN_RADIUS, SKIN_REACH, SKIN_RECORD_RADIUS, SKIN_V } from "./brick-detail-skin.wgsl";
+import { brickSkinDispatches, brickSkinWGSL, brickSkinWords, SKIN_ANISO_RADIUS, SKIN_ANISO_RATIO, SKIN_CLAIM_CELLS, SKIN_MIN_NEIGHBOURS, SKIN_RADIUS, SKIN_REACH, SKIN_RECORD_RADIUS, SKIN_V } from "./brick-detail-skin.wgsl";
 import { marchingCubesLookupWGSL } from "../../core/marching-cubes-lookup.wgsl";
 import "../index";
 
@@ -139,28 +140,41 @@ test("the field: a stream's skin encloses its records' volume; a resolved surfac
   for (let j = 0; j < 64; j++) { const x: V3 = [4 + jitter(j), 6 + j / 16, 4 + jitter(j + 99)]; assert.equal(skinPhi(x, below, pool), pool(x)); }
 });
 
-/** skThin's tile: its undrawn volume and positive part (cells), each counted where it is its share of the records'. */
-function tile(cells: readonly { n: number; phi: number }[]) {
-  let u = 0, pos = 0, rec = 0;
-  for (const { n, phi } of cells) { const d = n / DETAIL_THIN_RECORDS - Math.min(1, Math.max(0, 0.5 - phi)); u += d; rec += n; if (d > 0) pos += d; }
+/** skThin's tile: its undrawn volume (cells) where it is its share of the records', the thin trigger; its surface
+ * cells' (a presented vertex in air, top > 0) net undrawn volume, the neighbours' claim; and the claim before
+ * 2026-12-01 (the positive part past the same share). A cell: its records n, its presented vertices' mean φ̄ and most. */
+function tile(cells: readonly { n: number; phi: number; top: number }[]) {
+  let u = 0, pos = 0, rec = 0, surface = 0;
+  for (const { n, phi, top } of cells) { const d = n / DETAIL_THIN_RECORDS - Math.min(1, Math.max(0, 0.5 - phi)); u += d; rec += n; if (d > 0) pos += d; if (top > 0) surface += d; }
   const share = DETAIL_THIN_SHARE * rec / DETAIL_THIN_RECORDS;
-  return { undrawn: u >= share ? u : 0, positive: pos >= share ? pos : 0 };
+  return { undrawn: u >= share ? u : 0, surface, before: pos >= share ? pos : 0 };
 }
+const claims = (t: { surface: number }, wasOn = false) => t.surface >= SKIN_CLAIM_CELLS * (wasOn ? Math.pow(2, -DETAIL_HOLD_BINS / 4) : 1);
 
-test("the mask: a resolved surface's noise turns nothing on; a stream does", () => {
+test("the mask: a resolved surface's noise turns nothing on; a stream does, and its landing in a pool", () => {
   assert.ok(code.includes("let d=f32(r.y-r.x)/SK_REC-clamp(0.5-0.125*mean,0.0,1.0);"), "records less the drawn fill");
   assert.ok(code.includes("var mean=select(0.0,u,u>=SK_SHARE*f32(atomicLoad(&wgR[lane]))/SK_REC)"), "the undrawn volume past its share");
-  assert.ok(code.includes("select(0.0,pos,pos>=SK_SHARE*f32(atomicLoad(&wgR[lane]))/SK_REC)"), "the neighbours' claim past its share");
-  assert.ok(code.includes("bitcast<f32>(atomicLoad(&sk[at+3u]))<=0.0){continue;}"), "a neighbour without it stays off");
-  // A pond's surface: 64 cells straddling φ = 0, half full with the band's sampling noise (records 3-5).
-  const surface = tile(Array.from({ length: 64 }, (_, k) => ({ n: 3 + (k % 3), phi: 0 })));
-  assert.deepEqual(surface, { undrawn: 0, positive: 0 }, "no thin tile and no claim");
+  assert.ok(code.includes("if(top>0.0){atomicAdd(&wgS[t],fd);}") && code.includes("atomicStore(&sk[at+3u],bitcast<u32>(surf));"), "the surface cells' net undrawn volume");
+  assert.ok(code.includes("if(!(bitcast<f32>(atomicLoad(&sk[at+3u]))>=SK_CLAIM*select(1.0,SK_HOLD,atomicLoad(&sk[at+4u])==prev))){continue;}"), "the neighbours' claim, held a frame on");
+  assert.ok(Math.abs(SKIN_CLAIM_CELLS - DETAIL_THIN_MIN * Math.pow(2, -DETAIL_HOLD_BINS / 4)) < 1e-12, "the trigger's hold level");
+  // A pond's surface: 64 cells straddling φ = 0 (half full), short of their fill by the band's sampling (records 2-5).
+  const pond = (k: number) => ({ n: 2 + (k % 4), phi: 0, top: 0.9 }), deep = (k: number) => ({ n: 7 + (k % 3), phi: -2, top: -1.5 });
+  const surface = tile(Array.from({ length: 64 }, (_, k) => pond(k)));
+  assert.equal(surface.undrawn, 0, "not thin");
+  assert.ok(!claims(surface, true), "not claimed, even held");
+  // Its noise reaching up (a splash's record a cell, a few cells) beside its deficit: not claimed.
+  assert.ok(!claims(tile([...Array.from({ length: 4 }, () => ({ n: 1, phi: 0.6, top: 1.1 })), ...Array.from({ length: 60 }, (_, k) => pond(k))]), true));
   // A weir's stream: 16 cells a third full, the level set's vertices air.
-  const stream = tile(Array.from({ length: 16 }, () => ({ n: 3, phi: 0.5 })));
-  assert.ok(stream.undrawn >= DETAIL_THIN_MIN && stream.positive > 0);
-  // Where it lands: 16 cells of the stream above 48 of the pool's resolved surface: claimed by its thin neighbour.
-  const landing = tile([...Array.from({ length: 16 }, () => ({ n: 3, phi: 0.5 })), ...Array.from({ length: 48 }, (_, k) => ({ n: 3 + (k % 3), phi: 0 }))]);
-  assert.ok(landing.positive > 0, "the landing is claimed");
+  const stream = tile(Array.from({ length: 16 }, () => ({ n: 3, phi: 0.5, top: 0.9 })));
+  assert.ok(stream.undrawn >= DETAIL_THIN_MIN && claims(stream));
+  // Where it lands: 16 cells of the stream above 48 of the pool's surface and 64 of its deep cells (their records
+  // outnumber the stream's eleven to one): claimed by its thin neighbour; the share of all records claimed nothing.
+  const landing = tile([...Array.from({ length: 16 }, () => ({ n: 3, phi: 0.5, top: 0.9 })), ...Array.from({ length: 48 }, (_, k) => pond(k)), ...Array.from({ length: 64 }, (_, k) => deep(k))]);
+  assert.equal(landing.undrawn, 0, "the landing is not thin itself");
+  assert.equal(landing.before, 0, "the claim before turned it off");
+  assert.ok(claims(landing), "the landing is claimed");
+  // The deep cells' noise is the pool's: a surplus there claims nothing.
+  assert.ok(!claims(tile([...Array.from({ length: 64 }, (_, k) => pond(k)), ...Array.from({ length: 64 }, () => ({ n: 10, phi: -2, top: -1.5 }))]), true));
 });
 
 test("the mesh: the floor open, the side walls and lid capped, the budget's pools", () => {
