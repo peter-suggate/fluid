@@ -48,6 +48,10 @@ fn uniformSurfaceCell(p:vec3i)->vec3i{return p-vec3i(1);}
 fn umCellKind(p:vec3i)->u32{return 0u;}
 fn surfaceHasSolids()->bool{return false;}
 fn surfaceSolidClearance(q:vec3f)->f32{return 1e6;}
+// No contour samples (a 1-texel stand-in, as the pipeline binds without them): the lattice reads alone.
+@group(0) @binding(3) var contourSamples:texture_3d<f32>;
+fn sampleCoord(cell:vec3i)->vec3i{return cell;}
+fn sampleAvailable(coord:vec3i)->bool{let size=textureDimensions(contourSamples);return size.x>1u&&all(vec3u(coord)<size);}
 fn freeFieldCell(cell:vec3i)->f32{return 0.5-((f32(cell.y)+0.5)-(6.3+0.07*f32(cell.z)));}
 ${contactFunctions()}
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
@@ -64,11 +68,12 @@ ${contactFunctions()}
   const input=device.createBuffer({size:cases.length*32,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   const output=device.createBuffer({size:cases.length*16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
   const topology=device.createBuffer({size:4,usage:GPUBufferUsage.STORAGE});
+  const samples=device.createTexture({size:[1,1,1],dimension:"3d",format:"rgba8unorm",usage:GPUTextureUsage.TEXTURE_BINDING});
   const read=device.createBuffer({size:output.size,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
   device.queue.writeBuffer(input,0,new Float32Array(cases.flatMap(c=>[...c.a,0,...c.b,0])));
   try{
    const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);
-   pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:output}},{binding:2,resource:{buffer:topology}}]}));
+   pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:output}},{binding:2,resource:{buffer:topology}},{binding:3,resource:samples.createView()}]}));
    pass.dispatchWorkgroups(Math.ceil(cases.length/64));pass.end();encoder.copyBufferToBuffer(output,0,read,0,output.size);device.queue.submit([encoder.finish()]);
    await read.mapAsync(GPUMapMode.READ);const values=new Float32Array(read.getMappedRange()).slice();read.unmap();
    cases.forEach((c,i)=>{
@@ -79,6 +84,6 @@ ${contactFunctions()}
      assert.ok(Math.abs(got[2]!-c.expected[2]!)<.1&&Math.abs(got[1]!-c.expected[1]!)<.1,`${c.label}: ${got} expected ${c.expected}`);
     }else for(let k=0;k<3;k++)assert.ok(Math.abs(got[k]!-c.expected[k]!)<1e-4,`${c.label}: ${got} expected ${c.expected}`);
    });
-  }finally{input.destroy();output.destroy();topology.destroy();read.destroy();}
+  }finally{input.destroy();output.destroy();topology.destroy();samples.destroy();read.destroy();}
  });
 });

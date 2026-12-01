@@ -38,7 +38,7 @@ test("NB-FLIP: a resting pool beside one-cell tank walls holds no particles", {s
  await withUniformDevice("NB-FLIP calm pool", async device => {
   const {scene, overrides} = document(true), dt = scene.numerics.fixedDt_s;
   scene.duration_s = Math.max(scene.duration_s, 31 * dt);
-  const solver = await createUniformSolver(device, scene, overrides);
+  const solver = await createUniformSolver(device, scene, {...overrides, engine: "uniform"});
   try {
    await advance(solver, 30, dt);
    assert.equal(await liveSamples(device, solver), 0, "live particle samples on a resting pool");
@@ -56,7 +56,7 @@ test("NB-FLIP: coarsening beside a tank floor keeps deep liquid deep", {skip: !p
  await withUniformDevice("NB-FLIP deep coarse corners", async device => {
   const {scene, overrides} = document(false), dt = scene.numerics.fixedDt_s, h = scene.voxelDomain.finestCellSize_m;
   scene.duration_s = Math.max(scene.duration_s, 6 * dt);
-  const solver = await createUniformSolver(device, scene, overrides);
+  const solver = await createUniformSolver(device, scene, {...overrides, engine: "uniform"});
   try {
    await advance(solver, 5, dt);
    const fields = await readUniformFields(device, solver);

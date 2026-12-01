@@ -29,6 +29,7 @@ fn umFramePage()->vec3i{return window.xyz;}
 fn umPresentationEnabled()->bool{return true;}
 fn udrInit(){}
 fn cameraTanHalfFov()->f32{return 0.5;}
+fn cameraRightDirection(forward:vec3f)->vec3f{return normalize(cross(forward,vec3f(0.0,1.0,0.0)));}
 struct OverlayGridFrame {minimumFine:vec3i,dimensions:vec3i,boundsMin:vec3f,size:vec3f}
 ${functionSource("overlayGridFrame")}
 ${functionSource("volumeBoxEdgePixels")}

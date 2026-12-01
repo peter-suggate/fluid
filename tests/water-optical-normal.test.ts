@@ -49,6 +49,10 @@ struct Case{positionKind:vec4f,cellMode:vec4f,extra:vec4f}
 var<private> u:View;var<private> kind:u32;var<private> radius:f32;var<private> testCell:vec3f;
 var<private> normalCube:u32;var<private> normalCubeBase:vec3i;
 var<private> uniformNormalGather:bool;var<private> uniformNormalLoops:bool;var<private> uniformCubeMemo:bool;var<private> mixed:bool;
+// No contour samples (a 1-texel stand-in, as the pipeline binds without them): the phi gather reads the fixture.
+@group(0) @binding(2) var contourSamples:texture_3d<f32>;
+fn sampleCoord(cell:vec3i)->vec3i{return cell;}
+fn sampleAvailable(coord:vec3i)->bool{let size=textureDimensions(contourSamples);return size.x>1u&&all(vec3u(coord)<size);}
 fn fixturePhi(q:vec3f)->f32{
  if(kind==0u){return dot(q*testCell,vec3f(.3,1,.1))+3.7;}
  if(kind==1u){let p=q*testCell-vec3f(3.17,6.23,5.41);return dot(p,p)-4.0;}
@@ -80,9 +84,10 @@ ${baseline}
   const input=device.createBuffer({size:cases.length*48,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   const output=device.createBuffer({size:cases.length*32,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
   const read=device.createBuffer({size:output.size,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+  const samples=device.createTexture({size:[1,1,1],dimension:"3d",format:"rgba8unorm",usage:GPUTextureUsage.TEXTURE_BINDING});
   device.queue.writeBuffer(input,0,new Float32Array(cases.flatMap(c=>c.input)));
   try{
-   const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:output}}]}));pass.dispatchWorkgroups(Math.ceil(cases.length/64));pass.end();encoder.copyBufferToBuffer(output,0,read,0,output.size);device.queue.submit([encoder.finish()]);await read.mapAsync(GPUMapMode.READ);
+   const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:output}},{binding:2,resource:samples.createView()}]}));pass.dispatchWorkgroups(Math.ceil(cases.length/64));pass.end();encoder.copyBufferToBuffer(output,0,read,0,output.size);device.queue.submit([encoder.finish()]);await read.mapAsync(GPUMapMode.READ);
    const values=new Float32Array(read.getMappedRange()).slice();read.unmap();const maxima={plane:0,oldPlane:0,quadratic:0,sphere:{} as Record<string,number>,oldSphere:{} as Record<string,number>};
    cases.forEach((c,i)=>{
     const n=Array.from(values.slice(i*8,i*8+3)),old=Array.from(values.slice(i*8+4,i*8+7));assert.ok(n.every(Number.isFinite));
@@ -97,6 +102,6 @@ ${baseline}
     assert.ok(maxima.sphere[radius!]!<limit!,JSON.stringify(maxima));assert.ok(maxima.sphere[radius!]!*5<maxima.oldSphere[radius!]!,JSON.stringify(maxima));
    }
    console.log(JSON.stringify({cases:cases.length,maxima}));
-  }finally{input.destroy();output.destroy();read.destroy();}
+  }finally{input.destroy();output.destroy();samples.destroy();read.destroy();}
  });
 });

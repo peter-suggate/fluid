@@ -25,7 +25,7 @@ test("window extraction retains coarse liquid across Y and Z page boundaries", {
     words.set([extent, extent, extent, 0], 12); words.set([n, n, n, 1], 20);
     device.queue.writeBuffer(uniform, 0, words);
     const water = new RasterWaterPipeline(device, "rgba8unorm", uniform, bodies);
-    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     try {
       await water.initialize();
       const tiles = await readMixedTileWords(device, solver);

@@ -667,17 +667,20 @@ export const phiBlockBase = (cells: readonly number[]) => Math.ceil((BRICK_PHI_P
 
 /**
  * The h block pool's capacity (blocks of 512 vertices, 2 KiB each): the scene's authored brickPools.present (its
- * measured peak plus headroom), else every vertex brick on a lattice of at most 32768 (64 MiB), else the container's
- * surface extent in bricks: six floor layers and four wall layers (the surface's blocks and presentReach's bricks about
- * them; the 4x and 16x lakes peak at 30.7k and 100.4k, 4.7 x z + 2.9 (x + z) y). The full copy (the reference: every
- * live brick no F slot holds is a block) takes every vertex brick. Fixed at creation; a copy that needs more fails the
- * engine loudly (FAIL.PRESENT).
+ * measured peak plus headroom), else every vertex brick on a cover of at most BRICK_PRESENT_ALL_BLOCKS (256 MiB, the
+ * vertex texture every copy wrote until 2026-12-01: no scene pays more than it did, and none can run out), else the
+ * container's surface extent in bricks, six floor layers and four wall layers (the surface's blocks and presentReach's
+ * bricks about them; the 4x and 16x lakes peak at 31.7k and 104.5k over 240 steps, 4.9 x z + 3.2 (x + z) y at 16x).
+ * Only the 16x lake's cover is over the bound, and it authors its pool; a splashing scene over it should too. The full
+ * copy (the reference: every live brick no F slot holds is a block) takes every vertex brick. Fixed at creation; a copy
+ * that needs more fails the engine loudly (FAIL.PRESENT).
  */
+export const BRICK_PRESENT_ALL_BLOCKS = 131072;
 export function brickPresentBlocks(cells: readonly number[], authored?: number, full = false): number {
   if (authored !== undefined) return authored;
   const [x, y, z] = coverVertices(cells) as [number, number, number], all = x * y * z;
   if (full) return all;
-  return all <= 32768 ? all : Math.min(all, Math.max(32768, 6 * x * z + 4 * (x + z) * y));
+  return all <= BRICK_PRESENT_ALL_BLOCKS ? all : Math.min(all, Math.max(BRICK_PRESENT_ALL_BLOCKS, 6 * x * z + 4 * (x + z) * y));
 }
 
 /** The densified vertices (tools and tests, BrickPresentation.densify): brickPhiAt at every vertex. */

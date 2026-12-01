@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { uniformRigidCoverageWGSL } from "../lib/methods/uniform/uniform-rigid-coverage.wgsl";
+import { uniformRigidCoverageSource } from "../lib/methods/uniform/uniform-rigid-coverage.wgsl";
 import { readMixedBuffer } from "./helpers/uniform-mixed-native-fields";
 import { withUniformDevice } from "./helpers/uniform-geometric";
 
@@ -20,7 +20,9 @@ fn umInsideBody(i:u32,p:vec3f)->bool{
  if(p.x<2.0){return p.y<0.5;}
  return select(p.y<0.5,p.z<0.5,i==1u);
 }
-${uniformRigidCoverageWGSL}
+// The sampled union (no rounded plates: the stub bodies are not plates, and the plates' exact integration reads the
+// solid bindings, umSolidBodyCuts).
+${uniformRigidCoverageSource(undefined, false)}
 @group(0) @binding(0) var<storage,read_write> result:array<f32>;
 @compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) id:vec3u){result[id.x]=umCellBodyFraction(vec3i(i32(id.x),0,0));}
 ` });

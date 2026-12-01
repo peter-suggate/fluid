@@ -18,7 +18,7 @@ test("trough contact mesh retains native voxel contact through ball impact",{ski
   const water=new RasterWaterPipeline(device,"rgba8unorm",uniform,bodies);
   await water.initialize();
   const full=await device.createComputePipelineAsync({layout:water.denseExtractionLayoutForQA,compute:{module:device.createShaderModule({code:surfaceExtractionShader.replace("  classifyCube(vec3i(gid));","  classifyCube(vec3i(gid)+umWallLow());")}),entryPoint:"extractMain"}});
-  const solver=await createUniformSolver(device,scene);
+  const solver=await createUniformSolver(device,scene,{engine:"uniform"});
   try{
    for(let i=1;i<=120;i++)await advanceUniform(solver,i/60);
    let capture=0;

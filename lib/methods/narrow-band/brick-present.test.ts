@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BrickLayout, F_CLASS, NONE, REC, boxPadded } from "./brick-abi";
 import { BrickEngine } from "./brick-engine";
-import { BrickPresentation, WGSL_DIFF, brickPresentFullDefault, presentCommonWGSL } from "./brick-present";
+import { BRICK_PRESENT_ALL_BLOCKS, BrickPresentation, WGSL_DIFF, brickPresentBlocks, brickPresentFullDefault, presentCommonWGSL } from "./brick-present";
 import { levelSetFillWGSL } from "../../core/level-set-fill.wgsl";
 import { solidVoxelsOnMovedLattice } from "../../core/scene-lattice";
 import { brickSceneSetup } from "./brick-scene";
@@ -61,6 +61,16 @@ test("brick presentation: the diff passes' text (slot liveness, moved pages both
     delete process.env.NB_BRICK_PRESENT_FULL; assert.equal(brickPresentFullDefault(), false);
     process.env.NB_BRICK_PRESENT_FULL = "1"; assert.equal(brickPresentFullDefault(), true);
   } finally { if (was === undefined) delete process.env.NB_BRICK_PRESENT_FULL; else process.env.NB_BRICK_PRESENT_FULL = was; }
+});
+
+test("brick presentation: the h block pool holds every vertex brick up to the old texture's size, the surface extent past it, an authored pool as authored", () => {
+  // The 4x lake's cover (65 x 29 x 65 vertex bricks) is under the bound: every vertex brick, as its texture held.
+  assert.equal(brickPresentBlocks([512, 224, 512]), 65 * 29 * 65);
+  assert.ok(65 * 29 * 65 <= BRICK_PRESENT_ALL_BLOCKS);
+  // The 16x lake's (129 x 29 x 129, 482,589) is over it: the surface extent, at least the bound; its authored pool wins.
+  assert.equal(brickPresentBlocks([1024, 224, 1024]), Math.max(BRICK_PRESENT_ALL_BLOCKS, 6 * 129 * 129 + 4 * 258 * 29));
+  assert.equal(brickPresentBlocks([1024, 224, 1024], 130_660), 130_660);
+  assert.equal(brickPresentBlocks([1024, 224, 1024], undefined, true), 129 * 29 * 129, "the full copy holds every vertex brick");
 });
 
 const engineFor = (scene: ReturnType<typeof sceneDocument>, definition: ReturnType<typeof getSceneDefinition>) => {
