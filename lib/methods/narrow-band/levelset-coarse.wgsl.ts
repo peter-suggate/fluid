@@ -667,7 +667,10 @@ fn lcBuildDistance(v:vec3i,c:vec3i,n:array<f32,7>)->f32{
    // the same 992 projections and 3.7k iterations.
    let side=toward<vec3f(0.0);let level=toward==vec3f(0.0);
    distance=min(distance,lcProject(v,lcCellOf(v-vec3i(side))));
-   if(any(level)){
+${walls ? `   // A shut descent cell: each open incident cell's projection (lcProject skips a shut one), as the old start walked to
+   // an open one, so a vertex beside a wall is not left at the fallback. The open set is mirror-symmetric.
+   if(!nbInWallC(lcCellOf(v-vec3i(side)))){for(var k=0u;k<8u;k++){distance=min(distance,lcProject(v,lcCellOf(v-lcCorner(k))));}}
+` : ""}   if(any(level)){
     for(var start=1u;start<8u;start++){
      let k=lcCorner(start);
      if(any((k!=vec3i(0))&!level)){continue;}
