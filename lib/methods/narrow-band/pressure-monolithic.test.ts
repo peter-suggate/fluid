@@ -81,3 +81,17 @@ test("monolithic coupling: the slots' Z and fold launch through pmgBodyGate's wo
   for (const w of words) assert.ok(w + 3 <= MG_GATE.BZ || w >= MG_GATE.BF + 3, `gate word ${w} clear of the body gates`);
   assert.ok(MG_GATE.BZ + 3 <= MG_GATE.BF && MG_GATE.BF + 3 <= ARGS.LANE_F, "inside lane P");
 });
+
+test("monolithic coupling: a motor-attached body's faces are its implicit parent's rows", () => {
+  // A paddle's blades move with their free hull: their face rows are the hull's (arms about its centre, its V*), so the
+  // hull's blade traction is implicit too. A motor child of a parent that is not implicit (fixed, held) stays explicit,
+  // the solve unchanged. Without the density (no motor records) only the body itself is its owner.
+  const hinged = placements(true, true, 1000).all, free = placements(true).all;
+  const of = (all: BrickPlacement[], k: string) => all.find(p => p.kernel.label.split(" / ").pop()!.split(":").pop() === k)!.kernel;
+  const j = of(hinged, "pmgBodyJ").code;
+  assert.ok(j.includes("let m=bodyMotors[i];if(m.pivotParent.w>0.5){let p=u32(m.pivotParent.w)-1u;"), "the owner reads the motor's parent");
+  assert.ok(j.includes("&&mbImplicit(p)){return p;}"), "only an implicit parent owns a child's rows");
+  assert.ok(j.includes("if(mbOwner(i)<MB_N){dyn|=1u<<i;}") && j.includes("let o=mbOwner(i);"), "J tags the rows with the owner");
+  assert.ok(j.includes("((o+1u)<<12u)") && j.includes("let hg=mbHinge(o);"), "the word and V* are the owner's");
+  assert.ok(!of(free, "pmgBodyJ").code.includes("bodyMotors"), "no motor read without the density");
+});

@@ -861,6 +861,13 @@ fn mbSum6(lid:u32,lin:vec3f,ang:vec3f)->f32{
   const mbBodies = bodies ? pbBrickBodiesWGSL(bodies) + "\n" + /* wgsl */`
 // A dynamic body with mass: the integrator's (rigidIsDynamic; a held or fixed body integrates nothing).
 fn mbImplicit(i:u32)->bool{let b=bodies[i];return b.material.z>0.5&&b.material.z<1.5&&b.inverseMassInertia.x>0.0;}
+// The implicit body whose rows a body's faces are: itself, or the dynamic parent a motor attaches it to (its faces
+// move with the parent, plus the motor's prescribed turn, which the stamp's W carries), else MB_N (explicit).
+fn mbOwner(i:u32)->u32{
+  if(mbImplicit(i)){return i;}${hinges ? `
+  let m=bodyMotors[i];if(m.pivotParent.w>0.5){let p=u32(m.pivotParent.w)-1u;if(p<${u(NB)}&&mbImplicit(p)){return p;}}` : ""}
+  return ${u(NB)};
+}
 // The solve's bodies: the ring's gate with the coupling on, past the boot (the kick has no couple; step 0 is the boot's ring).
 fn mbOn()->bool{return pbBrickBodiesOn()&&(nbRing(cfg.x,NB_RING_BODY_FLAGS)&NB_BODY_FLAG_COUPLING)!=0u&&nbRing(cfg.x,NB_RING_STEP)>0u;}
 // A Z bearing (springHingeZ, the integrator's rigidKicked): the body turns about its axle and nothing else, so its
@@ -897,7 +904,7 @@ var<workgroup> mbHead:vec4u;var<workgroup> mbAny:atomic<u32>;
       let s=nbListSlot(NB_LIST_F_BODY,e);let k=nbFRec(s,NB_REC_CUT);
       if(k!=NB_NONE){
         let mask=bitcast<u32>(cut[NB_CUT_BMASK+k])&pbBodyMaskAll();var dyn=0u;
-        var rem=mask;while(rem!=0u){let i=firstTrailingBit(rem);rem&=rem-1u;if(mbImplicit(i)){dyn|=1u<<i;}}
+        var rem=mask;while(rem!=0u){let i=firstTrailingBit(rem);rem&=rem-1u;if(mbOwner(i)<MB_N){dyn|=1u<<i;}}
         head=vec4u(1u,s,k,dyn);
       }
     }
@@ -917,11 +924,18 @@ var<workgroup> mbHead:vec4u;var<workgroup> mbAny:atomic<u32>;
       let r=pbCoupleBody(i,c,1.0,0.0,1.0);if(!r.near){continue;}
       let q=vec3i(round(r.reaction*(4.0/(h*h))));
       if(all(q==vec3i(0))){continue;}
-      let word=u32(q.x+4)|(u32(q.y+4)<<4u)|(u32(q.z+4)<<8u)|((i+1u)<<12u);
-      if(n==0u){w0=word;}else if(n==1u){w1=word;}else{nbFail(NB_FAIL_UNSUPPORTED,0xb4000000u|nbFRec(s,NB_REC_KEY));}
-      n+=1u;
-      let hg=mbHinge(i);
-      if(hg.on){let a=0.25*vec3f(q)*(h*h);let z=vec3f(0.0,0.0,1.0);dRhs-=hg.dw*(dot(a,cross(z,hg.arm))+cross(pbWorldCell(c)-pbBodyPositionOf(i),a).z)/h;}
+      // The row is the owner's: a motor-attached body's faces are its parent's (arms about the parent's centre).
+      let o=mbOwner(i);
+      var merged=false;
+      if(n>=1u&&((w0>>12u)&31u)==o+1u){let m=vec3i(i32(w0&15u),i32((w0>>4u)&15u),i32((w0>>8u)&15u))-4+q;
+        if(all(m>=vec3i(-4))&&all(m<=vec3i(11))){w0=u32(m.x+4)|(u32(m.y+4)<<4u)|(u32(m.z+4)<<8u)|((o+1u)<<12u);merged=true;}}
+      if(!merged){
+        let word=u32(q.x+4)|(u32(q.y+4)<<4u)|(u32(q.z+4)<<8u)|((o+1u)<<12u);
+        if(n==0u){w0=word;}else if(n==1u){w1=word;}else{nbFail(NB_FAIL_UNSUPPORTED,0xb4000000u|nbFRec(s,NB_REC_KEY));}
+        n+=1u;
+      }
+      let hg=mbHinge(o);
+      if(hg.on){let a=0.25*vec3f(q)*(h*h);let z=vec3f(0.0,0.0,1.0);dRhs-=hg.dw*(dot(a,cross(z,hg.arm))+cross(pbWorldCell(c)-pbBodyPositionOf(o),a).z)/h;}
       else{dRhs-=dt*h*dot(0.25*vec3f(q),g);}
     }
   }
