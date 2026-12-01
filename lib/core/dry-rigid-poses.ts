@@ -8,7 +8,7 @@
  * drawn poses as a resident solver's readback is published, so picking, cuts
  * and gizmos see the frame on screen.
  */
-import type { SceneDescription } from "./model";
+import { rigidBodyHasFixedPose, type SceneDescription } from "./model";
 import { samplePrescribedRigidBody } from "./prescribed-rigid-motion";
 import type { RigidBodyState } from "./rigid-body";
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
@@ -30,4 +30,24 @@ export function dryPrescribedRigidPoses(scene: SceneDescription, bodies: readonl
   if (planSceneRuntime(scene).fluidSolver || !bodies.some(rigidBodyIsPrescribed)) return undefined;
   const posed = bodies.map(body => samplePrescribedRigidBody(body, time_s, scene.numerics.fixedDt_s));
   return { bodies: posed, poses: posed.slice(0, capacity).map(body => ({ id: body.description.id, position_m: body.position_m, orientation: body.orientation })) };
+}
+
+/**
+ * Whether no body in the roster can move between presentations: each has a fixed pose (no prescribed motion, pose
+ * track, motor or kinematic plugin), no hinge or launcher, and none is held. A moving body's pose lives on the GPU,
+ * where the presentation cannot see it change, so only such a roster lets a still dry frame keep the bodies it drew.
+ */
+export function rigidRosterHasFixedPoses(bodies: readonly RigidBodyState[]): boolean {
+  return bodies.every(body => rigidBodyHasFixedPose(body.description) && !body.description.springHingeZ
+    && !body.description.launcher && !body.held);
+}
+
+/**
+ * The drawn state of a fixed roster (pose, draw pose, hidden flag and selection highlight of every body), or
+ * undefined when a body can move. Equal keys over the same descriptions draw the same bodies.
+ */
+export function fixedRigidPresentationKey(bodies: readonly RigidBodyState[], selectedBodyId: string | undefined): string | undefined {
+  if (!rigidRosterHasFixedPoses(bodies)) return undefined;
+  return JSON.stringify([selectedBodyId ?? null, bodies.map(body => [body.description.id, body.position_m, body.orientation,
+    body.renderOrientation ?? null, body.description.renderHidden === true])]);
 }

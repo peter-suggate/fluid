@@ -49,3 +49,27 @@ test("production view withdrawal invalidates dry target ownership across fluid-o
  SparseVoxelDrySceneRenderer.prototype.setRasterVisibilityView.call(receiver as never,undefined);
  assert.equal(receiver.visibilityViewValid,false);assert.equal(dryFrameReuse.matches(base),false);
 });
+
+test("a roster nothing can move keeps a still dry frame; its drawn state keys it",async()=>{
+ const {createBodyDescription,initializeRigidBody}=await import("../lib/core/rigid-body");
+ const {fixedRigidPresentationKey,rigidRosterHasFixedPoses}=await import("../lib/core/dry-rigid-poses");
+ const {SparseVoxelDrySceneRenderer}=await import("../lib/svo/pipeline/webgpu-svo-dry-scene");
+ const fixed=initializeRigidBody({...createBodyDescription("box",1,1),motion:"static"});
+ const key=fixedRigidPresentationKey([fixed],undefined);
+ assert.ok(key!==undefined&&rigidRosterHasFixedPoses([])&&rigidRosterHasFixedPoses([fixed]));
+ for(const [name,body] of [
+  ["dynamic",initializeRigidBody({...fixed.description,motion:"dynamic"})],
+  ["held",{...fixed,held:true}],
+  ["kinematic",{...fixed,description:{...fixed.description,kinematic:true}}],
+  ["hinged",{...fixed,description:{...fixed.description,springHingeZ:{pivot_m:{x:0,y:0,z:0},stiffness_Nm_rad:1,damping_Nms_rad:0,limits_rad:[-1,1]}}}],
+ ] as const)assert.equal(fixedRigidPresentationKey([fixed,body as never],undefined),undefined,name);
+ assert.notEqual(fixedRigidPresentationKey([{...fixed,position_m:{...fixed.position_m,x:fixed.position_m.x+1e-6}}],undefined),key,"pose");
+ assert.notEqual(fixedRigidPresentationKey([fixed],fixed.description.id),key,"selection");
+ assert.notEqual(fixedRigidPresentationKey([{...fixed,description:{...fixed.description,renderHidden:true}}],undefined),key,"hidden");
+ const receiver={dryFrameControlRevision:0,fixedRigidKey:undefined as string|undefined,fixedRigidDescriptions:[]};
+ const set=(k:string|undefined,d:readonly unknown[])=>SparseVoxelDrySceneRenderer.prototype.setFixedRigidPresentation.call(receiver as never,k,d as never);
+ set(key,[fixed.description]);assert.equal(receiver.dryFrameControlRevision,1);
+ set(key,[fixed.description]);assert.equal(receiver.dryFrameControlRevision,1,"unchanged roster keeps the frame");
+ set(key,[{...fixed.description}]);assert.equal(receiver.dryFrameControlRevision,2,"an edited description redraws");
+ set(undefined,[]);assert.equal(receiver.dryFrameControlRevision,3,"a movable roster withdraws");
+});

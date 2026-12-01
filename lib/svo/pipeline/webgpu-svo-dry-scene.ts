@@ -5879,6 +5879,18 @@ export class SparseVoxelDrySceneRenderer {
   /** Content drawn into the dry target after this pass (cloth surfaces) moved:
    * a reused still frame would keep its previous pose underneath the new one. */
   invalidateStillFrame(): void { this.dryFrameControlRevision++; }
+  private fixedRigidKey?: string;
+  private fixedRigidDescriptions: readonly RigidBodyDescription[] = [];
+  /** The drawn state of a roster that nothing can move (dry-rigid-poses.ts), or undefined when a body can move.
+   * Only a fixed roster lets bodies stay in a still frame; any change to its key or descriptions redraws it. */
+  setFixedRigidPresentation(key: string | undefined, descriptions: readonly RigidBodyDescription[]): void {
+    const previous = this.fixedRigidDescriptions;
+    if (key === this.fixedRigidKey && descriptions.length === previous.length
+      && descriptions.every((description, index) => description === previous[index])) return;
+    this.fixedRigidKey = key;
+    this.fixedRigidDescriptions = descriptions;
+    this.dryFrameControlRevision++;
+  }
   private dryFrameTilingEnabled = false;
   private visibilityView?: Float32Array;
   private visibilityViewRevision = 0;
@@ -6984,7 +6996,7 @@ export class SparseVoxelDrySceneRenderer {
       splitReady: useSplit,
       meshReady: this.surfaceMeshStatus?.state === "ready" && this.surfaceMeshStatus.drawn === true,
       derivedSettled: !derivedRequired || content?.settled === true,
-      hasBodies: this.rigidBodiesRequested(), waterShadows: this.experiments.waterShadows === true,
+      hasBodies: this.rigidBodiesRequested() && this.fixedRigidKey === undefined, waterShadows: this.experiments.waterShadows === true,
       diagnostic: this.disabledStages.size > 0 || this.splitDiagnosticsActive || this.experiments.primaryWorkMap === true || this.probeRequest !== undefined || this.identityPlanesInspected,
       // These optional caches can still converge without changing scene data.
       evolvingVisibilityCache: this.experiments.voxelLightCache !== false

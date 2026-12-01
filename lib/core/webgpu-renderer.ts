@@ -109,7 +109,7 @@ import {
   surfaceMeshConstructionFailed,
 } from "../svo/features/primary-visibility/svo-surface-mesh";
 import { planSceneRuntime } from "./scene-runtime";
-import { dryPrescribedRigidPoses } from "./dry-rigid-poses";
+import { dryPrescribedRigidPoses, fixedRigidPresentationKey, rigidRosterHasFixedPoses } from "./dry-rigid-poses";
 import type { GPUStatus } from "./gpu-status";
 import {
   resolveEffectiveRendererStatus,
@@ -3130,7 +3130,10 @@ export class FluidLabRenderer {
     // The visibility key ignores only simulation-only uniform lanes; scene,
     // camera and receiver changes still invalidate it. Water-shadow variants
     // explicitly refuse reuse because optical coverage changes independently.
-    this.svoDryScenePipeline?.setRasterVisibilityView(sparsePresentationRequired && (!bodies.length || this.currentInteractionScene) ? packed : undefined);
+    // Bodies that nothing can move (static, unheld, unposed) are scenery for this
+    // key; their drawn state is keyed below, where the drawn roster is final.
+    this.svoDryScenePipeline?.setRasterVisibilityView(sparsePresentationRequired
+      && (!bodies.length || this.currentInteractionScene || rigidRosterHasFixedPoses(bodies)) ? packed : undefined);
     // A paused placement or carry still needs fresh render records. The rigid
     // system uploads only changed commands/roster entries, preserving GPU-owned
     // poses for all other bodies without spending a simulation step.
@@ -3189,6 +3192,7 @@ export class FluidLabRenderer {
         ? rigidScreenBounds(this.bodyUploadWords, Math.min(bodies.length, GPU_RIGID_BODY_CAPACITY), basis,
           cameraTanHalfFov(camera), this.presentationTexture.width, this.presentationTexture.height) : undefined);
       this.svoDryScenePipeline?.setRigidSurfaceBodies(surfaceBodies);
+      this.svoDryScenePipeline?.setFixedRigidPresentation(fixedRigidPresentationKey(bodies, selectedBodyId), surfaceBodies);
       this.svoDryScenePipeline?.setRigidBodyCount(bodies.length, svoDryRigidBounds(bodies, this.rigidBoundsScratch));
     }
     // Reduced-rate cone lighting is the production default: quarter-axis-rate
