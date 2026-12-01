@@ -102,7 +102,10 @@ export const MG_GATE = { F: ARGS.LANE_P, C: ARGS.LANE_P + 3, ONE: ARGS.LANE_P + 
   TW: ARGS.LANE_P + 30,
   /** The rigid coupling's per-slot passes (pmgBodyGate, after pmgBodyJ): BZ pmgBodyZ's (F_BODY's G1 triple) and BF
    * pmgBodyFold's ([body capacity, 1, 1]) while the solve holds an implicit body, else no workgroup. */
-  BZ: ARGS.LANE_P + 96, BF: ARGS.LANE_P + 99 } as const;
+  BZ: ARGS.LANE_P + 96, BF: ARGS.LANE_P + 99,
+  /** The native smoothers' pages (pmgCoarsenTop's lists, pmgTop NLP and NLS): NP the pages whose native rows touch no
+   * seam (the kernels built without the seam sums), NS those that do; no workgroup when the slot is closed. */
+  NP: ARGS.LANE_P + 90, NS: ARGS.LANE_P + 93 } as const;
 /** P's header words (set 128..191). */
 export const MG_HEADER = {
   OPEN: 128, RMAX: 129, RZ: 130, ALPHA: 131, ITERATIONS: 132, CAPPED: 133, RMAX0: 134, TOTAL: 135,
@@ -225,6 +228,12 @@ export function mgTopLayout(C: number, F: number, top: MGTop = mgTop([0, 0, 0]))
     PHW: take(4 * C),
     /** DRYL's count (projectF appends, projectDry reads, pmgListArgs zeroes it for the step's projection). */
     DRYN: take(1),
+    /**
+     * The native smoothers' pages (pmgCoarsenTop, from C_ALL): NLN the two counts, NLP the C_ALL indices of the pages
+     * with native rows and no seam face (P_SEAMN 0), NLS those with seam faces. A DEEP16 page (DEEP16_SPLIT) is on
+     * neither: pmgDeepPost runs it.
+     */
+    NLN: take(2), NLP: take(C), NLS: take(C),
   };
   // T >= 8: the direct tables IX_l (L6 .. LT; a level's bounded coordinates, x fastest: NONE, or the row) and the
   // counts N_l of L8 .. LT (the header holds N5 .. N7).
@@ -606,6 +615,9 @@ fn pGate(open:bool){
   args[P_GATE_FC]=select(0u,min(fc,NB_FOLD),open&&fc>0u);args[P_GATE_FC+1u]=max(1u,(fc+NB_FOLD-1u)/NB_FOLD);args[P_GATE_FC+2u]=1u;
   args[P_GATE_S]=select(0u,min(m,NB_FOLD),open&&m>0u);args[P_GATE_S+1u]=max(1u,(m+NB_FOLD-1u)/NB_FOLD);args[P_GATE_S+2u]=1u;
   args[P_GATE_ONE]=select(0u,1u,open);args[P_GATE_ONE+1u]=1u;args[P_GATE_ONE+2u]=1u;${wide ? "pTopGates(open);" : ""}
+  let np=pmgTop[T_NLN];let ns=pmgTop[T_NLN+1u];
+  args[P_GATE_NP]=select(0u,min(np,NB_FOLD),open&&np>0u);args[P_GATE_NP+1u]=max(1u,(np+NB_FOLD-1u)/NB_FOLD);args[P_GATE_NP+2u]=1u;
+  args[P_GATE_NS]=select(0u,min(ns,NB_FOLD),open&&ns>0u);args[P_GATE_NS+1u]=max(1u,(ns+NB_FOLD-1u)/NB_FOLD);args[P_GATE_NS+2u]=1u;
   atomicStore(&nbSet[PH_OPEN],select(0u,1u,open));
 }
 fn pTolR()->f32{let h=nbRingF(cfg.x,NB_RING_H);return bitcast<f32>(cfg.w)*h*h;}
@@ -1259,7 +1271,7 @@ fn pLiquidTile(p:vec3i,T:vec3i)->bool{
     nativeApplyDiff("pApplyNX", "pSeamX", (cs, i) => `pres[NB_PRES_C_X+NB_STRIDE*${cs}+${i}]`, (s, l) => `pres[NB_PRES_F_X+NB_STRIDE*${s}+${l}]`, (s, i, t, a) => `pcNbrX(${s},${i},${t},T,${a})`) + /* wgsl */`
 var<workgroup> w2D:array<f32,512>;var<workgroup> w2K:array<vec3f,512>;var<workgroup> wNat:atomic<u32>;
 var<workgroup> w3D:array<f32,64>;var<workgroup> w3K:array<vec3f,64>;var<workgroup> w4D:array<f32,8>;var<workgroup> w4K:array<vec3f,8>;
-var<workgroup> wDeep:u32;var<workgroup> wLow:array<u32,3>;
+var<workgroup> wDeep:u32;var<workgroup> wLow:array<u32,3>;var<workgroup> wSeamA:atomic<u32>;var<workgroup> wSeamU:u32;
 // A native row's neighbour X: a DEEP16 cell's X16 carried by the row's own seam head (pressure-deep16.wgsl.ts).
 fn pcNbrX(s:u32,i:u32,Tn:vec3i,T:vec3i,a:u32)->f32{if(pdDeep16(s)){return pdSeen(pdX16(s,Tn),T,a);}return pres[NB_PRES_C_X+NB_STRIDE*s+i];}
 // A DEEP16 page (pressure-deep16.wgsl.ts; pressure-composite-model.ts's deep rows): its tiles carry nothing (L2 D 0,
@@ -1326,7 +1338,7 @@ fn pcDeepPage(p:vec3i,cs:u32,i:u32){
 }
 @compute @workgroup_size(512) fn pmgCoarsenC(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${pageHead("all")}
   qStageW(cs,lid);
-  if(lid==0u){atomicStore(&wNat,0u);wDeep=select(0u,1u,pdDeep16(cs));}
+  if(lid==0u){atomicStore(&wNat,0u);atomicStore(&wSeamA,0u);wDeep=select(0u,1u,pdDeep16(cs));}
   workgroupBarrier();
   if(workgroupUniformLoad(&wDeep)!=0u){${split ? "return;" : "pcDeepPage(p,cs,lid);return;"}}
   // A DEEP16 page below along a: this page's lower-face links to its carried 16h rows are over sqrt(OC) a level, not OC.
@@ -1337,7 +1349,12 @@ fn pcDeepPage(p:vec3i,cs:u32,i:u32){
   var D0=0.0;if(nat){D0=pP(NB_PRES_C_DIAG,cs,i);}
   var fsv:array<u32,6>;var cnt=0u;
   for(var f=0u;f<6u;f++){fsv[f]=NB_NONE;if(nat&&D0>0.0){fsv[f]=pSeamBrick(T,f);if(fsv[f]!=NB_NONE){cnt++;}}}
-  let st=pScan512(lid,cnt);
+  // A page with no seam face (most pages) skips the scan: every offset 0 and the count 0, as the scan gives them.
+  if(cnt>0u){atomicOr(&wSeamA,1u);}
+  workgroupBarrier();
+  if(lid==0u){wSeamU=atomicLoad(&wSeamA);}
+  var st=0u;
+  if(workgroupUniformLoad(&wSeamU)!=0u){st=pScan512(lid,cnt);}else if(lid==0u){wSN=0u;}
   var k=st;
   for(var f=0u;f<6u;f++){if(fsv[f]!=NB_NONE){pmgC[P_SEAML+3072u*cs+k]=f32((i<<3u)|f);pmgC[P_SEAMF+3072u*cs+k]=f32(fsv[f]);k++;}}
   pmgC[P_SEAMT+512u*cs+i]=f32((st<<3u)|cnt);
@@ -1506,15 +1523,23 @@ fn ${name}(key:u32)->u32{
   workgroupBarrier();
   if(t==0u){pmgTop[T_RBN]=atomicLoad(&wRB);pmgTop[T_SBN]=atomicLoad(&wSB);}
 `;
+  // The native smoothers' lists (NLP, NLS: a page with native rows, L5 KU, by whether it holds seam faces, read as
+  // pSeamN reads them), and the r.z word (R_ZC + e) of a page on neither, which pmgNativePost0 does not write: 0.
   const coarsenL5 = /* wgsl */`  if(t<4u){atomicStore(&cN[t],0u);}
+  if(t<2u){atomicStore(&wNL[t],0u);}
   if(t==0u){wNC=nbListCount(NB_LIST_C_ALL);}
   let nC=workgroupUniformLoad(&wNC);
   for(var e=t;e<nC;e+=1024u){
     let cs=nbListSlot(NB_LIST_C_ALL,e);
     if(pmgC[pL5(CH_D,cs)]>0.0){let i=atomicAdd(&cN[0],1u);pmgTop[T_SLOT5+i]=cs;pmgTop[T_IDX5+cs]=i;}else{pmgTop[T_IDX5+cs]=NB_NONE;}
+    ${split ? "if(!pdDeep16(cs)){" : "{"}
+      if(pmgC[pL5(CH_KU,cs)]>0.0){
+        let k=select(0u,1u,min(u32(pmgC[P_SEAMN+cs]),3072u)>0u);let j=atomicAdd(&wNL[k],1u);pmgTop[select(T_NLP,T_NLS,k==1u)+j]=e;
+      }else{pmgRed[R_ZC+e]=0.0;}
+    }
   }
   sbwb();
-  if(t==0u){wN5=atomicLoad(&cN[0]);}
+  if(t==0u){wN5=atomicLoad(&cN[0]);pmgTop[T_NLN]=atomicLoad(&wNL[0]);pmgTop[T_NLN+1u]=atomicLoad(&wNL[1]);}
   let n5=workgroupUniformLoad(&wN5);
 `;
   // The dense level T: its operator, row R by lane R, Gauss-Jordan, and the gate.
@@ -1600,12 +1625,12 @@ fn ${name}(key:u32)->u32{
   }
   sbwb();`;
   const deepLevels = Array.from({ length: TL - 5 }, (_, k) => 6 + k);
-  const coarsenTop = kernel("pmgCoarsenTop", [CFG, setRW, dirRO, cRW, topRW, argsRW], ["gate"], TOPCOMMON + (!deepTop ? /* wgsl */`
+  const coarsenTop = kernel("pmgCoarsenTop", [CFG, setRW, dirRO, cRW, topRW, argsRW, redRW], ["red", "gate"], TOPCOMMON + (!deepTop ? /* wgsl */`
 var<workgroup> hk6:array<atomic<u32>,${HS6}>;var<workgroup> hv6:array<u32,${HS6}>;
 var<workgroup> hk7:array<atomic<u32>,${HS7}>;var<workgroup> hv7:array<u32,${HS7}>;
 var<workgroup> cN:array<atomic<u32>,4>;
 var<workgroup> gA:array<f32,${MG_ROWS7 * MG_ROWS7}>;
-var<workgroup> wNC:u32;var<workgroup> wN5:u32;var<workgroup> wN6:u32;var<workgroup> wN7:u32;var<workgroup> wRB:atomic<u32>;var<workgroup> wSB:atomic<u32>;
+var<workgroup> wNC:u32;var<workgroup> wN5:u32;var<workgroup> wN6:u32;var<workgroup> wN7:u32;var<workgroup> wRB:atomic<u32>;var<workgroup> wSB:atomic<u32>;var<workgroup> wNL:array<atomic<u32>,2>;
 ${hashInsert("hIns6", "hk6", HS6)}
 ${hashInsert("hIns7", "hk7", HS7)}
 ` + coarsenHead + /* wgsl */`  for(var j=t;j<${HS6}u;j+=1024u){atomicStore(&hk6[j],NB_NONE);}
@@ -1664,7 +1689,7 @@ ${hashInsert("hIns7", "hk7", HS7)}
 ` : /* wgsl */`
 var<workgroup> cN:array<atomic<u32>,4>;
 var<workgroup> gA:array<f32,${MG_ROWS7 * MG_ROWS7}>;
-var<workgroup> wNC:u32;var<workgroup> wN5:u32;var<workgroup> wF:u32;var<workgroup> wT:u32;var<workgroup> wRB:atomic<u32>;var<workgroup> wSB:atomic<u32>;
+var<workgroup> wNC:u32;var<workgroup> wN5:u32;var<workgroup> wF:u32;var<workgroup> wT:u32;var<workgroup> wRB:atomic<u32>;var<workgroup> wSB:atomic<u32>;var<workgroup> wNL:array<atomic<u32>,2>;
 var<workgroup> wScan:array<u32,1024>;
 ${deepLevels.map(l => `const P_IXB${l}:vec3i=vec3i(${TOP.bounds![l - 6]!.join(",")});`).join("")}
 fn tIx(q:vec3i,b:vec3i)->u32{return u32(q.x+b.x*(q.y+b.y*q.z));}
@@ -2337,45 +2362,60 @@ fn pNatQ(p:vec3i,T:vec3i)->u32{if(!pTileIn(T)){return NB_NONE;}let s=qPage(p,T,3
     workgroupBarrier();
   }
   let v=select(0.0,wN[lid],row||deep);`;
-  const nativeHead = (skip = "") => /* wgsl */`${pageHead("native", skip, false, true)}
+  // A page of the native lists (pmgCoarsenTop: NLS when seam, else NLP; MG_GATE.NS / NP), g its C_ALL index. A plain
+  // page's kernels are built without the seam sums (P_SEAMN 0: each sum is 0) and their workgroup arrays and barriers,
+  // which cost 0.09 ms a kernel on the 16x lake by their presence alone; the lists also skip C_ALL's pages without
+  // native rows (6586 empty 512-lane workgroups a launch there). Lane A4, 2026-12-02.
+  const nativeHead = (seam: boolean) => /* wgsl */`
+  if(lid==0u){wCount=pmgTop[T_NLN+${seam ? "1u" : "0u"}];}
+  let gl=nbGroup(wid);if(gl>=workgroupUniformLoad(&wCount)){return;}
+  let g=pmgTop[${seam ? "T_NLS" : "T_NLP"}+gl];let cs=nbListSlot(NB_LIST_C_ALL,g);
+  qStageK(cs,lid);workgroupBarrier();
+  let p=nbKeyCoord(nbCRec(cs,NB_REC_KEY));
   let c2l=nbLocalCoord(lid);let T=8*p+c2l;let par=pPar(T);
   // A DEEP16 page's tiles are no native rows: they carry their entry (the 16h row's broadcast correction).
-  let deep=pdDeep16(cs);let D=pP(NB_PRES_C_DIAG,cs,lid);let row=pTileIn(T)&&!nbTileH(cs,lid)&&D>0.0&&!deep;let ns=pSeamN(cs,lid);`;
+  let deep=pdDeep16(cs);let D=pP(NB_PRES_C_DIAG,cs,lid);let row=pTileIn(T)&&!nbTileH(cs,lid)&&D>0.0&&!deep;let ns=${seam ? "pSeamN(cs,lid)" : "0u"};`;
   const cN = (ch: string) => (cs: string, i: string) => `pmgC[pL2(${ch},${cs},${i})]`;
   const w0 = (s: string, l: string) => `pmgF[${PRE}+NB_STRIDE*${s}+${l}]`;
   const e1 = (ch: string, s: string, m: string) => `pmgF[pL1(${ch},${s},pI1(${m}>>vec3u(1u)))]`;
-  // L0 pre (after the h rows' last pre pass): from 0, the h rows at their pre-smoothed plane (PRE). Writes N0.
-  const nativePre0 = kernel("pmgNativePre0", FB, ["pres", "cstage", "seam"], NATIVE + seamSum("pSeamW0", (s, l) => w0(s, l)) + /* wgsl */`
-@compute @workgroup_size(512) fn pmgNativePre0(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead()}
+  const nativeKernels = (seam: boolean) => {
+    const sx = seam ? "Seam" : "";
+    const parts = (more: Part[] = []): Part[] => ["pres", "cstage", ...more, ...(seam ? ["seam" as const] : [])];
+    const sum: typeof seamSum = (name, v, v2) => seam ? seamSum(name, v, v2) : /* wgsl */`
+fn ${name}(p:vec3i,cs:u32,lid:u32,n:u32)->${v2 ? "vec2f" : "f32"}{return ${v2 ? "vec2f" : "f32"}(0.0);}`;
+    const NB = [...FB, topRW];
+    // L0 pre (after the h rows' last pre pass): from 0, the h rows at their pre-smoothed plane (PRE). Writes N0.
+    const pre0 = kernel(`pmgNativePre0${sx}`, NB, parts(), NATIVE + sum("pSeamW0", (s, l) => w0(s, l)) + /* wgsl */`
+@compute @workgroup_size(512) fn pmgNativePre0${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamW0(p,cs,lid,ns);
   var rhs=0.0;if(row){rhs=pP(NB_PRES_C_R,cs,lid)+sm;}
   ${nativePass(false, "0.0", () => "0.0")}
   pmgC[pL2(CH_N0,cs,lid)]=v;
 }`);
-  // L1 pre (after pmgDown0): the row's L1 RHS R1 = r - A0 e0 (e0 its N0 and the h rows' W0), then its pass from 0, the
-  // h aggregates at their L1 EPRE (the seams over sqrt(OC)). Writes R1 and N1.
-  const nativePre1 = kernel("pmgNativePre1", FB, ["pres", "cstage", "seam"], NATIVE +
-    nativeApplyFn("pApplyN0", cN("CH_N0")) + seamSum("pSeamPre1", (s, l) => w0(s, l), (s, l, m) => `${e1("CH_EPRE", s, m)}/P_SOC`) + /* wgsl */`
-@compute @workgroup_size(512) fn pmgNativePre1(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead()}
+    // L1 pre (after pmgDown0): the row's L1 RHS R1 = r - A0 e0 (e0 its N0 and the h rows' W0), then its pass from 0, the
+    // h aggregates at their L1 EPRE (the seams over sqrt(OC)). Writes R1 and N1.
+    const pre1 = kernel(`pmgNativePre1${sx}`, NB, parts(), NATIVE +
+      nativeApplyFn("pApplyN0", cN("CH_N0")) + sum("pSeamPre1", (s, l) => w0(s, l), (s, l, m) => `${e1("CH_EPRE", s, m)}/P_SOC`) + /* wgsl */`
+@compute @workgroup_size(512) fn pmgNativePre1${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamPre1(p,cs,lid,ns);
   var r1=0.0;var rhs=0.0;if(row){r1=pP(NB_PRES_C_R,cs,lid)-pApplyN0(p,cs,lid,T,sm.x);rhs=r1+sm.y;}
   ${nativePass(false, "0.0", () => "0.0")}
   pmgC[pL2(CH_R1,cs,lid)]=r1;pmgC[pL2(CH_N1,cs,lid)]=v;
 }`);
-  // L1 post (after pmgUp2): entry N1 + the row's L2 EPOST, the h aggregates at EPRE + their parent's L2 EPOST. Writes N1P.
-  const nativePost1 = kernel("pmgNativePost1", FB, ["pres", "cstage", "seam"], NATIVE +
-    seamSum("pSeamP1", (s, l, m) => `(${e1("CH_EPRE", s, m)}+pmgC[pL2(CH_EPOST,nbFRec(${s},NB_REC_PARENT),nbLocal(${m}>>vec3u(2u)))])/P_SOC`) + /* wgsl */`
-@compute @workgroup_size(512) fn pmgNativePost1(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead()}
+    // L1 post (after pmgUp2): entry N1 + the row's L2 EPOST, the h aggregates at EPRE + their parent's L2 EPOST. Writes N1P.
+    const post1 = kernel(`pmgNativePost1${sx}`, NB, parts(), NATIVE +
+      sum("pSeamP1", (s, l, m) => `(${e1("CH_EPRE", s, m)}+pmgC[pL2(CH_EPOST,nbFRec(${s},NB_REC_PARENT),nbLocal(${m}>>vec3u(2u)))])/P_SOC`) + /* wgsl */`
+@compute @workgroup_size(512) fn pmgNativePost1${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamP1(p,cs,lid,ns);
   var rhs=0.0;if(row){rhs=pmgC[pL2(CH_R1,cs,lid)]+sm;}
   ${nativePass(true, "pmgC[pL2(CH_N1,cs,lid)]+pmgC[pL2(CH_EPOST,cs,lid)]", (c, i) => `pmgC[pL2(CH_N1,${c},${i})]+pmgC[pL2(CH_EPOST,${c},${i})]`)}
   pmgC[pL2(CH_N1P,cs,lid)]=v;
 }`);
-  // L0 post (after pmgUp1): entry N0 + N1P, the h rows at PRE + their L1 EPOST. Writes N0P, the row's z, and r.z into
-  // the dot's slots.
-  const nativePost0 = kernel("pmgNativePost0", [...FB, redRW], ["pres", "cstage", "reduce", "red", "seam"], NATIVE +
-    seamSum("pSeamP0", (s, l, m) => `${w0(s, l)}+${e1("CH_EPOST", s, m)}`) + /* wgsl */`
-@compute @workgroup_size(512) fn pmgNativePost0(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead("if(lid==0u){pmgRed[R_ZC+g]=0.0;}")}
+    // L0 post (after pmgUp1): entry N0 + N1P, the h rows at PRE + their L1 EPOST. Writes N0P, the row's z, and r.z into
+    // the dot's slots (R_ZC + g; pmgCoarsenTop zeroes the words of the pages on neither list).
+    const post0 = kernel(`pmgNativePost0${sx}`, [...NB, redRW], parts(["reduce", "red"]), NATIVE +
+      sum("pSeamP0", (s, l, m) => `${w0(s, l)}+${e1("CH_EPOST", s, m)}`) + /* wgsl */`
+@compute @workgroup_size(512) fn pmgNativePost0${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamP0(p,cs,lid,ns);
   var rhs=0.0;if(row){rhs=pP(NB_PRES_C_R,cs,lid)+sm;}
   ${nativePass(true, "pmgC[pL2(CH_N0,cs,lid)]+pmgC[pL2(CH_N1P,cs,lid)]", (c, i) => `pmgC[pL2(CH_N0,${c},${i})]+pmgC[pL2(CH_N1P,${c},${i})]`)}
@@ -2384,6 +2424,9 @@ fn pNatQ(p:vec3i,T:vec3i)->u32{if(!pTileIn(T)){return NB_NONE;}let s=qPage(p,T,3
   if(pTileIn(T)&&!nbTileH(cs,lid)){pres[NB_PRES_C_Z+NB_STRIDE*cs+lid]=v;if(row||(deep&&D>0.0)){dotv=pP(NB_PRES_C_R,cs,lid)*v;}}
   let sum=pSum512(lid,dotv);if(lid==0u){pmgRed[R_ZC+g]=sum;}
 }`);
+    return { pre0, pre1, post1, post0 };
+  };
+  const natPlain = nativeKernels(false), natSeam = nativeKernels(true);
 
   // DEEP16_SPLIT: a DEEP16 page's V-cycle way up (after pmgUp3, before pmgUp2), a page a 64-lane workgroup over C_ALL
   // (MG_GATE.C). Its tiles carry their 16h cell's correction, no row smoothing them: pmgUp2's EPOST is EPRE (0) + the
@@ -2869,6 +2912,9 @@ var<workgroup> wAlpha:f32;
   const cCap = (kernel: BrickKernel, z: number): BrickPlacement => capDirect ? { kernel, dispatch: { direct: [Math.min(L.cap.c, FOLD), Math.ceil(L.cap.c / FOLD), 1] }, z } : gC(kernel, z);
   const gFC = (kernel: BrickKernel, z: number): BrickPlacement => ({ kernel, dispatch: { indirect: MG_GATE.FC }, z });
   const gS = (kernel: BrickKernel, z: number): BrickPlacement => ({ kernel, dispatch: { indirect: MG_GATE.S }, z });
+  // A native smoother: its plain pages' kernel, then its seam pages' (pmgCoarsenTop's lists, disjoint, a page each).
+  const gN = (n: keyof typeof natPlain, z: number): BrickPlacement[] => [
+    { kernel: natPlain[n], dispatch: { indirect: MG_GATE.NP }, z }, { kernel: natSeam[n], dispatch: { indirect: MG_GATE.NS }, z }];
   // ---- the region pressure change (lane E's region heat, brick-abi.md "PDELTA") ----------------------------------
   // The old engine's per-region pressureDelta (uniform-mixed-region-dynamics.ts publishPressure), on the composite's
   // root grid: a tile's value v = X / dt = p / rho (pres C X after pmgProjectC: a native row's X, an h tile's mean of its
@@ -2960,14 +3006,14 @@ fn pKnown(par:u32,cs:u32,step:u32)->bool{
     // closes the finish (before the engine's project, pressureProjectRest: the F_ALL path's order).
     setup: lv ? [...lv.args, ...lv.rows, ...core.setup] : core.setup,
     slot: (k: number) => [
-      gS(preS, k), ...(bsb ? [gF(preU, k)] : []), gC(nativePre0, k), gF(down0, k), gC(nativePre1, k), gF(down1, k), gC(down1C, k), gC(down2, k), cCap(down3, k),
+      gS(preS, k), ...(bsb ? [gF(preU, k)] : []), ...gN("pre0", k), gF(down0, k), ...gN("pre1", k), gF(down1, k), gC(down1C, k), gC(down2, k), cCap(down3, k),
       ...(topWideKernels ? [
         ...topWideKernels.down.map((kernel, j) => ({ kernel, dispatch: { indirect: MG_GATE.TW + 3 * (j + 1) }, z: k })),
         { kernel: topWideKernels.dense, dispatch: { indirect: MG_GATE.ONE }, z: k },
         ...topWideKernels.up.map((kernel, j) => ({ kernel, dispatch: { indirect: MG_GATE.TW + 3 * (j + 1) }, z: k })).reverse(),
         { kernel: topWideKernels.l4, dispatch: { indirect: MG_GATE.TW }, z: k },
       ] as BrickPlacement[] : [{ kernel: top, dispatch: { direct: [1, 1, 1] }, z: k } as BrickPlacement]),
-      cCap(up3, k), ...(deepPost ? [gC(deepPost, k)] : []), gC(up2, k), gC(nativePost1, k), gF(up1, k), gC(nativePost0, k), ...(bsb ? [gF(postU, k)] : []), gS(postS, k), gF(postZ, k),
+      cCap(up3, k), ...(deepPost ? [gC(deepPost, k)] : []), gC(up2, k), ...gN("post1", k), gF(up1, k), ...gN("post0", k), ...(bsb ? [gF(postU, k)] : []), gS(postS, k), gF(postZ, k),
       ...(bodyZ && bodyFold ? [{ kernel: bodyZ, dispatch: { indirect: MG_GATE.BZ }, z: k }, { kernel: bodyFold, dispatch: { indirect: MG_GATE.BF }, z: k }] : []),
       ...(foldRZ ? [{ kernel: foldRZ, dispatch: { indirect: MG_GATE.ONE }, z: k }] : []), gFC(direction, k), ...(directionD ? [gC(directionD, k)] : []),
       ...(foldPQ ? [{ kernel: foldPQ, dispatch: { indirect: MG_GATE.ONE }, z: k }] : []), gFC(update, k), ...(updateD ? [gC(updateD, k)] : []),
