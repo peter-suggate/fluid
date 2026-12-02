@@ -312,10 +312,27 @@ export interface BrickLayoutOptions extends BrickCapacities {
    * certificate (brick-calm.wgsl.ts CALM_CERT) demotes and promotes the columns at every head; "manual": no
    * certificate, the requests are the caller's (tests and tools). */
   readonly calm?: boolean | "manual";
+  /** The vertical-Galerkin column (lane C1; brick-column.wgsl.ts, column-vgc-model.ts): the calm slabs' pages carry
+   * the VGC-3 column state (COL_WORDS a C slot, on the slab's base page) in place of the slab's 4h velocity.
+   * Requires `calm`. Absent: no record and no constant (the text unchanged). */
+  readonly column?: boolean;
 }
 
 /** Words a C slot of the calm records (brick-calm.wgsl.ts CALM). */
 export const CALM_WORDS = 136;
+/** The column record (BrickLayoutOptions.column), a C slot, used on a slab's base page; a 4h column c = z * 8 + x of
+ * the page: Q the +x (c) and +z (64 + c) face velocities dpsi/dx, CHI the modes (3 c + m), the _PREV words their
+ * values a step back (the kick's extrapolation), COEF COL_COEF_WORDS a column (brick-column.wgsl.ts), PAGE the page's
+ * reduction partials (COL_PAGE_WORDS). */
+export const COL = { Q: 0, Q_PREV: 128, CHI: 256, CHI_PREV: 448, COEF: 640, PAGE: 640 + 64 * 96 } as const;
+/** The column record's modes (column-vgc-model.ts VGC_KAPPAS). */
+export const COL_MODES = 3;
+export const COL_COEF_WORDS = 96;
+export const COL_PAGE_WORDS = 16;
+export const COL_WORDS = COL.PAGE + COL_PAGE_WORDS;
+/** The column solve's global scalars (brick-column.wgsl.ts COLG), on a layout with `column`. */
+export const COL_GLOBAL_WORDS = 64;
+if (COL.PAGE !== COL.COEF + 64 * COL_COEF_WORDS) throw new Error("COL.PAGE follows the coefficients");
 
 const align64 = (n: number) => Math.ceil(n / 64) * 64;
 const pow2AtLeast = (n: number) => { let p = 1; while (p < n) p *= 2; return p; };
@@ -372,6 +389,8 @@ export class BrickLayout {
   readonly calm: boolean;
   /** BrickLayoutOptions.calm true: the certificate runs at every head. */
   readonly calmCert: boolean;
+  /** BrickLayoutOptions.column. */
+  readonly column: boolean;
   /** BrickLayoutOptions.openSides. */
   readonly openSides: boolean;
   readonly window: readonly [number, number, number];
@@ -410,6 +429,10 @@ export class BrickLayout {
     readonly lcLong: number;
     /** The calm records (brick-calm.wgsl.ts CALM): CALM_WORDS a C slot, on a layout with `calm` (else none). */
     readonly calm: number;
+    /** The column records (COL): COL_WORDS a C slot, on a layout with `column` (else none). */
+    readonly col: number;
+    /** The column solve's global scalars (COL_GLOBAL_WORDS), on a layout with `column` (else none). */
+    readonly colGlobal: number;
     /** The release spread's targets (§5.4; levelset-release.wgsl.ts nrMark): 3 words a C slot, word k the ring step + 1 where
      * this step's spread pass k (x, y, z) writes the page (the readers' pages dilated by the passes' windows). */
     readonly reachMark: number;
@@ -441,6 +464,8 @@ export class BrickLayout {
     this.openSides = options.openSides === true;
     this.calm = options.calm === true || options.calm === "manual";
     this.calmCert = options.calm === true;
+    this.column = options.column === true;
+    if (this.column && !this.calm) throw new Error("Brick engine: the column layout needs the calm records (BrickLayoutOptions.calm)");
     if (this.openSides && this.box.some((n, a) => a !== 1 && n !== this.lattice[a])) throw new Error(`Brick engine: an open world's box ${this.box.join("x")} holds the lattice's sides ${this.lattice.join("x")}`);
     if (this.openTop && this.box[1] !== this.lattice[1]) throw new Error(`Brick engine: an open top's box ${this.box.join("x")} holds the lattice's height ${this.lattice[1]}`);
     if (this.box.some((n, a) => !Number.isInteger(n) || n < 1 || n > this.lattice[a]!)) throw new Error(`Brick engine: box ${this.box.join("x")} is not inside the lattice ${this.lattice.join("x")}`);
@@ -470,8 +495,9 @@ export class BrickLayout {
     const act = take(f);
     const lcLong = take(512 * c);
     const calm = take(this.calm ? CALM_WORDS * c : 0);
+    const col = take(this.column ? COL_WORDS * c : 0), colGlobal = take(this.column ? COL_GLOBAL_WORDS : 0);
     const reachMark = take(3 * c);
-    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, calm, reachMark, words: at };
+    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, calm, col, colGlobal, reachMark, words: at };
     const pageWords = this.window[0] * this.window[1] * this.window[2];
     let d = 0;
     const dtake = (n: number) => { const o = d; d += align64(n); return o; };
@@ -604,6 +630,7 @@ export function brickAbiWGSL(layout: BrickLayout, options: BrickAbiWGSLOptions =
   c("NB_S_PSUPPORT", s.psupport); c("NB_S_CAND_MASK", s.candMask); c("NB_CAND_MASK_WORDS", CAND_MASK_WORDS); c("NB_PSUPPORT_WORDS", PSUPPORT_WORDS); c("NB_KEY_CLAIMED", KEY_CLAIMED);
   c("NB_S_LC_LONG", s.lcLong); c("NB_LC_LONG_CAP", 512 * L.cap.c);
   if (L.calm) { c("NB_S_CALM", s.calm); c("NB_CALM_WORDS", CALM_WORDS); }
+  if (L.column) { c("NB_S_COL", s.col); c("NB_COL_WORDS", COL_WORDS); for (const [name, v] of Object.entries(COL)) c(`NB_COL_${name}`, v); c("NB_COL_COEF_WORDS", COL_COEF_WORDS); c("NB_S_COL_GLOBAL", s.colGlobal); }
   c("NB_S_REACH_MARK", s.reachMark);
   c("NB_S_ACT", s.act); for (const [name, v] of Object.entries(ACT)) c(`NB_ACT_${name}`, v); c("NB_ACT_DILATION", ACT_DILATION);
   lines.push(`const NB_S_LIST=array<u32,${LIST_SLOTS}>(${s.lists.map(u).join(",")});`);

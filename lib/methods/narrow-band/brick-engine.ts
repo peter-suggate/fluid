@@ -99,6 +99,8 @@ export interface BrickEngineOptions {
    * and the slab's step (hfEta, hfPhi). Unset, on where the stage factory is tiered (BrickStagesFactory.tiered) and
    * off elsewhere; false (or NB_BRICK_CALM=0, the A/B gates) leaves it off. */
   readonly calm?: boolean | "manual";
+  /** The vertical-Galerkin column's records (lane C1; BrickLayoutOptions.column; brick-column.wgsl.ts). Needs calm. */
+  readonly column?: boolean;
   /** With detail: encodes the parent's state into `src` before the boot is queued (brick-detail.ts's exchange), so the
    * boot's residency claims the shell the parent's liquid reaches. */
   readonly primeDetail?: (buffer: (name: string) => GPUBuffer, layout: BrickLayout) => void;
@@ -664,7 +666,7 @@ export class BrickEngine {
     // and NB_BRICK_CALM=1 forces it on (the A/B gates).
     const calmEnv = brickEnv("NB_BRICK_CALM");
     const calm = options.calm ?? (calmEnv === "1" || (calmEnv !== "0" && options.stages.tiered === true) ? true : undefined);
-    const layout = new BrickLayout({ lattice: options.lattice, farPhi: options.farPhi, ...(options.box ? { box: options.box } : {}), ...(options.openTop ? { openTop: true } : {}), ...(options.openSides ? { openSides: true } : {}), ...options.capacities, apic: options.apic ?? nbfParticleApic(options.values ?? {}), ...(staticTiles ? { staticTiles: true } : {}), ...(wallView ? { wallView: true } : {}), ...(options.detail ? { detail: options.detail } : {}), ...(calm ? { calm } : {}) });
+    const layout = new BrickLayout({ lattice: options.lattice, farPhi: options.farPhi, ...(options.box ? { box: options.box } : {}), ...(options.openTop ? { openTop: true } : {}), ...(options.openSides ? { openSides: true } : {}), ...options.capacities, apic: options.apic ?? nbfParticleApic(options.values ?? {}), ...(staticTiles ? { staticTiles: true } : {}), ...(wallView ? { wallView: true } : {}), ...(options.detail ? { detail: options.detail } : {}), ...(calm ? { calm } : {}), ...(options.column ? { column: true } : {}) });
     if (options.detail && (options.sources || options.liveDrops)) throw new Error("Brick engine: a detail engine has no sources (its liquid enters through the coupled shell)");
     const kPlain = layout.cap.k > 0 && (!deferred || options.bodies !== undefined);
     const stagesFor = (statics: boolean) => options.stages({ layout, dt_s: options.dt_s, h_m: options.h_m, gravity_mps2: options.gravity_mps2, values: options.values ?? {}, fluid: options.fluid, particles: options.particles, sources: options.sources, ...(statics ? { statics: true, ...(mask ? { staticWalls: mask.walls } : {}) } : {}) });
