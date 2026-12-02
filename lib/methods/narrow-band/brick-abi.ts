@@ -324,15 +324,30 @@ export const CALM_WORDS = 136;
  * the page: Q the +x (c) and +z (64 + c) face velocities dpsi/dx, CHI the modes (3 c + m), the _PREV words their
  * values a step back (the kick's extrapolation), COEF COL_COEF_WORDS a column (brick-column.wgsl.ts), PAGE the page's
  * reduction partials (COL_PAGE_WORDS). */
-export const COL = { Q: 0, Q_PREV: 128, CHI: 256, CHI_PREV: 448, COEF: 640, PAGE: 640 + 64 * 96 } as const;
+export const COL = { Q: 0, Q_PREV: 128, CHI: 256, CHI_PREV: 448, COEF: 640, PAGE: 640 + 64 * 100 } as const;
 /** The column record's modes (column-vgc-model.ts VGC_KAPPAS). */
 export const COL_MODES = 3;
-export const COL_COEF_WORDS = 96;
+export const COL_COEF_WORDS = 100;
 export const COL_PAGE_WORDS = 16;
 export const COL_WORDS = COL.PAGE + COL_PAGE_WORDS;
 /** The column solve's global scalars (brick-column.wgsl.ts COLG), on a layout with `column`. */
 export const COL_GLOBAL_WORDS = 64;
 if (COL.PAGE !== COL.COEF + 64 * COL_COEF_WORDS) throw new Error("COL.PAGE follows the coefficients");
+/** Words a node of the column multigrid's levels 1.. (pressure-column.wgsl.ts MG_NODE). */
+export const COL_MG_NODE_WORDS = 40;
+/** The column multigrid's level widths in nodes (pressure-column.wgsl.ts): level 0 the box's 4h columns, each next
+ * level 2 x 2 aggregated (rounded up), the last (dense) level the first with at most 48 unknowns (3 a node: its
+ * in-place Gauss-Jordan holds 48 x 49 floats in workgroup memory, inside WebGPU's 16 KB minimum). */
+export function colMgLevels(box: readonly number[]): [number, number][] {
+  const w: [number, number][] = [[box[0]! / 4, box[2]! / 4]];
+  while (3 * w[w.length - 1]![0] * w[w.length - 1]![1] > 48) { const [x, z] = w[w.length - 1]!; w.push([Math.ceil(x / 2), Math.ceil(z / 2)]); }
+  return w;
+}
+/** Words of the column multigrid's levels 1.. (COL_MG_NODE_WORDS a node) and the dense level's inverse. */
+export function colMgWords(box: readonly number[]): number {
+  const w = colMgLevels(box), top = w[w.length - 1]!, n = 3 * top[0] * top[1];
+  return w.slice(1).reduce((a, [x, z]) => a + COL_MG_NODE_WORDS * x * z, 0) + n * n;
+}
 
 const align64 = (n: number) => Math.ceil(n / 64) * 64;
 const pow2AtLeast = (n: number) => { let p = 1; while (p < n) p *= 2; return p; };
@@ -433,6 +448,8 @@ export class BrickLayout {
     readonly col: number;
     /** The column solve's global scalars (COL_GLOBAL_WORDS), on a layout with `column` (else none). */
     readonly colGlobal: number;
+    /** The column multigrid's levels (colMgWords of the box), on a layout with `column` (else none). */
+    readonly colMg: number;
     /** The release spread's targets (§5.4; levelset-release.wgsl.ts nrMark): 3 words a C slot, word k the ring step + 1 where
      * this step's spread pass k (x, y, z) writes the page (the readers' pages dilated by the passes' windows). */
     readonly reachMark: number;
@@ -495,9 +512,9 @@ export class BrickLayout {
     const act = take(f);
     const lcLong = take(512 * c);
     const calm = take(this.calm ? CALM_WORDS * c : 0);
-    const col = take(this.column ? COL_WORDS * c : 0), colGlobal = take(this.column ? COL_GLOBAL_WORDS : 0);
+    const col = take(this.column ? COL_WORDS * c : 0), colGlobal = take(this.column ? COL_GLOBAL_WORDS : 0), colMg = take(this.column ? colMgWords(this.box) : 0);
     const reachMark = take(3 * c);
-    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, calm, col, colGlobal, reachMark, words: at };
+    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, calm, col, colGlobal, colMg, reachMark, words: at };
     const pageWords = this.window[0] * this.window[1] * this.window[2];
     let d = 0;
     const dtake = (n: number) => { const o = d; d += align64(n); return o; };
@@ -630,7 +647,7 @@ export function brickAbiWGSL(layout: BrickLayout, options: BrickAbiWGSLOptions =
   c("NB_S_PSUPPORT", s.psupport); c("NB_S_CAND_MASK", s.candMask); c("NB_CAND_MASK_WORDS", CAND_MASK_WORDS); c("NB_PSUPPORT_WORDS", PSUPPORT_WORDS); c("NB_KEY_CLAIMED", KEY_CLAIMED);
   c("NB_S_LC_LONG", s.lcLong); c("NB_LC_LONG_CAP", 512 * L.cap.c);
   if (L.calm) { c("NB_S_CALM", s.calm); c("NB_CALM_WORDS", CALM_WORDS); }
-  if (L.column) { c("NB_S_COL", s.col); c("NB_COL_WORDS", COL_WORDS); for (const [name, v] of Object.entries(COL)) c(`NB_COL_${name}`, v); c("NB_COL_COEF_WORDS", COL_COEF_WORDS); c("NB_S_COL_GLOBAL", s.colGlobal); }
+  if (L.column) { c("NB_S_COL", s.col); c("NB_COL_WORDS", COL_WORDS); for (const [name, v] of Object.entries(COL)) c(`NB_COL_${name}`, v); c("NB_COL_COEF_WORDS", COL_COEF_WORDS); c("NB_S_COL_GLOBAL", s.colGlobal); c("NB_S_COL_MG", s.colMg); }
   c("NB_S_REACH_MARK", s.reachMark);
   c("NB_S_ACT", s.act); for (const [name, v] of Object.entries(ACT)) c(`NB_ACT_${name}`, v); c("NB_ACT_DILATION", ACT_DILATION);
   lines.push(`const NB_S_LIST=array<u32,${LIST_SLOTS}>(${s.lists.map(u).join(",")});`);

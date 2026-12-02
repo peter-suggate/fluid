@@ -19,10 +19,11 @@
  *            (warm from chi^n); the multigrid preconditioner replaces block Jacobi later in phase 1
  *   colEta   eta += (dt/a) sum of the faces' fluxes int (phi_d - phi_c) dy (flux form: the volume is exact)
  */
-import { BOX_TOKEN, BrickLayout, COL_GLOBAL_WORDS, brickAbiWGSL, resolveBox } from "./brick-abi";
+import { BOX_TOKEN, BrickLayout, COL_COEF_WORDS, COL_GLOBAL_WORDS, brickAbiWGSL, resolveBox } from "./brick-abi";
 import { CFG, type BrickBinding, type BrickKernel, declareBindings } from "./brick-kernel";
 import { CALM, CALM_KIND } from "./brick-calm.wgsl";
 import { VGC_KAPPAS } from "./column-vgc-model";
+import { colMgEntries, colMgWGSL } from "./pressure-column.wgsl";
 
 /** FAIL_INFO words of the column's UNSUPPORTED latches. */
 export const COL_FAIL = {
@@ -32,14 +33,14 @@ export const COL_FAIL = {
   /** Gravity is not along -y. */ GRAVITY: 0x434f0004,
 } as const;
 /** A column's coefficient words (COL_COEF_WORDS): two owned faces (FACE_WORDS each), V, Dinv, D, N and the PCG's r,
- * p, Ap. A face: h, int F_c (3), int F_d (3), int F_c F_c (sym 6), int F_d F_d (sym 6), int F_c F_d (row-major 9),
+ * p, Ap, the multigrid's z. A face: h, int F_c (3), int F_d (3), int F_c F_c (sym 6), int F_d F_d (sym 6), int F_c F_d (row-major 9),
  * F_c and F_d at the face top (3 + 3). */
-export const COLC = { FX: 0, FZ: 34, V: 68, DINV: 74, N: 80, R: 81, P: 84, AP: 87, D: 90 } as const;
+export const COLC = { FX: 0, FZ: 34, V: 68, DINV: 74, N: 80, R: 81, P: 84, AP: 87, D: 90, Z: 96 } as const;
 export const COL_FACE_WORDS = 34;
 /** COL.PAGE words: the page's partials; COLG: the global scalars (r.z by parity at 0 and 1, p.Ap at 2). */
 export const COL_PAGE = { RZ: 0, PAP: 1 } as const;
 export const COLG = { RZ0: 0, RZ1: 1, PAP: 2 } as const;
-if (COLC.D + 6 > 96) throw new Error("the column coefficients overflow COL_COEF_WORDS");
+if (COLC.Z + 3 > COL_COEF_WORDS) throw new Error("the column coefficients overflow COL_COEF_WORDS");
 if (COLG.PAP >= COL_GLOBAL_WORDS) throw new Error("COLG overflows COL_GLOBAL_WORDS");
 
 const setRW: BrickBinding = { name: "set", kind: "rw", type: "array<atomic<u32>>" };
@@ -52,7 +53,7 @@ const COL_KIND:u32=${u(CALM.KIND)};const COL_ETA:u32=${u(CALM.ETA)};
 const COL_BASE1:u32=${u(CALM_KIND.BASE1)};const COL_BASE2:u32=${u(CALM_KIND.BASE2)};const COL_UPPER:u32=${u(CALM_KIND.UPPER)};
 const COL_FAIL_KIND:u32=${u(COL_FAIL.KIND)};const COL_FAIL_NEIGHBOUR:u32=${u(COL_FAIL.NEIGHBOUR)};const COL_FAIL_SPAN:u32=${u(COL_FAIL.SPAN)};const COL_FAIL_GRAVITY:u32=${u(COL_FAIL.GRAVITY)};
 const CF_FX:u32=${u(COLC.FX)};const CF_FZ:u32=${u(COLC.FZ)};const CF_V:u32=${u(COLC.V)};const CF_DINV:u32=${u(COLC.DINV)};const CF_N:u32=${u(COLC.N)};
-const CF_R:u32=${u(COLC.R)};const CF_P:u32=${u(COLC.P)};const CF_AP:u32=${u(COLC.AP)};const CF_D:u32=${u(COLC.D)};
+const CF_Z:u32=${u(COLC.Z)};const CF_R:u32=${u(COLC.R)};const CF_P:u32=${u(COLC.P)};const CF_AP:u32=${u(COLC.AP)};const CF_D:u32=${u(COLC.D)};
 const CP_RZ:u32=${u(COL_PAGE.RZ)};const CP_PAP:u32=${u(COL_PAGE.PAP)};const CG_PAP:u32=${u(COLG.PAP)};
 var<private> COLK:array<f32,3>=array<f32,3>(${VGC_KAPPAS.map(f).join(",")});
 var<private> COL_S6:array<u32,9>=array<u32,9>(0u,1u,2u,1u,3u,4u,2u,4u,5u);
@@ -136,11 +137,14 @@ var<workgroup> wColSum:array<f32,64>;
 fn colSum(lid:u32,v:f32)->f32{wColSum[lid]=v;workgroupBarrier();for(var k=32u;k>0u;k>>=1u){if(lid<k){wColSum[lid]+=wColSum[lid+k];}workgroupBarrier();}return wColSum[0];}
 `;
 
-export function brickColumnKernels(L: BrickLayout) {
+/** The column kernels; mg: the PCG preconditioned by pressure-column.wgsl.ts's V-cycle (z in CF_Z) in place of
+ * block Jacobi, and the multigrid's kernels. */
+export function brickColumnKernels(L: BrickLayout, opt: { readonly mg?: boolean } = {}) {
+  const mg = opt.mg === true, MG = mg ? colMgWGSL(L) : "";
   if (!L.column) throw new Error("Brick engine: the column kernels need a layout with column (BrickLayoutOptions.column)");
   const kernel = (label: string, body: string, cfgZ?: readonly [number, number]): BrickKernel => {
     const bindings = [CFG, setRW, dirRW];
-    const code = [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: true } }), declareBindings(bindings), COL_WGSL, body].join("\n");
+    const code = [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: true } }), declareBindings(bindings), COL_WGSL, MG, body].join("\n");
     return { label, entry: label, code: resolveBox(L, code), bindings, ...(cfgZ ? { cfgZ } : {}) };
   };
   // The per-page preamble: the workgroup's base slot (or return), its page, the lane's column and its neighbours'
@@ -211,9 +215,10 @@ ${head("colKick")}
     var qn=0.0;
     if(sd!=NB_NONE){qn=q-gdt*(gg*(colE(sd,ld,py)-e)+colC(sd,ld,CF_N)-n)/T;}
     colPut(s,NB_COL_Q+64u*a+l,qn);}
-  let x=colChi(s,l);
-  colPut(s,NB_COL_CHI_PREV+3u*l,x.x);colPut(s,NB_COL_CHI_PREV+3u*l+1u,x.y);colPut(s,NB_COL_CHI_PREV+3u*l+2u,x.z);
-}`);
+  // the solve's start: chi extrapolated (2 chi^n - chi^{n-1}), a guess only (the PCG converges to the same chi)
+  let x=colChi(s,l);let xs=select(x,2.0*x-colChiPrev(s,l),cfg.z==1u);
+  colPut(s,NB_COL_CHI_PREV+3u*l,x.x);colPut(s,NB_COL_CHI_PREV+3u*l+1u,x.y);colPut(s,NB_COL_CHI_PREV+3u*l+2u,x.z);colChiPut(s,l,xs);
+}`, [0, 1]);
 
   // r = b - A chi (b from q'), p = z = Dinv r, the page's r.z
   const colRes0 = kernel("colRes0", applyA(sl => `colChi(${sl})`) + /* wgsl */`
@@ -223,9 +228,9 @@ ${head("colRes0")}
   if(sz!=NB_NONE){b+=colQ(s,l,1u)*T*colFace(s,l,CF_FZ).ic;}
   if(smx!=NB_NONE){b-=colQ(smx,lmx,0u)*T*colFace(smx,lmx,CF_FX).id;}
   if(smz!=NB_NONE){b-=colQ(smz,lmz,1u)*T*colFace(smz,lmz,CF_FZ).id;}
-  let r=b-colApply(s,l,sx,lx,sz,lz,smx,lmx,smz,lmz);let z=colSym(s,l,CF_DINV)*r;
-  colC3Put(s,l,CF_R,r);colC3Put(s,l,CF_P,z);
-  let rz=colSum(lid,dot(r,z));if(lid==0u){colPut(s,NB_COL_PAGE+CP_RZ,rz);}
+  let r=b-colApply(s,l,sx,lx,sz,lz,smx,lmx,smz,lmz);colC3Put(s,l,CF_R,r);${mg ? "" : `
+  let z=colSym(s,l,CF_DINV)*r;colC3Put(s,l,CF_P,z);
+  let rz=colSum(lid,dot(r,z));if(lid==0u){colPut(s,NB_COL_PAGE+CP_RZ,rz);}`}
 }`);
 
   const colAp = kernel("colAp", applyA(sl => `colC3(${sl},CF_P)`) + /* wgsl */`
@@ -240,14 +245,14 @@ ${head("colUpd")}
   let rz=bitcast<f32>(atomicLoad(&nbSet[NB_S_COL_GLOBAL+cfg.z]));let pap=bitcast<f32>(atomicLoad(&nbSet[NB_S_COL_GLOBAL+CG_PAP]));
   let al=select(0.0,rz/pap,pap>0.0);
   colChiPut(s,l,colChi(s,l)+al*colC3(s,l,CF_P));
-  let r=colC3(s,l,CF_R)-al*colC3(s,l,CF_AP);colC3Put(s,l,CF_R,r);
-  let rzn=colSum(lid,dot(r,colSym(s,l,CF_DINV)*r));if(lid==0u){colPut(s,NB_COL_PAGE+CP_RZ,rzn);}
+  let r=colC3(s,l,CF_R)-al*colC3(s,l,CF_AP);colC3Put(s,l,CF_R,r);${mg ? "" : `
+  let rzn=colSum(lid,dot(r,colSym(s,l,CF_DINV)*r));if(lid==0u){colPut(s,NB_COL_PAGE+CP_RZ,rzn);}`}
 }`, [0, 1]);
   const colDir = kernel("colDir", /* wgsl */`
 ${head("colDir")}
   let rz=bitcast<f32>(atomicLoad(&nbSet[NB_S_COL_GLOBAL+cfg.z]));let rzn=bitcast<f32>(atomicLoad(&nbSet[NB_S_COL_GLOBAL+1u-cfg.z]));
   let be=select(0.0,rzn/rz,rz>0.0);
-  let r=colC3(s,l,CF_R);colC3Put(s,l,CF_P,colSym(s,l,CF_DINV)*r+be*colC3(s,l,CF_P));
+  let z=${mg ? "colC3(s,l,CF_Z)" : "colSym(s,l,CF_DINV)*colC3(s,l,CF_R)"};colC3Put(s,l,CF_P,z+be*colC3(s,l,CF_P));
 }`, [0, 1]);
   // One workgroup: the C_HF base pages' COL.PAGE word cfg.z summed into COLG[cfg.w]
   const colReduce = kernel("colReduce", /* wgsl */`
@@ -272,5 +277,20 @@ ${head("colEta")}
   if(!(next>0.5&&next<f32(8u*pages)-1.0)){nbFail(NB_FAIL_UNSUPPORTED,COL_FAIL_SPAN);}
   atomicStore(&nbSet[at],bitcast<u32>(next));
 }`);
-  return { colCoef, colPrep, colKick, colRes0, colAp, colUpd, colDir, colReduce, colEta };
+  const base = { colCoef, colPrep, colKick, colRes0, colAp, colUpd, colDir, colReduce, colEta };
+  if (!mg) return { ...base, mg: undefined };
+  // the multigrid: r.z with z = V(r) (cfg.z 1: p = z too), and the V-cycle's kernels (cfg.w the bases' page row)
+  const colRz = kernel("colRz", /* wgsl */`
+${head("colRz")}
+  let z=colC3(s,l,CF_Z);if(cfg.z==1u){colC3Put(s,l,CF_P,z);}
+  let rz=colSum(lid,dot(colC3(s,l,CF_R),z));if(lid==0u){colPut(s,NB_COL_PAGE+CP_RZ,rz);}
+}`, [0, 1]);
+  const e = colMgEntries(L);
+  const mgk = {
+    colRz, levels: e.LD, tiles: e.tiles, nodes: e.nodes,
+    colMgCoarse: kernel("colMgCoarse", e.coarse, [1, e.LD]), colMgDenseInv: kernel("colMgDenseInv", e.denseInv),
+    colMgPre: kernel("colMgPre", e.pre), colMgRS: kernel("colMgRS", e.rs, [1, Math.max(1, e.LD - 1)]),
+    colMgDense: kernel("colMgDense", e.dense), colMgPost: kernel("colMgPost", e.post, [0, Math.max(0, e.LD - 1)]),
+  };
+  return { ...base, mg: mgk };
 }
