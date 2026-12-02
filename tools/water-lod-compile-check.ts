@@ -24,7 +24,7 @@ const { requiredFluidDeviceLimits } = await import("../lib/core/webgpu-device-li
 const { createProcessRetainedDawnGPU, nodeDawnOptions } = await import("../lib/harness/node-dawn-provider");
 const { surfaceExtractionShader } = await import("../lib/core/webgpu-water-pipeline");
 /** The extraction module's entry points that carry the surface LOD (the h scan's too: it skips the LOD's blocks). */
-const entries = ["extractBlocksMain", "extractCoarseMain", "extractCapMain", "polygoniseMain", "polygoniseTransitionMain", "polygoniseCapMain"].filter(e => entryFilter.test(e));
+const entries = ["extractBlocksMain", "extractCoarseMain", "extractCapMain", "polygoniseMain", "polygoniseCoarseMain", "polygoniseTransitionMain", "polygoniseCapMain"].filter(e => entryFilter.test(e));
 for (const e of entries) assert.ok(new RegExp(`fn ${e}\\(`).test(surfaceExtractionShader), `The extraction module has no entry point ${e}`);
 
 const dawn = await import(pathToFileURL(process.env.WEBGPU_NODE_MODULE ?? resolve("node_modules/webgpu/index.js")).href);

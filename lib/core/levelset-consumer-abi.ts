@@ -256,6 +256,15 @@ export interface LevelSetSolidBoundarySource {
   readonly analyticTerrain: GPUBufferBinding;
 }
 
+/**
+ * A brick presentation's surface LOD claims (brickPhi.lod). A consumer that contours the presented vertices claims
+ * true where it contours the surface LOD's coarse blocks from the C field and reads presented vertices only in h
+ * blocks, false where it reads every listed block's vertices at h (no LOD, surface solids, count-only or QA scans).
+ * The presentation stops presenting the bricks only coarse blocks read while every claim is true and at least one
+ * exists; it walks every brick otherwise. A consumer releases its claim when it unbinds the source.
+ */
+export interface BrickPhiLodClaims { claim(owner: object, lod: boolean): void; release(owner: object): void }
+
 export interface DenseLevelSetVolumeConsumerSource {
   /** Liquid phi is continued through obstacles for cut-cell pressure. The
    * physical liquid is its intersection with this independent open domain. */
@@ -292,7 +301,7 @@ export interface DenseLevelSetVolumeConsumerSource {
    * for bit the texel a dense copy would hold; `cells` the presented cells (the vertices are 0 .. cells on each axis,
    * far air beyond). The store's leading words carry the pools' layout, so one compiled consumer reads any engine.
    * Valid from one presented copy to the next (the solver presents after every step). */
-  readonly brickPhi?: { readonly store: GPUBuffer; readonly dir: GPUBuffer; readonly pool: GPUBuffer; readonly cells: readonly [number, number, number]; readonly params: Uint32Array<ArrayBuffer> };
+  readonly brickPhi?: { readonly store: GPUBuffer; readonly dir: GPUBuffer; readonly pool: GPUBuffer; readonly cells: readonly [number, number, number]; readonly params: Uint32Array<ArrayBuffer>; readonly lod?: BrickPhiLodClaims };
   /** Contour this dense nodal field instead of the solver's cell-volume publication. */
   readonly contourVertexPhi?: boolean;
   /** The source publishes no cell volume (the brick presentation): a cell's liquid fraction is brickCellFill of

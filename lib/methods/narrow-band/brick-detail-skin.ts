@@ -53,7 +53,12 @@ export class BrickDetailSkin implements GPUDetailSurface {
     private readonly pipelines: readonly [GPUComputePipeline, [number, number, number]][],
     private readonly group: GPUBindGroup,
     readonly mask: NonNullable<GPUDetailSurface["mask"]>,
-  ) {}
+    private readonly presentation: BrickPresentation,
+  ) {
+    // The skin reads the presented h vertices about its on tiles, wherever the parent's contour is coarse: the
+    // presenter's coarse skip stays off while it lives (BrickPresentation.claimLod).
+    presentation.claimLod(this, false);
+  }
 
   static async create(device: GPUDevice, parent: BrickEngine, presentation: BrickPresentation, spec: BrickSkinSpec): Promise<BrickDetailSkin> {
     const L = parent.layout, s = spec.layout, h = parent.options.h_m;
@@ -85,7 +90,7 @@ export class BrickDetailSkin implements GPUDetailSurface {
       { binding: 5, resource: { buffer: state } }, { binding: 6, resource: { buffer: field } }, { binding: 7, resource: { buffer: args } }, { binding: 8, resource: { buffer: vertices } },
       { binding: 9, resource: { buffer: parent.buffer("phi") } }] });
     const mask = { buffer: state, word: words.on, tiles: skinTiles(s), origin_m: spec.origin_m, tile_m: 4 * h };
-    return new BrickDetailSkin(spec, state, field, vertices, args, capacity, pipelines, group, mask);
+    return new BrickDetailSkin(spec, state, field, vertices, args, capacity, pipelines, group, mask, presentation);
   }
 
   /** The water's draw: the pool and its indirect arguments. */
@@ -101,5 +106,5 @@ export class BrickDetailSkin implements GPUDetailSurface {
     pass.end();
   }
 
-  destroy() { this.state.destroy(); this.field.destroy(); this.vertices.destroy(); this.args.destroy(); }
+  destroy() { this.presentation.releaseLod(this); this.state.destroy(); this.field.destroy(); this.vertices.destroy(); this.args.destroy(); }
 }

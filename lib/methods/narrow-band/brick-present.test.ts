@@ -197,6 +197,42 @@ async function referenceVolume(device: GPUDevice, p: BrickPresentation) {
 /** The water pipeline's full scan and its scan over the list copy's blocks (surfaceBlocks), on the list copy's vertexPhi:
  * the crossing cubes and the triangles as multisets (order-free fingerprints: the worklist and the mesh take their
  * appends' order). */
+/** The open edges of a mesh (welded at 1e-3 h): edges of non-degenerate triangles used once (their count and length in
+ * h) and those used over twice; with a box (the h mesh's extent), the open edges off the tank's rim: both ends on one
+ * face plane of the box, or the edge is a crack. */
+function weldedOpenEdges(v: Float32Array, h_m: number, box?: { min: number[]; max: number[] }): { once: number; over: number; length: number; offRim: number } {
+  const tol = 1e-3 * h_m, q = 1e-2 * h_m, cells = new Map<string, number[]>(), pts: number[] = [], id = new Int32Array(v.length / 8);
+  for (let i = 0; i < id.length; i++) {
+    const x = v[8 * i]!, y = v[8 * i + 1]!, z = v[8 * i + 2]!, cx = Math.round(x / q), cy = Math.round(y / q), cz = Math.round(z / q);
+    let found = -1;
+    for (let a = -1; a <= 1 && found < 0; a++) for (let b = -1; b <= 1 && found < 0; b++) for (let c = -1; c <= 1 && found < 0; c++)
+      for (const j of cells.get(`${cx + a},${cy + b},${cz + c}`) ?? []) if (Math.abs(pts[3 * j]! - x) < tol && Math.abs(pts[3 * j + 1]! - y) < tol && Math.abs(pts[3 * j + 2]! - z) < tol) { found = j; break; }
+    if (found < 0) { found = pts.length / 3; pts.push(x, y, z); const k = `${cx},${cy},${cz}`; (cells.get(k) ?? cells.set(k, []).get(k)!).push(found); }
+    id[i] = found;
+  }
+  const count = new Map<number, number>(), n = pts.length / 3;
+  for (let t = 0; t < id.length / 3; t++) {
+    const a = id[3 * t]!, b = id[3 * t + 1]!, c = id[3 * t + 2]!;
+    if (a === b || b === c || a === c) continue;
+    for (const [i, j] of [[a, b], [b, c], [c, a]] as const) { const k = Math.min(i, j) * n + Math.max(i, j); count.set(k, (count.get(k) ?? 0) + 1); }
+  }
+  const onPlane = (i: number, a: number, x: number) => Math.abs(pts[3 * i + a]! - x) < tol;
+  let once = 0, over = 0, length = 0, offRim = 0;
+  for (const [k, c] of count) {
+    if (c > 2) over++;
+    if (c !== 1) continue;
+    once++;
+    const i = Math.floor(k / n), j = k % n;
+    if (box) {
+      let rim = false;
+      for (let a = 0; a < 3; a++) for (const x of [box.min[a]!, box.max[a]!]) if (onPlane(i, a, x) && onPlane(j, a, x)) rim = true;
+      if (!rim) offRim++;
+    }
+    length += Math.hypot(pts[3 * i]! - pts[3 * j]!, pts[3 * i + 1]! - pts[3 * j + 1]!, pts[3 * i + 2]! - pts[3 * j + 2]!) / h_m;
+  }
+  return { once, over, length, offRim };
+}
+
 async function classifier(device: GPUDevice, p: BrickPresentation, cells: readonly number[], h_m: number) {
   const { RasterWaterPipeline } = await import("../../core/webgpu-water-pipeline");
   const { GPU_RIGID_BODY_CAPACITY } = await import("../../core/rigid-capacity");
@@ -218,38 +254,9 @@ async function classifier(device: GPUDevice, p: BrickPresentation, cells: readon
   water.setVolume(stub, { vertexPhi: p.vertexPhi ?? await p.densify(), contourVertexPhi: true, surfaceBlocks: p.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h_m, h_m, h_m] });
   sparse.setVolume(stub, { brickPhi: p.phiSource, contourVertexPhi: true, surfaceBlocks: p.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h_m, h_m, h_m] });
   lod.setVolume(stub, { brickPhi: p.phiSource, contourVertexPhi: true, surfaceBlocks: p.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h_m, h_m, h_m] });
-  // The open edges of a mesh (welded at 1e-3 h): edges of non-degenerate triangles used once, and those used over twice.
-  const openEdges = (v: Float32Array, box: { min: number[]; max: number[] }) => {
-    const tol = 1e-3 * h_m, q = 1e-2 * h_m, cells = new Map<string, number[]>(), pts: number[] = [], id = new Int32Array(v.length / 8);
-    for (let i = 0; i < id.length; i++) {
-      const x = v[8 * i]!, y = v[8 * i + 1]!, z = v[8 * i + 2]!, cx = Math.round(x / q), cy = Math.round(y / q), cz = Math.round(z / q);
-      let found = -1;
-      for (let a = -1; a <= 1 && found < 0; a++) for (let b = -1; b <= 1 && found < 0; b++) for (let c = -1; c <= 1 && found < 0; c++)
-        for (const j of cells.get(`${cx + a},${cy + b},${cz + c}`) ?? []) if (Math.abs(pts[3 * j]! - x) < tol && Math.abs(pts[3 * j + 1]! - y) < tol && Math.abs(pts[3 * j + 2]! - z) < tol) { found = j; break; }
-      if (found < 0) { found = pts.length / 3; pts.push(x, y, z); const k = `${cx},${cy},${cz}`; (cells.get(k) ?? cells.set(k, []).get(k)!).push(found); }
-      id[i] = found;
-    }
-    const count = new Map<number, number>(), n = pts.length / 3;
-    for (let t = 0; t < id.length / 3; t++) {
-      const a = id[3 * t]!, b = id[3 * t + 1]!, c = id[3 * t + 2]!;
-      if (a === b || b === c || a === c) continue;
-      for (const [i, j] of [[a, b], [b, c], [c, a]] as const) { const k = Math.min(i, j) * n + Math.max(i, j); count.set(k, (count.get(k) ?? 0) + 1); }
-    }
-    // The open edges' length in h (a wall cap's edge on the floor spans 4h where the h mesh has four), and those off the
-    // tank's rim: both ends on one face plane of the box (the h mesh's extent) or the edge is a crack.
-    const onPlane = (i: number, a: number, x: number) => Math.abs(pts[3 * i + a]! - x) < tol;
-    let length = 0, over = 0, offRim = 0;
-    for (const [k, c] of count) {
-      if (c > 2) over++;
-      if (c !== 1) continue;
-      const i = Math.floor(k / n), j = k % n;
-      let rim = false;
-      for (let a = 0; a < 3; a++) for (const x of [box.min[a]!, box.max[a]!]) if (onPlane(i, a, x) && onPlane(j, a, x)) rim = true;
-      if (!rim) offRim++;
-      length += Math.hypot(pts[3 * i]! - pts[3 * j]!, pts[3 * i + 1]! - pts[3 * j + 1]!, pts[3 * i + 2]! - pts[3 * j + 2]!) / h_m;
-    }
-    return { length, over, offRim };
-  };
+  // The open edges' length in h (a wall cap's edge on the floor spans 4h where the h mesh has four), those used over
+  // twice, and those off the tank's rim (weldedOpenEdges).
+  const openEdges = (v: Float32Array, box: { min: number[]; max: number[] }) => { const e = weldedOpenEdges(v, h_m, box); return { length: e.length, over: e.over, offRim: e.offRim }; };
   const fingerprint = (w: Uint32Array, stride: number) => {
     let a = 0, b = 0, c = 0;
     for (let i = 0; i < w.length; i += stride) {
@@ -409,5 +416,181 @@ test("brick presentation (GPU): the list copy is the full rewrite's bit for bit,
       const t = await run("padded dam", device, e, full, list, 30, { contour: { cells, h_m: s.h_m, every: 5 } });
       console.log(summary("padded dam", t));
     } finally { full.destroy(); list.destroy(); e.destroy(); }
+  });
+});
+
+// ---- The coarse skip (b2, 2026-12-02): every consumer of the presenter LOD-on -----------------------------------
+// With every LOD claim on (BrickPresentation.claimLod; a water pipeline claims through its brickPhi source), a brick
+// that no h cube reads (every brick within 3 C-native, no boundary block within 1) is not walked: it keeps its C or
+// FAR word, and the coarse cubes read C there. One LOD-off consumer (an h pipeline, a densify) keeps every brick
+// walked. Gated here: the claims' AND (one LOD-on and one LOD-off pipeline share the presenter: inactive, and the
+// walk is the full rewrite's, bit for bit, as the test above checks with the same pair); and, with the skip active,
+// the walked bricks' vertices bit-equal to the inactive copy's, some brick skipped, the LOD mesh finite and as closed
+// as the inactive one, within 0.1 h of it both ways (Hausdorff), and its normals in calm water within 1 degree of the
+// h mesh's.
+
+/** A 3D r32float texture's texels, read back (x fastest). */
+async function readTexels(device: GPUDevice, t: GPUTexture): Promise<Float32Array> {
+  const row = Math.ceil(4 * t.width / 256) * 256, buffer = device.createBuffer({ size: row * t.height * t.depthOrArrayLayers, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer({ texture: t }, { buffer, bytesPerRow: row, rowsPerImage: t.height }, [t.width, t.height, t.depthOrArrayLayers]); device.queue.submit([enc.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ); const raw = new Float32Array(buffer.getMappedRange().slice(0)); buffer.unmap(); buffer.destroy();
+  const out = new Float32Array(t.width * t.height * t.depthOrArrayLayers), stride = row / 4;
+  for (let z = 0; z < t.depthOrArrayLayers; z++) for (let y = 0; y < t.height; y++) out.set(raw.subarray(stride * (y + t.height * z), stride * (y + t.height * z) + t.width), t.width * (y + t.height * z));
+  return out;
+}
+
+/** The closest point of triangle abc to p (Ericson, Real-Time Collision Detection 5.1.5) and its barycentrics. */
+function closestOnTriangle(p: number[], a: number[], b: number[], c: number[]): { q: number[]; w: [number, number, number] } {
+  const sub = (x: number[], y: number[]) => [x[0]! - y[0]!, x[1]! - y[1]!, x[2]! - y[2]!], dot = (x: number[], y: number[]) => x[0]! * y[0]! + x[1]! * y[1]! + x[2]! * y[2]!;
+  const at = (u: number, v: number, w: number) => ({ q: [u * a[0]! + v * b[0]! + w * c[0]!, u * a[1]! + v * b[1]! + w * c[1]!, u * a[2]! + v * b[2]! + w * c[2]!], w: [u, v, w] as [number, number, number] });
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return at(1, 0, 0);
+  const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return at(0, 1, 0);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); return at(1 - v, v, 0); }
+  const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return at(0, 0, 1);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); return at(1 - w, 0, w); }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return at(0, 1 - w, w); }
+  const denom = 1 / (va + vb + vc), v = vb * denom, w = vc * denom;
+  return at(1 - v - w, v, w);
+}
+
+/** A mesh's nearest-surface queries (triangles hashed by their boxes on cells of `cell` metres): the distance from p
+ * to the mesh within `cell` (Infinity past it) and the interpolated vertex normal there. */
+function surfaceQuery(v: Float32Array, cell: number) {
+  const grid = new Map<string, number[]>(), P = (i: number) => [v[8 * i]!, v[8 * i + 1]!, v[8 * i + 2]!];
+  for (let t = 0; t < v.length / 24; t++) {
+    const lo = [0, 1, 2].map(a => Math.floor(Math.min(v[24 * t + a]!, v[24 * t + 8 + a]!, v[24 * t + 16 + a]!) / cell));
+    const hi = [0, 1, 2].map(a => Math.floor(Math.max(v[24 * t + a]!, v[24 * t + 8 + a]!, v[24 * t + 16 + a]!) / cell));
+    for (let x = lo[0]!; x <= hi[0]!; x++) for (let y = lo[1]!; y <= hi[1]!; y++) for (let z = lo[2]!; z <= hi[2]!; z++) { const k = `${x},${y},${z}`; (grid.get(k) ?? grid.set(k, []).get(k)!).push(t); }
+  }
+  return (p: number[]): { d: number; n: number[] } => {
+    let best = Infinity, n = [0, 0, 0]; const c = p.map(x => Math.floor(x / cell)), seen = new Set<number>();
+    for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) for (const t of grid.get(`${c[0]! + x},${c[1]! + y},${c[2]! + z}`) ?? []) {
+      if (seen.has(t)) continue; seen.add(t);
+      const r = closestOnTriangle(p, P(3 * t), P(3 * t + 1), P(3 * t + 2)), d = Math.hypot(r.q[0]! - p[0]!, r.q[1]! - p[1]!, r.q[2]! - p[2]!);
+      if (d < best) { best = d; n = [0, 1, 2].map(a => r.w[0] * v[24 * t + 4 + a]! + r.w[1] * v[24 * t + 12 + a]! + r.w[2] * v[24 * t + 20 + a]!); }
+    }
+    const l = Math.hypot(n[0]!, n[1]!, n[2]!) || 1;
+    return { d: best, n: n.map(x => x / l) };
+  };
+}
+
+/** A lake of `pages` x 3 x `pages` pages (smallLake's layers, no pillar), the ball falling into it or not. */
+function skipLake(pages: number, ball: boolean): ReturnType<typeof sceneDocument> {
+  const scene = smallLake(), P = LATTICE_PAGE_CELLS, page_m = P * DEEP_LAKE_CELL_M;
+  scene.sceneId = `present-skip-lake-${pages}${ball ? "-ball" : ""}`;
+  scene.container = { ...scene.container, width_m: pages * page_m, depth_m: pages * page_m };
+  if (!ball) scene.fluid.initialLiquidVolumes = [];
+  scene.solidVoxels = [];
+  return scene;
+}
+
+test("brick presentation (GPU): the coarse skip runs only while every consumer is LOD-on; skipped, the walked bricks are bit-equal and the LOD mesh closed, within 0.1 h, its calm normals within 1 degree", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  const { fluidLatticeFarPhi } = await import("../../core/initial-liquid-lattice");
+  const { RasterWaterPipeline } = await import("../../core/webgpu-water-pipeline");
+  const { GPU_RIGID_BODY_CAPACITY } = await import("../../core/rigid-capacity");
+  // gridInfo.w: 1 a nodal field (the 8 vertices about a cell), 2 a phi field (the app's: one vertex over the 4h band).
+  for (const [name, ball, steps, mode] of ([["calm lake", false, 24, 1], ["calm lake, phi field", false, 12, 2], ["splash", true, 48, 1]] as const).filter(c => !process.env.SKIP_CASE || c[0] === process.env.SKIP_CASE)) await withUniformDevice(`present skip ${name}`, async device => {
+    const definition = getSceneDefinition(deepLakeId(1)), scene = skipLake(4, ball);
+    const { s, create } = engineFor(scene, definition);
+    const e = await create(device, "present-skip"), far = fluidLatticeFarPhi(scene), cells = s.presentCells ?? s.lattice, h = s.h_m;
+    const list = await BrickPresentation.create(e, far, cells, true, true, false);
+    const uniform = device.createBuffer({ size: 432, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const bodies = device.createBuffer({ size: GPU_RIGID_BODY_CAPACITY * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM });
+    const stub = device.createTexture({ size: [1, 1, 1], dimension: "3d", format: "r32float", usage: GPUTextureUsage.TEXTURE_BINDING });
+    const [nx, ny, nz] = cells as [number, number, number], words = new Float32Array(108);
+    words.set([nx * h, ny * h, nz * h, 0], 12); words.set([nx, ny, nz, mode], 20); device.queue.writeBuffer(uniform, 0, words);
+    const pipeline = async (lod: boolean) => {
+      const w = new RasterWaterPipeline(device, "rgba8unorm", uniform, bodies); w.setSurfaceLod(lod); w.countReachReadsForQA(); await w.initialize();
+      w.setVolume(stub, { brickPhi: list.phiSource, contourVertexPhi: true, surfaceBlocks: list.surfaceBlocks, surfaceVertexCapacity: 3 << 20, cellSize_m: [h, h, h] });
+      return w;
+    };
+    const on = await pipeline(true), off = await pipeline(false);
+    const mesh = async (w: InstanceType<typeof RasterWaterPipeline>) => {
+      const enc = device.createCommandEncoder(); w.encodeDenseSurfaceExtractionForQA(enc, nx, ny, nz, "blocks"); device.queue.submit([enc.finish()]);
+      const m = await w.readDenseSurfaceExtractionForQA(); assert.equal(m.vertexAllocator, m.vertexCount, `${name}: the mesh fits`);
+      // A reach read that meets a C word reads NaN, which classes as liquid and places a crossing at its midpoint: the
+      // mesh stays finite, so the reader counts such reads.
+      assert.equal(m.cReads, 0, `${name}: no reach read of the extraction met a C word`);
+      return m.vertices;
+    };
+    const copy = () => { const enc = device.createCommandEncoder(); list.encode(enc); device.queue.submit([enc.finish()]); };
+    const pv = list.cells.map(n => Math.ceil((n + 1) / 8)) as [number, number, number];
+    let skipped = 0, worst = 0, calm: number[] = [], checks = 0;
+    try {
+      // The AND of the claims: one LOD-on and one LOD-off pipeline share the presenter.
+      assert.equal(list.lodActive, false, `${name}: one LOD-off consumer keeps the skip off`);
+      off.setSurfaceLod(true); assert.equal(list.lodActive, true, `${name}: every consumer LOD-on: the skip on`);
+      const third = await pipeline(false); assert.equal(list.lodActive, false, `${name}: a third, LOD-off consumer turns it off`);
+      third.destroy(); assert.equal(list.lodActive, true, `${name}: its release turns it back on`);
+      list.claimLod(list, false); assert.equal(list.lodActive, false, `${name}: a direct h claim (a densify's) turns it off`);
+      // The skip runs between checks (its incremental copies: presentNative's flips, the class diff); at a check the
+      // active copy's mesh, table and vertices, then an inactive copy of the same state (every brick relisted, walked).
+      list.releaseLod(list); assert.equal(list.lodActive, true);
+      for (let k = 0; k <= steps; k++) {
+        if (k > 0) e.advance(1);
+        copy();
+        if (k === 0 || k % 6 !== 0) continue;
+        const m1 = await mesh(on), t1 = (await readWords(device, list.phiStore)).slice(32, 32 + pv[0] * pv[1] * pv[2]);
+        // densify claims nothing; it reads C words through C's walk (the full brickPhiAt).
+        const d1 = await readTexels(device, await list.densify());
+        // Inactive (the h pipeline LOD-off): today's LOD mesh, the h mesh, the vertices and the table.
+        off.setSurfaceLod(false); assert.equal(list.lodActive, false); copy();
+        const m0 = await mesh(on), href = await mesh(off), d0 = await readTexels(device, await list.densify());
+        const t0 = (await readWords(device, list.phiStore)).slice(32, 32 + pv[0] * pv[1] * pv[2]);
+        off.setSurfaceLod(true); assert.equal(list.lodActive, true); copy();
+        checks++;
+        // Walked bricks (BLOCK or F under the skip): their vertices are the inactive copy's, bit for bit.
+        const [vx, vy, vz] = [nx + 1, ny + 1, nz + 1], b0 = new Uint32Array(d0.buffer), b1 = new Uint32Array(d1.buffer);
+        let differ = 0;
+        for (let i = 0; i < t1.length; i++) {
+          const kind = t1[i]! >>> 30, was = t0[i]! >>> 30;
+          if (was === BRICK_PHI_KIND.BLOCK && (kind === BRICK_PHI_KIND.C || kind === BRICK_PHI_KIND.FAR)) skipped++;
+          if (kind !== BRICK_PHI_KIND.BLOCK && kind !== BRICK_PHI_KIND.F) continue;
+          const bx = i % pv[0], by = Math.floor(i / pv[0]) % pv[1], bz = Math.floor(i / (pv[0] * pv[1]));
+          for (let z = 8 * bz; z < Math.min(8 * bz + 8, vz); z++) for (let y = 8 * by; y < Math.min(8 * by + 8, vy); y++) for (let x = 8 * bx; x < Math.min(8 * bx + 8, vx); x++) {
+            const j = x + vx * (y + vy * z); if (b0[j] !== b1[j]) differ++;
+          }
+        }
+        assert.equal(differ, 0, `${name} step ${k}: ${differ} vertices of walked bricks differ from the inactive copy`);
+        // The LOD mesh under the skip: finite, as closed as today's, within 0.1 h of it both ways.
+        assert.ok(m1.every(Number.isFinite), `${name} step ${k}: the skipped LOD mesh is finite`);
+        const edges = (m: Float32Array) => { const e = weldedOpenEdges(m, h); return { once: e.once, over: e.over }; };
+        assert.deepEqual(edges(m1), edges(m0), `${name} step ${k}: the skipped LOD mesh's open and over-shared edges are today's`);
+        for (const [a, b] of [[m1, m0], [m0, m1]] as const) {
+          const q = surfaceQuery(b, h);
+          for (let i = 0; i < a.length / 8; i++) worst = Math.max(worst, q([a[8 * i]!, a[8 * i + 1]!, a[8 * i + 2]!]).d / h);
+        }
+        // Calm water (the h mesh's normal within 10 degrees of up, 2 h from any splash bulge): the angle to the h mesh's.
+        // A vertex the h mesh has too (the same point: an h crossing, e.g. a wall cube's copy of an edge whose top
+        // copy is the h cube's) is compared with the h mesh's own normals there, the nearest of its copies; any other
+        // with the nearest h triangle's. (At the walls the h scan's halo cubes carry a tilted fallback normal in both
+        // meshes; the nearest triangle there is the top surface's.)
+        const qh = surfaceQuery(href, h), at = (v: Float32Array, i: number) => [0, 1, 2].map(a => Math.round(v[8 * i + a]! / (1e-3 * h))).join(",");
+        const copies = new Map<string, number[]>();
+        for (let i = 0; i < href.length / 8; i++) { const k = at(href, i); (copies.get(k) ?? copies.set(k, []).get(k)!).push(i); }
+        for (let i = 0; i < m1.length / 8; i++) {
+          const r = qh([m1[8 * i]!, m1[8 * i + 1]!, m1[8 * i + 2]!]);
+          if (r.d > 0.5 * h || r.n[1]! < Math.cos(Math.PI / 18)) continue;
+          const dot = (n: ArrayLike<number>, o: number) => m1[8 * i + 4]! * n[o]! + m1[8 * i + 5]! * n[o + 1]! + m1[8 * i + 6]! * n[o + 2]!;
+          const same = copies.get(at(m1, i));
+          const c = Math.min(1, same ? Math.max(...same.map(j => dot(href, 8 * j + 4))) : dot(r.n, 0));
+          calm.push(Math.acos(c) * 180 / Math.PI);
+        }
+      }
+      calm.sort((a, b) => a - b);
+      const pct = (p: number) => calm[Math.min(calm.length - 1, Math.floor(p * calm.length))] ?? 0;
+      console.log(`present skip, ${name}: ${checks} checks, ${skipped} brick-copies skipped, Hausdorff ${worst.toFixed(4)} h, calm normals vs h mesh p50 ${pct(0.5).toFixed(3)} p99 ${pct(0.99).toFixed(3)} max ${pct(1).toFixed(3)} deg over ${calm.length}`);
+      if (!ball) assert.ok(skipped > 0, `${name}: some brick was skipped`);
+      assert.ok(worst <= 0.1, `${name}: Hausdorff ${worst} h over 0.1 h`);
+      assert.ok(pct(0.99) <= 1, `${name}: calm normals p99 ${pct(0.99)} degrees over 1`);
+    } finally { on.destroy(); off.destroy(); list.destroy(); e.destroy(); uniform.destroy(); bodies.destroy(); stub.destroy(); }
   });
 });
