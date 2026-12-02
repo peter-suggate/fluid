@@ -170,6 +170,24 @@ export function vgcAssemble(m: VgcModel, et: ArrayLike<number> = m.eta): Float64
   return A;
 }
 
+/** A(eta) z, matrix-free (face-local: for grids too large for vgcAssemble). */
+export function vgcApply(m: VgcModel, z: ArrayLike<number>, et: ArrayLike<number> = m.eta): Float64Array {
+  const { n, nm, nc } = m, ks = m.cfg.kappas, lo = m.cfg.yB, dx = m.cfg.dx, out = new Float64Array(n);
+  for (let c = 0; c < nc; c++) for (let a = 0; a < nm; a++) for (let b = 0; b < nm; b++) {
+    out[vgcChi(m, c, a)] += m.area * ks[a]! * ks[b]! * intGG(ks[a]!, et[c]!, ks[b]!, et[c]!, lo, et[c]!, -1) * z[vgcChi(m, c, b)]!;
+  }
+  const T = faceT(nm), nb = 1 + 2 * nm, nu = 2 + 2 * nm;
+  for (const f of faces(m)) {
+    const M = faceGram(ks, et[f.c]!, et[f.d]!, lo, top(m, et, f)), ids = [...colIds(m, f.c), ...colIds(m, f.d)], s = f.w / dx;
+    const coef = new Float64Array(nb), r = new Float64Array(nb);
+    for (let a = 0; a < nb; a++) for (let i = 0; i < nu; i++) coef[a] += T[a * nu + i]! * z[ids[i]!]!;
+    for (let a = 0; a < nb; a++) for (let b = 0; b < nb; b++) r[a] += M[a * nb + b]! * coef[b]!;
+    for (let i = 0; i < nu; i++) { let v = 0; for (let a = 0; a < nb; a++) v += T[a * nu + i]! * r[a]!; out[ids[i]!] += s * v; }
+  }
+  if (m.n16) throw new Error("VGC: vgcApply covers full depth only (the 16h cells are vgcAssemble's)");
+  return out;
+}
+
 /** dK/deta_c at fixed (psi, chi, 16h cells), analytic. */
 export function vgcDkDeta(m: VgcModel, z: ArrayLike<number>, et: ArrayLike<number> = m.eta): Float64Array {
   const { nm, nc } = m, ks = m.cfg.kappas, lo = m.cfg.yB, dx = m.cfg.dx, out = new Float64Array(nc);

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  createVgc, vgcAssemble, vgcDkDeta, vgcEnergy, vgcStep, vgcVolume, type VgcConfig, type VgcModel,
+  createVgc, vgcApply, vgcAssemble, vgcDkDeta, vgcMul, vgcEnergy, vgcStep, vgcVolume, type VgcConfig, type VgcModel,
 } from "./column-vgc-model";
 
 const HS = 9.2, DX = 0.2;
@@ -74,6 +74,14 @@ test("a 3D truncated hump keeps its volume, and its energy stays bounded (symple
   const mean = (a: number[]) => a.reduce((x, y) => x + y) / a.length;
   assert.ok(E.every((e) => Math.abs(e / E[0]! - 1) < 0.03));
   assert.ok(Math.abs(mean(E.slice(60)) / mean(E.slice(0, 60)) - 1) < 5e-3, `window means ${mean(E.slice(60)) / mean(E.slice(0, 60)) - 1}`);
+});
+
+test("vgcApply is A z (full depth, 3D)", () => {
+  const m = swell({ nx: 4, nz: 4, yB: 0 }, 1.6, 0.05);
+  for (let c = 0; c < m.nc; c++) m.eta[c] += 0.03 * Math.sin(1.7 * c);
+  const z = Array.from({ length: m.n }, (_, a) => Math.cos(0.37 * a + 0.2));
+  const want = vgcMul(vgcAssemble(m), z, m.n, m.n), got = vgcApply(m, z);
+  for (let a = 0; a < m.n; a++) assert.ok(Math.abs(got[a]! - want[a]!) < 1e-11 * (1 + Math.abs(want[a]!)), `row ${a}`);
 });
 
 test("unsupported layouts fail explicitly", () => {
