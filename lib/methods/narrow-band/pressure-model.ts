@@ -25,6 +25,12 @@
  *   0.8 a level, compounding over seven levels: on a captured dam state it
  *   took 10-11 PCG iterations to 0.05 1/s where OC 2 takes 6-7 (lane P,
  *   2026-11-15, docs/plans/nbflip-port/progress-lane-p1.md item 4a).
+ *   That holds for the h levels (L0 -> L1 -> L2). From L2 up (the 4h tiles,
+ *   OC_C 1.6) OC 2 over-corrects at the free surface: on the calm deep lake
+ *   the surface's 4h rows kept 0.16 of their residual after a V-cycle (the
+ *   interior 0.04), so about half its steps took a second slot; with OC_C 1.6
+ *   one slot met every step, and the dam and awning took no more (lane F1,
+ *   2026-12-02, fluid-scratch/lod/f1/handoff.md).
  * - Coarsest level: solved exactly by Gauss-Jordan (Trottenberg, Oosterlee &
  *   Schuller 2001, sec. 2.5; Golub & Van Loan 2013, sec. 4.2). It is the
  *   first level with at most `coarsestRows` rows, capped at MAX_COARSEST_ROWS.
@@ -47,7 +53,12 @@
  *   r - alpha q drifts, as the arena's GCR(1) did: lane P1's finding, 2026-11-15.
  */
 
+/** The over-correction of the h levels' aggregation (L0 -> L1, L1 -> L2). */
 export const OC = 2;
+/** The over-correction from the 4h tiles up (L2 -> L3 and every coarser level). */
+export const OC_C = 1.6;
+/** A level's aggregation over-correction by its fine level's index. */
+export const ocOf = (fineLevel: number) => (fineLevel < 2 ? OC : OC_C);
 export const MAX_COARSEST_ROWS = 64;
 const AX: readonly (readonly [number, number, number])[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 /** A cell coordinate packed into one number (13 bits an axis, offset so -1 packs). */
@@ -92,8 +103,8 @@ function makeLevel(shift: number, keys: number[]): ModelLevel {
   return { shift, keys, index, diag: new Float64Array(n), k: [new Float64Array(n), new Float64Array(n), new Float64Array(n)] };
 }
 
-/** Galerkin aggregation of F by 2^3 over OC. */
-export function coarsenLevel(F: ModelLevel, oc = OC): ModelLevel {
+/** Galerkin aggregation of F by 2^3 over oc (ocOf F's level index). */
+export function coarsenLevel(F: ModelLevel, oc: number): ModelLevel {
   const parentKey = (k: number) => { const [x, y, z] = unpackCell(k); return packCell(x >> 1, y >> 1, z >> 1); };
   const C = makeLevel(F.shift + 1, [...new Set(F.keys.map(parentKey))]);
   F.keys.forEach((key, i) => {
@@ -188,10 +199,10 @@ export class PressureModel {
     const fixed = this.options.levels;
     if (fixed) {
       if (!Number.isInteger(fixed) || fixed < 2) throw new Error(`Pressure model: ${fixed} levels`);
-      while (this.levels.length < fixed) this.levels.push(coarsenLevel(this.levels.at(-1)!));
+      while (this.levels.length < fixed) this.levels.push(coarsenLevel(this.levels.at(-1)!, ocOf(this.levels.length - 1)));
       const top = this.levels.at(-1)!.keys.length;
       if (top > this.options.coarsestRows) throw new Error(`Pressure model: a coarsest level of ${top} rows at ${fixed} levels, over ${this.options.coarsestRows}`);
-    } else while (this.levels.at(-1)!.keys.length > this.options.coarsestRows || this.levels.length < 2) this.levels.push(coarsenLevel(this.levels.at(-1)!));
+    } else while (this.levels.at(-1)!.keys.length > this.options.coarsestRows || this.levels.length < 2) this.levels.push(coarsenLevel(this.levels.at(-1)!, ocOf(this.levels.length - 1)));
     const inv = denseInverse(this.levels.at(-1)!);
     if (!inv) throw new Error("Pressure model: the coarsest operator has a non-positive pivot");
     this.inverse = inv;

@@ -83,7 +83,7 @@
 import { ARGS, BRICK_STRIDE, BrickLayout, FOLD, F_CLASS, LIST, brickAbiWGSL } from "./brick-abi";
 import { CFG, type BrickBinding, type BrickKernel, type BrickPlacement, declareBindings } from "./brick-kernel";
 import type { PressureSolver } from "./brick-pressure-slot";
-import { FINE_ORDER, OC } from "./pressure-model";
+import { FINE_ORDER, OC, OC_C } from "./pressure-model";
 import { P_FLAG, P_WALL_C, pressureCompositeKernels, pressureResolveBox } from "./pressure-composite.wgsl";
 import { NP_K } from "./pressure-rows.wgsl";
 import { DEEP16_PRES_WGSL, DEEP16_SPLIT, deep16CoreWGSL } from "./pressure-deep16.wgsl";
@@ -450,7 +450,9 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
     ...Object.entries(MG_GATE).map(([n, v]) => `const P_GATE_${n}:u32=${u(v)};`),
     ...Object.entries(CH).map(([n, v]) => `const CH_${n}:u32=${u(v)};`),
     ...Object.entries(T).filter(([n]) => n !== "words").map(([n, v]) => `const T_${n}:u32=${u(v!)};`),
-    `const P_OC:f32=${OC.toFixed(6)};const P_SOC:f32=${Math.sqrt(OC).toFixed(7)};`,
+    // The aggregation's over-correction (pressure-model.ts ocOf): P_OCH and P_SOCH (its root, an aggregated row's W) into
+    // L1 and L2 (the h levels), P_OC and P_SOC from L2 up.
+    `const P_OC:f32=${OC_C.toFixed(6)};const P_SOC:f32=${Math.sqrt(OC_C).toFixed(7)};const P_OCH:f32=${OC.toFixed(6)};const P_SOCH:f32=${Math.sqrt(OC).toFixed(7)};`,
     `const P_W0:u32=${u(M.W0)};const P_W1:u32=${u(M.W1)};const P_L1:u32=${u(M.L1)};`,
     `const P_SEAMT:u32=${u(M.SEAMT)};const P_SEAML:u32=${u(M.SEAML)};const P_SEAMF:u32=${u(M.SEAMF)};const P_SEAMN:u32=${u(M.SEAMN)};`,
     `const P_STG:u32=${u(M.STG)};const P_RKU:u32=${u(M.RKU)};const P_QSTG:u32=${u(M.QSTG)};`,
@@ -1149,8 +1151,8 @@ var<workgroup> wLive:u32;
       for(var a=0u;a<3u;a++){let w=wK[i][a];if((q[a]&1)==1){D-=2.0*w;KU[a]+=wKU[i][a];}else{K[a]+=w;}}
     }
     let g1=(o>>vec3u(1u))+c1;
-    for(var a=0u;a<3u;a++){K[a]/=select(P_OC,P_SOC,pNatAt(b,2*(g1-pUnit(a)))!=NB_NONE);}
-    D/=P_OC;KU/=P_SOC;w1D[lid]=D;w1K[lid]=K;w1KU[lid]=KU;
+    for(var a=0u;a<3u;a++){K[a]/=select(P_OCH,P_SOCH,pNatAt(b,2*(g1-pUnit(a)))!=NB_NONE);}
+    D/=P_OCH;KU/=P_SOCH;w1D[lid]=D;w1K[lid]=K;w1KU[lid]=KU;
     pmgF[pL1(CH_D,slot,lid)]=D;for(var a=0u;a<3u;a++){pmgF[pL1(CH_K+a,slot,lid)]=K[a];pmgF[pL1(CH_KU+a,slot,lid)]=KU[a];}
   }
   workgroupBarrier();
@@ -1161,8 +1163,8 @@ var<workgroup> wLive:u32;
       for(var a=0u;a<3u;a++){let w=w1K[i][a];if((q[a]&1)==1){D-=2.0*w;KU[a]+=w1KU[i][a];}else{K[a]+=w;}}
     }
     let T=(o>>vec3u(2u))+c2;
-    for(var a=0u;a<3u;a++){K[a]/=select(P_OC,P_SOC,pNatAt(b,4*(T-pUnit(a)))!=NB_NONE);}
-    D/=P_OC;KU/=P_SOC;
+    for(var a=0u;a<3u;a++){K[a]/=select(P_OCH,P_SOCH,pNatAt(b,4*(T-pUnit(a)))!=NB_NONE);}
+    D/=P_OCH;KU/=P_SOCH;
     let i2=nbLocal(T);
     pmgC[pL2(CH_D,cs,i2)]=D;for(var a=0u;a<3u;a++){pmgC[pL2(CH_K+a,cs,i2)]=K[a];pmgC[pL2(CH_KU+a,cs,i2)]=KU[a];}
   }
@@ -1830,7 +1832,7 @@ fn pV1(b:vec3i,c:vec3i,ch:u32)->f32{let s=pSlotAt(b,2*c);if(s==NB_NONE){return 0
   // seam link is the h rows' seams over sqrt(OC)), then L2's pre-smoothing over every tile, 2^3 tile blocks (the
   // bricks), zero halo.
   const down1C = kernel("pmgDown1C", FB, ["pres", "cstage", "seam"],
-    nativeApply("pApplyN1", "pSeamE1", (cs, i) => `pmgC[pL2(CH_N1,${cs},${i})]`, (s, l, m) => `pmgF[pL1(CH_EPRE,${s},pI1(${m}>>vec3u(1u)))]/P_SOC`) + /* wgsl */`
+    nativeApply("pApplyN1", "pSeamE1", (cs, i) => `pmgC[pL2(CH_N1,${cs},${i})]`, (s, l, m) => `pmgF[pL1(CH_EPRE,${s},pI1(${m}>>vec3u(1u)))]/P_SOCH`) + /* wgsl */`
 var<workgroup> wE:array<f32,512>;
 @compute @workgroup_size(512) fn pmgDown1C(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${pageHead("rows", "", false, true)}
   let c2l=nbLocalCoord(lid);let T=8*p+c2l;let par=pPar(T);
@@ -2401,7 +2403,7 @@ fn ${name}(p:vec3i,cs:u32,lid:u32,n:u32)->${v2 ? "vec2f" : "f32"}{return ${v2 ? 
     // L1 pre (after pmgDown0): the row's L1 RHS R1 = r - A0 e0 (e0 its N0 and the h rows' W0), then its pass from 0, the
     // h aggregates at their L1 EPRE (the seams over sqrt(OC)). Writes R1 and N1.
     const pre1 = kernel(`pmgNativePre1${sx}`, NB, parts(), NATIVE +
-      nativeApplyFn("pApplyN0", cN("CH_N0")) + sum("pSeamPre1", (s, l) => w0(s, l), (s, l, m) => `${e1("CH_EPRE", s, m)}/P_SOC`) + /* wgsl */`
+      nativeApplyFn("pApplyN0", cN("CH_N0")) + sum("pSeamPre1", (s, l) => w0(s, l), (s, l, m) => `${e1("CH_EPRE", s, m)}/P_SOCH`) + /* wgsl */`
 @compute @workgroup_size(512) fn pmgNativePre1${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamPre1(p,cs,lid,ns);
   var r1=0.0;var rhs=0.0;if(row){r1=pP(NB_PRES_C_R,cs,lid)-pApplyN0(p,cs,lid,T,sm.x);rhs=r1+sm.y;}
@@ -2410,7 +2412,7 @@ fn ${name}(p:vec3i,cs:u32,lid:u32,n:u32)->${v2 ? "vec2f" : "f32"}{return ${v2 ? 
 }`);
     // L1 post (after pmgUp2): entry N1 + the row's L2 EPOST, the h aggregates at EPRE + their parent's L2 EPOST. Writes N1P.
     const post1 = kernel(`pmgNativePost1${sx}`, NB, parts(), NATIVE +
-      sum("pSeamP1", (s, l, m) => `(${e1("CH_EPRE", s, m)}+pmgC[pL2(CH_EPOST,nbFRec(${s},NB_REC_PARENT),nbLocal(${m}>>vec3u(2u)))])/P_SOC`) + /* wgsl */`
+      sum("pSeamP1", (s, l, m) => `(${e1("CH_EPRE", s, m)}+pmgC[pL2(CH_EPOST,nbFRec(${s},NB_REC_PARENT),nbLocal(${m}>>vec3u(2u)))])/P_SOCH`) + /* wgsl */`
 @compute @workgroup_size(512) fn pmgNativePost1${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamP1(p,cs,lid,ns);
   var rhs=0.0;if(row){rhs=pmgC[pL2(CH_R1,cs,lid)]+sm;}

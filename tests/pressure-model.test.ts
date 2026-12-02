@@ -13,7 +13,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PressureModel, applyLevel, coarsenLevel, denseInverse, packCell, type FineRows, type ModelLevel } from "../lib/methods/narrow-band/pressure-model";
+import { OC, PressureModel, applyLevel, coarsenLevel, denseInverse, packCell, type FineRows, type ModelLevel } from "../lib/methods/narrow-band/pressure-model";
 
 const THETA_MIN = 1e-3;
 function rng(seed: number) { return () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }; }
@@ -100,7 +100,7 @@ test("pressure model: the check before the V-cycle stops a converged start", () 
 });
 
 test("pressure model: a non-positive pivot is refused", () => {
-  const L: ModelLevel = coarsenLevel(new PressureModel(film.rows).fine);
+  const L: ModelLevel = coarsenLevel(new PressureModel(film.rows).fine, OC);
   (L.diag as Float64Array)[0] = -1;
   assert.equal(denseInverse(L), null);
 });
