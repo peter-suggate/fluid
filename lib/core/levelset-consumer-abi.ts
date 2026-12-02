@@ -81,10 +81,14 @@ export const SURFACE_BLOCK_FOLD = 8191;
 export const SURFACE_BLOCK_HEADER_WORDS = 4;
 /** A brick source's surface blocks (BrickPresentation) for the surface LOD: past its `capacity` keys, a second header
  * (the coarse list's indirect dispatch: 64-lane workgroups of eight coarse blocks, x at most SURFACE_BLOCK_FOLD;
- * word 3 the count) and then the coarse blocks, two words each (the key, without bit 30, and its 27-bit coarse mask).
- * The buffer holds surfaceBlockWords(capacity) words; the water reads capacity back from its length. */
-export const surfaceBlockWords = (capacity: number) => 2 * SURFACE_BLOCK_HEADER_WORDS + 3 * capacity;
+ * word 3 the count) and then the coarse blocks, two words each (the key, without bit 30, and its 27-bit coarse mask);
+ * then a third header (the wall list's dispatch, the keys' own: eight workgroups a block) and the listed blocks on an
+ * x or z halo plane, a key each (the wall caps). The buffer holds surfaceBlockWords(capacity) words; the water reads
+ * capacity back from its length (surfaceBlockCapacity). */
+export const surfaceBlockWords = (capacity: number) => 3 * SURFACE_BLOCK_HEADER_WORDS + 4 * capacity;
+export const surfaceBlockCapacity = (words: number) => (words - 3 * SURFACE_BLOCK_HEADER_WORDS) / 4;
 export const surfaceCoarseHeader = (capacity: number) => SURFACE_BLOCK_HEADER_WORDS + capacity;
+export const surfaceWallHeader = (capacity: number) => 2 * SURFACE_BLOCK_HEADER_WORDS + 3 * capacity;
 
 /** Compact background-octree phi presented without any Section-5 fine band. */
 export interface CoarseLevelSetConsumerSource {

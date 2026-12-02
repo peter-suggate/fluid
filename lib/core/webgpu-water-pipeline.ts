@@ -45,7 +45,7 @@ import { terrainContentStamp, terrainHeightAt, type TerrainDescription } from ".
 import { fluidOnlyRigidSceneShader, rigidBodyRaymarchShaderLibrary } from "./webgpu-rigid-raymarch";
 import { cameraApertureShaderLibrary } from "./webgpu-camera";
 import { SIMPLE_WATER_MURK_LENGTH_FRACTION, simpleWaterShadingWGSL, type SimpleWaterInterfaces } from "./simple-water-shading";
-import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, surfaceCoarseHeader, type DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
+import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, surfaceBlockCapacity, surfaceCoarseHeader, surfaceWallHeader, type DenseLevelSetVolumeConsumerSource } from "./levelset-consumer-abi";
 import { marchingCubesLookupWGSL } from "./marching-cubes-lookup.wgsl";
 import { brickPhiWGSL } from "../methods/narrow-band/brick-present-phi.wgsl";
 import type { RenderFrameSeam } from "./render-frame-stages";
@@ -292,6 +292,12 @@ const BRICK_FIELD_WGSL = "struct BrickField { cells:vec4u, phi:array<vec4u,8> }"
  * NB_LOD3D=0 in a Node process, keeps every block at h (the reference): a pipeline takes it when made
  * (RasterWaterPipeline.setSurfaceLod sets one's own). */
 let surfaceLod: boolean | undefined;
+/** The surface LOD's wall patch marks (lodCapPatch): a word for each 4h patch of the four x and z side walls, the
+ * patches at octant positions 0 .. n / 4 an axis. */
+export const surfaceWallPatchWords = (nx: number, ny: number, nz: number) => {
+  const e = (n: number) => Math.floor(n / 4) + 1;
+  return 2 * e(ny) * e(nz) + 2 * e(nx) * e(ny);
+};
 export function waterSurfaceLod(): boolean {
   return surfaceLod ??= !(typeof process !== "undefined" && process.env?.NB_LOD3D === "0");
 }
@@ -1219,7 +1225,58 @@ fn lodSurfaceVertex(base:vec3i,key:u32,v:vec2f,corners:ptr<function,array<f32,8>
 fn lodNext(i:u32,prev:u32)->u32{let l=lodLinks[i];let x=l&0xffffu;return select(x,l>>16u,x==prev);}
 // A bad cube (more than 64 crossings, or a crossing without two segments) fails the mesh loudly: the allocator is
 // pushed past any capacity, so the frame's diagnostics report a mesh overflow.
+// A wall cap (extractCapMain): flags LOD_CAP | wall (0 x, 1 z) | high << 1 | split << 2; base the patch's first cube.
+const LOD_CAP=0x40000u;
+// A cap's vertex at tangent point t of the patch: the h edge from its slab cube's low point along the wall axis a,
+// values 0 and 1 at its ends (crossing at t = 0.5, then surfaceContactLattice onto the wall plane, as crossing() puts an
+// h cube's), its normal the axis outward (surfaceNormal of the 0/1 cube). Not crossing() itself: the transition
+// kernel's Metal compile stays small.
+fn lodCapPoint(base:vec3i,a:u32,t:vec2i,dims:vec3f,normal:vec3f)->SurfaceVertex{
+  let b=(a+1u)%3u;let c=(a+2u)%3u;
+  var lo=base;lo[b]+=t.x;lo[c]+=t.y;let hi=lo+lodAxis(a);
+  let lattice=surfaceContactLattice(vec3f(lo),vec3f(hi),0.5,1.0,vec2f(surfaceHaloClearance(lo),surfaceHaloClearance(hi)));
+  return SurfaceVertex(vec4f(latticeWorld(lattice,dims),1.0),vec4f(normal,0.0));
+}
+// The cap's boundary cycle (0,0) -> (4,0) -> (4,4) -> (0,4), its sides -c, +b, +c, -b, each in h steps where split:
+// two triangles from corner (0,0) when no side is split, else a fan about the centre (2,2).
+fn lodEmitCap(base:vec3i,flags:u32){
+  let a=select(0u,2u,(flags&1u)!=0u);let high=(flags&2u)!=0u;let split=(flags>>2u)&15u;let dims=u.gridInfo.xyz;
+  var normal=vec3f(0.0);normal[a]=select(-1.0,1.0,high);
+  let triangles=select(4u+3u*countOneBits(split),2u,split==0u);
+  let usable=arrayLength(&vertices)-arrayLength(&vertices)%3u;
+  let slot=atomicAdd(&drawArgs.vertexAllocator,3u*triangles);
+  let fitted=u32(clamp(i32(usable)-i32(slot),0,i32(3u*triangles)));
+  if(fitted>0u){atomicAdd(&drawArgs.vertexCount,fitted);}
+  emitSlot=slot;emitLimit=usable;
+  let hub=lodCapPoint(base,a,select(vec2i(2,2),vec2i(0,0),split==0u),dims,normal);
+  let dir=array<vec2i,4>(vec2i(1,0),vec2i(0,1),vec2i(-1,0),vec2i(0,-1));let side=array<u32,4>(2u,1u,3u,0u);
+  var p=vec2i(0,0);var last=lodCapPoint(base,a,p,dims,normal);
+  for(var e=0u;e<4u;e++){
+    let fine=((split>>side[e])&1u)!=0u;
+    for(var k=0;k<select(1,4,fine);k++){
+      p+=dir[e]*select(4,1,fine);
+      let v=lodCapPoint(base,a,p,dims,normal);
+      if(split!=0u||(e!=0u&&e!=3u)){emitTriangle(hub,last,v);}
+      last=v;
+    }
+  }
+}
 const LOD_FAIL=0x40000000u;
+// The wall caps on the worklist's tail (extractCapMain), their own kernel beside the transitions'.
+@compute @workgroup_size(64)
+fn polygoniseCapMain(@builtin(global_invocation_id) gid:vec3u){
+  udrInit();
+  let capacity=arrayLength(&activeCubes);
+  let tail=atomicLoad(&drawArgs.mixedCubeCount);let front=atomicLoad(&drawArgs.activeCubeCount);
+  if(gid.x>=tail||front+tail>capacity){return;}
+  let entry=activeCubes[capacity-1u-gid.x];let flags=entry.y>>12u;
+  if((flags&LOD_CAP)==0u){return;}
+  let base=vec3i(i32(entry.x&0xffffu),i32(entry.y&0xfffu),i32(entry.x>>16u));
+  // The wall i and octant of the cap; each side splits toward a neighbour patch that is not a cap.
+  let i=2u*(flags&1u)+((flags>>1u)&1u);var g=vec3u(base)/4u;g[select(0u,2u,(flags&1u)!=0u)]=0u;
+  var split=0u;for(var n=0u;n<4u;n++){if(!lodCapMarked(i,g,n)){split|=1u<<n;}}
+  lodEmitCap(base,flags|(split<<2u));
+}
 @compute @workgroup_size(64)
 fn polygoniseTransitionMain(@builtin(global_invocation_id) gid:vec3u){
   udrInit();
@@ -1229,6 +1286,7 @@ fn polygoniseTransitionMain(@builtin(global_invocation_id) gid:vec3u){
   if(front+tail>capacity){if(gid.x==0u){atomicAdd(&drawArgs.vertexAllocator,LOD_FAIL);}return;}
   let entry=activeCubes[capacity-1u-gid.x];
   let base=vec3i(i32(entry.x&0xffffu),i32(entry.y&0xfffu),i32(entry.x>>16u));let flags=entry.y>>12u;
+  if((flags&LOD_CAP)!=0u){return;}
   lodCount=0u;lodBad=false;
   var corners=lodCoarseCube(base);
   for(var f=0u;f<6u;f++){if((flags&(1u<<f))!=0u){lodFineFace(base,f>>1u,f&1u);}else{lodCoarseFace(base,f>>1u,f&1u,flags,&corners);}}
@@ -1285,6 +1343,17 @@ var<workgroup> denseClassifyValues:array<f32,125>;
 var<workgroup> denseNodalPhi:array<f32,216>;
 // The 4^3 cube bases of workgroup position group (called from uniform control flow: two barriers).
 fn denseClassifyGroup(group:vec3u,local:vec3u,lane:u32){
+  denseGroupValues(group,lane);
+  let base=group*4u+local;
+  if(!umPresentationEnabled()&&any(base>=vec3u(u.gridInfo.xyz)+1u)){return;}
+  let offsets=array<vec3u,8>(vec3u(0,0,0),vec3u(1,0,0),vec3u(1,1,0),vec3u(0,1,0),
+    vec3u(0,0,1),vec3u(1,0,1),vec3u(1,1,1),vec3u(0,1,1));
+  var value:array<f32,8>;
+  for(var i=0u;i<8u;i++){let p=local+offsets[i];value[i]=denseClassifyValues[p.x+5u*(p.y+5u*p.z)];}
+  classifyCubeValues(vec3i(base),1u,&value);
+}
+// Group position group's 5^3 lattice values into denseClassifyValues (two barriers: from uniform control flow).
+fn denseGroupValues(group:vec3u,lane:u32){
   let dims=vec3u(u.gridInfo.xyz);
   let nodal=!umPresentationEnabled()&&u.gridInfo.w<1.5&&all(contourFieldDims()==dims+1u);
   if(nodal){
@@ -1308,13 +1377,6 @@ fn denseClassifyGroup(group:vec3u,local:vec3u,lane:u32){
     denseClassifyValues[slot]=value;
   }
   workgroupBarrier();
-  let base=group*4u+local;
-  if(!umPresentationEnabled()&&any(base>=vec3u(u.gridInfo.xyz)+1u)){return;}
-  let offsets=array<vec3u,8>(vec3u(0,0,0),vec3u(1,0,0),vec3u(1,1,0),vec3u(0,1,0),
-    vec3u(0,0,1),vec3u(1,0,1),vec3u(1,1,1),vec3u(0,1,1));
-  var value:array<f32,8>;
-  for(var i=0u;i<8u;i++){let p=local+offsets[i];value[i]=denseClassifyValues[p.x+5u*(p.y+5u*p.z)];}
-  classifyCubeValues(vec3i(base),1u,&value);
 }
 @compute @workgroup_size(4,4,4)
 fn extractSharedMain(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) local:vec3u,@builtin(local_invocation_index) lane:u32){
@@ -1335,7 +1397,9 @@ fn extractBlocksMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_
     if(entry<surfaceBlocks[3]){
       let key=surfaceBlocks[${SURFACE_BLOCK_HEADER_WORDS}u+entry];let o=wid.x&7u;
       // A coarse block (key bit 30) under the surface LOD is extractCoarseMain's.
-      if((key&0x40000000u)==0u||!lodSurface()){g=vec4u(2u*vec3u(key&1023u,(key>>10u)&1023u,(key>>20u)&1023u)+vec3u(o&1u,(o>>1u)&1u,o>>2u),1u);}
+      let gg=2u*vec3u(key&1023u,(key>>10u)&1023u,(key>>20u)&1023u)+vec3u(o&1u,(o>>1u)&1u,o>>2u);
+      // A coarse block (key bit 30) and a wall octant under the surface LOD are extractCoarseMain's and extractCapMain's.
+      if(!lodSurface()||((key&0x40000000u)==0u&&lodWallOctant(gg)==0u)){g=vec4u(gg,1u);}
     }
     surfaceBlockGroup=g;
   }
@@ -1353,13 +1417,103 @@ fn lodSurface()->bool{return (brickField.cells.w&2u)!=0u&&!surfaceHasSolids()&&!
 fn extractCoarseMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   udrInit();
   if(!lodSurface()){return;}
-  let header=${SURFACE_BLOCK_HEADER_WORDS}u+(arrayLength(&surfaceBlocks)-2u*${SURFACE_BLOCK_HEADER_WORDS}u)/3u;
+  let header=${SURFACE_BLOCK_HEADER_WORDS}u+(arrayLength(&surfaceBlocks)-3u*${SURFACE_BLOCK_HEADER_WORDS}u)/4u;
   let i=(wid.y*${SURFACE_BLOCK_FOLD}u+wid.x)*64u+lane;let entry=i>>3u;
   if(entry>=surfaceBlocks[header+3u]){return;}
   let at=header+${SURFACE_BLOCK_HEADER_WORDS}u+2u*entry;let key=surfaceBlocks[at];let o=i&7u;
   let g=2u*vec3u(key&1023u,(key>>10u)&1023u,(key>>20u)&1023u)+vec3u(o&1u,(o>>1u)&1u,o>>2u);
   let base=vec3i(4u*g);let flags=lodTransitionFlags(g&vec3u(1u),surfaceBlocks[at+1u]);
   if(flags!=0u){lodAppendTransition(base,flags);}else{var value=lodCoarseCube(base);classifyCubeValues(base,4u,&value);}
+}
+// The x and z halo planes an octant (4^3 cubes at 4 g) holds a cube on: bit 0 x low, 1 x high, 2 z low, 3 z high.
+fn lodWallOctant(g:vec3u)->u32{
+  let d=vec3u(u.gridInfo.xyz);var w=0u;
+  if(g.x==0u){w|=1u;}if(4u*g.x<=d.x&&d.x<4u*g.x+4u){w|=2u;}
+  if(g.z==0u){w|=4u;}if(4u*g.z<=d.z&&d.z<4u*g.z+4u){w|=8u;}
+  return w;
+}
+// Wall patch n of an octant (wall: axis a, the high plane or not; its slab cube local s on a): the 4x4 slab cubes at
+// tangent offset n (-b, +b, -c, +c, or 4 its own) from the octant's. Its halo plane is 0 by construction (latticeValue
+// past the cells), so the 16 cubes are one plane when its 5x5 inner points are all deep (lodDeep).
+fn lodCapInner(g:vec3u,a:u32,high:bool,n:u32,k:u32)->vec3i{
+  let b=(a+1u)%3u;let c=(a+2u)%3u;let d=vec3i(u.gridInfo.xyz);
+  var p=vec3i(4u*g);p[a]=select(1,d[a],high);
+  let off=array<vec2i,5>(vec2i(-4,0),vec2i(4,0),vec2i(0,-4),vec2i(0,4),vec2i(0,0))[n];
+  p[b]+=off.x+i32(k%5u);p[c]+=off.y+i32(k/5u);
+  return p;
+}
+// Deep water at a lattice value: phi <= -2h, the field mode's own scale (nodal 0.5 - phi/h, unclamped; phi mode's
+// occupancy 0.5 - phi/4h saturates at 1 there). Its wall vertex is the contact vertex on the wall plane at the point
+// (surfaceContactLattice), so a cap over deep points meets its h neighbours' wall vertices exactly.
+fn lodDeep(v:f32)->bool{return v>=select(1.0,2.5,u.gridInfo.w<1.5);}
+// The wall patches' marks (extractCapMain: 1 where the patch is a cap, after a clear each extraction) in the window
+// list's words, which a brick source never uses (no window pool: ensureSurfaceWindows sizes them for the marks): wall i
+// (x low, x high, z low, z high), the patch at octant g's tangential position (g[b], g[c]), dims / 4 + 1 an axis.
+fn lodCapPatch(i:u32,g:vec3u)->u32{
+  let e=vec3u(u.gridInfo.xyz)/4u+1u;let a=select(0u,2u,i>=2u);let b=(a+1u)%3u;let c=(a+2u)%3u;
+  return select(0u,2u*e.y*e.z,i>=2u)+(i&1u)*e[b]*e[c]+g[b]+e[b]*g[c];
+}
+// Whether neighbour patch n (-b, +b, -c, +c) of wall i's patch at octant g is a cap: one below the floor holds no cube
+// (a cap: no split there); one past the box or unlisted is not.
+fn lodCapMarked(i:u32,g:vec3u,n:u32)->bool{
+  let a=select(0u,2u,i>=2u);let t=select(1u+a,2u+a,n>=2u)%3u;var q=vec3i(g);q[t]+=select(-1,1,(n&1u)!=0u);
+  if(q.y<0){return true;}
+  let e=vec3i(u.gridInfo.xyz)/4+1;if(any(q<vec3i(0))||any(q>=e)){return false;}
+  let mark=lodCapPatch(i,vec3u(q));
+  return mark<arrayLength(&surfaceWindows.windows)&&surfaceWindows.windows[mark]!=0u;
+}
+var<workgroup> capGroup:vec4u;
+var<workgroup> capFail:atomic<u32>;
+var<workgroup> capWalls:u32;
+// The wall octants (the listed blocks on an x or z halo plane; surfaceWallHeader), the h scan's (denseClassifyGroup's
+// values and cubes) but for each wall patch that is one plane: its 16 slab cubes become one cap (LOD_CAP, emitted by
+// polygoniseCapMain, its sides split at h toward each neighbour patch that is not a cap: lodCapMarked).
+@compute @workgroup_size(4,4,4)
+fn extractCapMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_id) local:vec3u,@builtin(local_invocation_index) lane:u32){
+  udrInit();
+  if(lane==0u){
+    var g=vec4u(0u);
+    if(lodSurface()){
+      let header=${SURFACE_BLOCK_HEADER_WORDS}u+3u*(arrayLength(&surfaceBlocks)-3u*${SURFACE_BLOCK_HEADER_WORDS}u)/4u+${SURFACE_BLOCK_HEADER_WORDS}u;
+      let entry=wid.y*${SURFACE_BLOCK_FOLD}u+(wid.x>>3u);
+      if(entry<surfaceBlocks[header+3u]){
+        let key=surfaceBlocks[header+${SURFACE_BLOCK_HEADER_WORDS}u+entry];let o=wid.x&7u;
+        let gg=2u*vec3u(key&1023u,(key>>10u)&1023u,(key>>20u)&1023u)+vec3u(o&1u,(o>>1u)&1u,o>>2u);
+        let w=lodWallOctant(gg);if(w!=0u){g=vec4u(gg,w);}
+      }
+    }
+    capGroup=g;atomicStore(&capFail,0u);
+  }
+  let g=workgroupUniformLoad(&capGroup);
+  if(g.w==0u){return;}
+  denseGroupValues(g.xyz,lane);
+  // Own patches: wall i's inner plane from the h scan's values (fail bit i).
+  for(var k=lane;k<100u;k+=64u){
+    let i=k/25u;
+    if(((g.w>>i)&1u)!=0u){
+      let p=vec3u(lodCapInner(g.xyz,select(0u,2u,i>=2u),(i&1u)!=0u,4u,k%25u)-vec3i(4u*g.xyz));
+      if(!lodDeep(denseClassifyValues[p.x+5u*(p.y+5u*p.z)])){atomicOr(&capFail,1u<<i);}
+    }
+  }
+  workgroupBarrier();
+  if(lane==0u){capWalls=g.w&~atomicLoad(&capFail);}
+  let walls=workgroupUniformLoad(&capWalls);
+  let base=g.xyz*4u+local;
+  if(lane<4u&&((walls>>lane)&1u)!=0u){
+    let a=select(0u,2u,lane>=2u);var b=vec3i(g.xyz*4u);b[a]=select(0,i32(u.gridInfo[a]),(lane&1u)!=0u);
+    lodAppendTransition(b,LOD_CAP|(a>>1u)|((lane&1u)<<1u));
+    let mark=lodCapPatch(lane,g.xyz);if(mark<arrayLength(&surfaceWindows.windows)){surfaceWindows.windows[mark]=1u;}
+  }
+  if(any(base>=vec3u(u.gridInfo.xyz)+1u)){return;}
+  // A capped wall's slab cubes are its cap's.
+  for(var i=0u;i<4u;i++){
+    if(((walls>>i)&1u)!=0u){let a=select(0u,2u,i>=2u);if(base[a]==select(0u,u32(u.gridInfo[a]),(i&1u)!=0u)){return;}}
+  }
+  let offsets=array<vec3u,8>(vec3u(0,0,0),vec3u(1,0,0),vec3u(1,1,0),vec3u(0,1,0),
+    vec3u(0,0,1),vec3u(1,0,1),vec3u(1,1,1),vec3u(0,1,1));
+  var value:array<f32,8>;
+  for(var i=0u;i<8u;i++){let p=local+offsets[i];value[i]=denseClassifyValues[p.x+5u*(p.y+5u*p.z)];}
+  classifyCubeValues(vec3i(base),1u,&value);
 }
 
 // Uniform Geometric: an exact test that a window of cubes holds no surface,
@@ -2788,7 +2942,9 @@ export class RasterWaterPipeline {
   private preparePipeline?: GPUComputePipeline;
   private polygonisePipeline?: GPUComputePipeline;
   private transitionPipeline?: GPUComputePipeline;
+  private capEmitPipeline?: GPUComputePipeline;
   private coarsePipeline?: GPUComputePipeline;
+  private capPipeline?: GPUComputePipeline;
   /** The surface LOD (waterSurfaceLod) for a brick source bound after this; setSurfaceLod before setVolume. */
   private surfaceLod = waterSurfaceLod();
   setSurfaceLod(on: boolean) { this.surfaceLod = on; }
@@ -3279,7 +3435,9 @@ export class RasterWaterPipeline {
     this.extractionModule = extract; this.extractionPipelineLayout = extractionPipelineLayout;
     compute("Building water surface mesh",{ label: "Polygonise surface cubes", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "polygoniseMain" } },pipeline=>{this.polygonisePipeline=pipeline;});
     compute("Classifying coarse surface blocks",{ label: "Classify coarse surface blocks (surface LOD)", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "extractCoarseMain" } },pipeline=>{this.coarsePipeline=pipeline;});
+    compute("Classifying wall surface blocks",{ label: "Classify wall surface blocks (surface LOD caps)", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "extractCapMain" } },pipeline=>{this.capPipeline=pipeline;});
     compute("Building water surface transitions",{ label: "Polygonise surface LOD transitions", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "polygoniseTransitionMain" } },pipeline=>{this.transitionPipeline=pipeline;});
+    compute("Building water surface wall caps",{ label: "Polygonise surface LOD wall caps", layout: extractionPipelineLayout, compute: { module: extract, entryPoint: "polygoniseCapMain" } },pipeline=>{this.capEmitPipeline=pipeline;});
     compute("Preparing surface dispatch",{ label: "Prepare polygonise dispatch", layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.prepareLayout] }), compute: { module: prepare, entryPoint: "prepareMain" } },pipeline=>{this.preparePipeline=pipeline;});
     render("Rendering front water interfaces",surfaceDescriptor("Raster water front interfaces", WATER_INTERFACE_CULL_MODES.front),pipeline=>{this.surfaceFrontPipeline=pipeline;});
     render("Rendering back water interfaces",surfaceDescriptor("Raster water back interfaces", WATER_INTERFACE_CULL_MODES.back),pipeline=>{this.surfaceBackPipeline=pipeline;});
@@ -3448,8 +3606,9 @@ export class RasterWaterPipeline {
   /** The surface LOD's transition cubes (polygoniseTransitionMain), after polygonise: a brick source's block scan. */
   private dispatchTransitions(pass: GPUComputePassEncoder, classify: WaterSurfaceClassify) {
     if (classify !== "blocks" || !this.levelSetSource?.brickPhi || !this.surfaceLod) return;
-    if (!this.transitionPipeline) throw new Error("Water surface: the surface LOD's transition pipeline is not ready");
+    if (!this.transitionPipeline || !this.capEmitPipeline) throw new Error("Water surface: the surface LOD's transition and wall cap pipelines are not ready");
     pass.setPipeline(this.transitionPipeline); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!, 12);
+    pass.setPipeline(this.capEmitPipeline); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!, 12);
   }
 
   private dispatchDenseClassify(pass: GPUComputePassEncoder, nx: number, ny: number, nz: number, classify: WaterSurfaceClassify, countOnly: boolean, classifier?: GPUComputePipeline, collector?: GPUComputePipeline) {
@@ -3462,12 +3621,14 @@ export class RasterWaterPipeline {
       const source = this.levelSetSource!, v = source.brickPhi ? source.brickPhi.cells.map(n => n + 1) : [source.vertexPhi!.width, source.vertexPhi!.height, source.vertexPhi!.depthOrArrayLayers];
       if (v[0] !== nx + 1 || v[1] !== ny + 1 || v[2] !== nz + 1) throw new Error(`Water surface: the listed blocks' vertex field is ${v.join("x")}, not the contour's ${nx + 1}x${ny + 1}x${nz + 1}`);
       pass.setPipeline(pipeline); pass.dispatchWorkgroupsIndirect(blocks, 0);
-      // The surface LOD's coarse blocks (extractCoarseMain), their own list and dispatch after the keys.
+      // The surface LOD's coarse blocks (extractCoarseMain) and wall octants (extractCapMain), their own lists and
+      // dispatches after the keys.
       if (source.brickPhi && this.surfaceLod && !countOnly && !classifier) {
-        const keys = (blocks.size / 4 - 2 * SURFACE_BLOCK_HEADER_WORDS) / 3;
-        if (!Number.isInteger(keys)) throw new Error(`Water surface: the surface LOD reads a brick source's coarse block list (surfaceBlockWords), and its surface blocks hold ${blocks.size / 4} words`);
-        if (!this.coarsePipeline) throw new Error("Water surface: the surface LOD's coarse block pipeline is not ready");
+        const keys = surfaceBlockCapacity(blocks.size / 4);
+        if (!Number.isInteger(keys)) throw new Error(`Water surface: the surface LOD reads a brick source's coarse and wall block lists (surfaceBlockWords), and its surface blocks hold ${blocks.size / 4} words`);
+        if (!this.coarsePipeline || !this.capPipeline) throw new Error("Water surface: the surface LOD's coarse and wall block pipelines are not ready");
         pass.setPipeline(this.coarsePipeline); pass.dispatchWorkgroupsIndirect(blocks, 4 * surfaceCoarseHeader(keys));
+        pass.setPipeline(this.capPipeline); pass.dispatchWorkgroupsIndirect(blocks, 4 * surfaceWallHeader(keys));
       }
       return;
     }
@@ -3522,6 +3683,7 @@ export class RasterWaterPipeline {
     const indirectReset = this.indirectResetTemplate ??= this.createIndirectResetTemplate();
     encoder.copyBufferToBuffer(indirectReset, 32, this.indirectBuffer, 0, 36);
     encoder.copyBufferToBuffer(indirectReset, 32, this.surfaceWindows, 0, 4);
+    this.clearWallPatchMarks(encoder, nx, ny, nz);
     let pass = encoder.beginComputePass({ label: `Extract water isosurface (${classify}${countOnly ? ", count" : ""})`, timestampWrites: options?.timestampQuerySet ? { querySet: options.timestampQuerySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } : undefined });
     pass.setBindGroup(0, this.extractBindGroup);
     this.dispatchDenseClassify(pass, nx, ny, nz, classify, countOnly, classifier, options?.collector);
@@ -3543,19 +3705,22 @@ export class RasterWaterPipeline {
   }
 
   /** QA: the last extraction's counters, worklist and mesh, read back. */
-  async readDenseSurfaceExtractionForQA(): Promise<{ vertexCount: number; activeCubeCount: number; vertexAllocator: number; activeCubes: Uint32Array; vertices: Float32Array }> {
+  async readDenseSurfaceExtractionForQA(): Promise<{ vertexCount: number; activeCubeCount: number; vertexAllocator: number; activeCubes: Uint32Array; vertices: Float32Array; tail: Uint32Array }> {
     if (!this.indirectBuffer || !this.activeCubeBuffer || !this.vertexBuffer) throw new Error("Water extraction is not initialized");
-    const read = async (source: GPUBuffer, bytes: number) => {
+    const read = async (source: GPUBuffer, bytes: number, offset = 0) => {
       const staging = this.device.createBuffer({ size: Math.max(4, bytes), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       try {
-        if (bytes > 0) { const encoder = this.device.createCommandEncoder(); encoder.copyBufferToBuffer(source, 0, staging, 0, bytes); this.device.queue.submit([encoder.finish()]); }
+        if (bytes > 0) { const encoder = this.device.createCommandEncoder(); encoder.copyBufferToBuffer(source, offset, staging, 0, bytes); this.device.queue.submit([encoder.finish()]); }
         await staging.mapAsync(GPUMapMode.READ); return staging.getMappedRange().slice(0, bytes);
       } finally { if (staging.mapState === "mapped") staging.unmap(); staging.destroy(); }
     };
-    const header = new Uint32Array(await read(this.indirectBuffer, 32));
+    const header = new Uint32Array(await read(this.indirectBuffer, 36));
     const vertexCount = header[0]!, activeCubeCount = header[4]!, vertexAllocator = header[5]!;
     const cubes = Math.min(activeCubeCount, this.activeCubeBuffer.size / 8), vertices = Math.min(vertexCount, this.vertexBuffer.size / 32);
-    return { vertexCount, activeCubeCount, vertexAllocator, activeCubes: new Uint32Array(await read(this.activeCubeBuffer, 8 * cubes)), vertices: new Float32Array(await read(this.vertexBuffer, 32 * vertices)) };
+    // The worklist's tail (mixedCubeCount entries from its end): the surface LOD's transitions and wall caps, last first.
+    const capacity = this.activeCubeBuffer.size / 8, tailCount = Math.min(header[8]!, capacity - cubes);
+    return { vertexCount, activeCubeCount, vertexAllocator, activeCubes: new Uint32Array(await read(this.activeCubeBuffer, 8 * cubes)), vertices: new Float32Array(await read(this.vertexBuffer, 32 * vertices)),
+      tail: new Uint32Array(await read(this.activeCubeBuffer, 8 * tailCount, 8 * (capacity - tailCount))) };
   }
 
   diagnosticCaptureTexture(stageKey: string) {
@@ -3668,14 +3833,25 @@ export class RasterWaterPipeline {
 
   /** The window list: one word per window the bound page pool's blocks can
    * list, after the count; one word, never written, where no pool is bound.
-   * Sized when the bound pool changes, never while one is held.
+   * A brick source binds no pool: under the surface LOD its words hold the
+   * wall patches' cap marks instead (lodCapPatch; surfaceWallPatchWords).
+   * Sized when the bound pool or the grid changes, never while one is held.
    * Returns whether the buffer is a new one. */
-  private ensureSurfaceWindows(): boolean {
-    const words = Math.max(1, surfaceWindowCapacity(2048, 2048, 2048, this.mixedBlocks) + BULK16_WINDOWS_A_PAGE * (this.mixedBulk?.capacity ?? 0));
+  private ensureSurfaceWindows(nx: number, ny: number, nz: number): boolean {
+    const marks = this.levelSetSource?.brickPhi && this.surfaceLod ? surfaceWallPatchWords(nx, ny, nz) : 0;
+    const words = Math.max(1, marks, surfaceWindowCapacity(2048, 2048, 2048, this.mixedBlocks) + BULK16_WINDOWS_A_PAGE * (this.mixedBulk?.capacity ?? 0));
     if (this.surfaceWindows?.size === 4 * (1 + words)) return false;
     this.surfaceWindows?.destroy();
     this.surfaceWindows = this.device.createBuffer({ label: "Water surface window list", size: 4 * (1 + words), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     return true;
+  }
+
+  /** The surface LOD's wall patch marks (extractCapMain writes, polygoniseCapMain reads) start each extraction clear. */
+  private clearWallPatchMarks(encoder: GPUCommandEncoder, nx: number, ny: number, nz: number) {
+    if (!this.levelSetSource?.brickPhi || !this.surfaceLod || !this.surfaceWindows) return;
+    const words = surfaceWallPatchWords(nx, ny, nz);
+    if (this.surfaceWindows.size < 4 * (1 + words)) throw new Error(`Water surface: the wall patch marks need ${words} words past the window count, and the window list holds ${this.surfaceWindows.size / 4 - 1}`);
+    encoder.clearBuffer(this.surfaceWindows, 4, 4 * words);
   }
 
   private prepareStaticContour(encoder: GPUCommandEncoder) {
@@ -3770,7 +3946,7 @@ export class RasterWaterPipeline {
   }
 
   private ensureGeometry(nx: number, ny: number, nz: number) {
-    const windows = this.ensureSurfaceWindows();
+    const windows = this.ensureSurfaceWindows(nx, ny, nz);
     // The source's own capacity where it authors one (its scene's measured peak), else the grid's rule.
     const authored = this.levelSetSource?.surfaceVertexCapacity;
     if (authored !== undefined && !(Number.isInteger(authored) && authored >= 3)) throw new Error(`Water surface: the source's mesh capacity ${authored} is not a whole number of vertices`);
@@ -4095,6 +4271,7 @@ export class RasterWaterPipeline {
       const indirectReset = this.indirectResetTemplate ??= this.createIndirectResetTemplate();
       encoder.copyBufferToBuffer(indirectReset,32,this.indirectBuffer,0,36);
       if (this.surfaceWindows) encoder.copyBufferToBuffer(indirectReset,32,this.surfaceWindows,0,4);
+      this.clearWallPatchMarks(encoder, nx, ny, nz);
       // Classify appends surface-crossing cubes to the worklist, the prepare
       // kernel sizes the indirect dispatch, and polygonise emits triangles for
       // just those cubes. The writable prepare binding and its later INDIRECT

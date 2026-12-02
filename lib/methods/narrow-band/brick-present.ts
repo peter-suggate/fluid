@@ -92,7 +92,7 @@ import type { BrickEngine } from "./brick-engine";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
 import { BRICK_FILL_PARAM_WORDS, brickFillWGSL } from "./brick-present-fill.wgsl";
 import { BRICK_PHI_KIND, BRICK_PHI_PARAM_WORDS, BRICK_PHI_REACH, BRICK_PHI_SLOT_MASK, brickPhiWGSL } from "./brick-present-phi.wgsl";
-import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, surfaceBlockWords, surfaceCoarseHeader } from "../../core/levelset-consumer-abi";
+import { SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, surfaceBlockCapacity, surfaceBlockWords, surfaceCoarseHeader, surfaceWallHeader } from "../../core/levelset-consumer-abi";
 
 const bricksPerAxis = (L: BrickLayout) => L.lattice.map(n => n >> 3) as unknown as readonly [number, number, number];
 
@@ -293,6 +293,8 @@ const NB_PRESENT_CELLS:vec3i=vec3i(${cells.join(",")});
 const SB_FOLD:u32=${SURFACE_BLOCK_FOLD}u;
 // The coarse list's header (surfaceCoarseHeader: past every vertex brick's key), its entries after it.
 const SB_COARSE:u32=${surfaceCoarseHeader(coverVertices(cells).reduce((a, b) => a * b, 1))}u;
+// The wall list's header (surfaceWallHeader: past the coarse list), its keys after it.
+const SB_WALL:u32=${surfaceWallHeader(coverVertices(cells).reduce((a, b) => a * b, 1))}u;
 const PRESENT_C_NATIVE:u32=0x40000000u;
 fn presentVIndex(b:vec3i)->u32{return u32(b.x+NB_PV.x*(b.y+NB_PV.y*b.z));}
 @group(0) @binding(0) var<storage,read> signs:array<u32>;
@@ -301,10 +303,12 @@ var<workgroup> pbCount:atomic<u32>;
 var<workgroup> pbBase:u32;
 var<workgroup> pbCoarseCount:atomic<u32>;
 var<workgroup> pbCoarseBase:u32;
+var<workgroup> pbWallCount:atomic<u32>;
+var<workgroup> pbWallBase:u32;
 @compute @workgroup_size(4,4,4) fn presentBlocks(@builtin(global_invocation_id) g:vec3u,@builtin(local_invocation_index) lid:u32){
-  if(lid==0u){atomicStore(&pbCount,0u);atomicStore(&pbCoarseCount,0u);}
+  if(lid==0u){atomicStore(&pbCount,0u);atomicStore(&pbCoarseCount,0u);atomicStore(&pbWallCount,0u);}
   workgroupBarrier();
-  let K=vec3i(g);var listed=false;var coarseBit=0u;var coarseMask=0u;
+  let K=vec3i(g);var listed=false;var wall=false;var coarseBit=0u;var coarseMask=0u;
   if(all(K<NB_PV)){
     var c=signs[presentVIndex(K)]&3u;
     for(var k=0;k<27;k++){
@@ -319,6 +323,8 @@ var<workgroup> pbCoarseBase:u32;
     let hi=8*K+vec3i(8)>=NB_PRESENT_CELLS+vec3i(1);
     if(K.x==0||K.z==0||any(hi)){c|=2u;}
     listed=c==3u;
+    // A listed block on an x or z halo plane holds the water's wall caps (webgpu-water-pipeline.ts, extractCapMain).
+    wall=listed&&(K.x==0||K.z==0||hi.x||hi.z);
     if(listed){
       // The water's 4h cubes (webgpu-water-pipeline.ts, surface LOD): block N is coarse when N and its 26 neighbours
       // are C-native (no F slot, all 4h-owned, no solid tile about them; presentVertices), N off the halo planes and
@@ -338,8 +344,9 @@ var<workgroup> pbCoarseBase:u32;
       if((coarseMask&(1u<<13u))!=0u){coarseBit=PRESENT_C_NATIVE;}
     }
   }
-  var slot=0u;var coarseSlot=0u;
+  var slot=0u;var coarseSlot=0u;var wallSlot=0u;
   if(listed){slot=atomicAdd(&pbCount,1u);}
+  if(wall){wallSlot=atomicAdd(&pbWallCount,1u);}
   if(coarseBit!=0u){coarseSlot=atomicAdd(&pbCoarseCount,1u);}
   workgroupBarrier();
   if(lid==0u){
@@ -356,6 +363,13 @@ var<workgroup> pbCoarseBase:u32;
       atomicMax(&blocks[SB_COARSE],min(groups,SB_FOLD));atomicMax(&blocks[SB_COARSE+1u],(groups-1u)/SB_FOLD+1u);
     }
     pbCoarseBase=coarseBase;
+    // The wall list's dispatch: the keys' (eight workgroups a block).
+    let w=atomicLoad(&pbWallCount);var wallBase=0u;
+    if(w>0u){
+      wallBase=atomicAdd(&blocks[SB_WALL+3u],w);let end=wallBase+w;
+      atomicMax(&blocks[SB_WALL],8u*min(end,SB_FOLD));atomicMax(&blocks[SB_WALL+1u],(end-1u)/SB_FOLD+1u);
+    }
+    pbWallBase=wallBase;
   }
   workgroupBarrier();
   if(listed){
@@ -365,6 +379,7 @@ var<workgroup> pbCoarseBase:u32;
     let at=SB_COARSE+${SURFACE_BLOCK_HEADER_WORDS}u+2u*(pbCoarseBase+coarseSlot);
     atomicStore(&blocks[at],u32(K.x)|(u32(K.y)<<10u)|(u32(K.z)<<20u));atomicStore(&blocks[at+1u],coarseMask);
   }
+  if(wall){atomicStore(&blocks[SB_WALL+${SURFACE_BLOCK_HEADER_WORDS}u+pbWallBase+wallSlot],u32(K.x)|(u32(K.y)<<10u)|(u32(K.z)<<20u));}
 }`;
 
 /**
@@ -899,7 +914,7 @@ export class BrickPresentation {
       this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared,
         { binding: 7, resource: { buffer: this.signs } }, { binding: 8, resource: { buffer: listV } }, { binding: 9, resource: { buffer: stamps } }, ...phiEntries] })];
     } else this.groups = [d.createBindGroup({ label: "nb-brick.presentVertices", layout: layouts[0]!, entries: [...shared, { binding: 6, resource: this.vertexPhi!.createView() }, { binding: 7, resource: { buffer: this.signs } }, ...phiEntries] })];
-    this.bytes = 4 * ((list ? 0 : texels(size)) + bricks + BRICK_FILL_PARAM_WORDS + 5 * pvBricks + 2 * SURFACE_BLOCK_HEADER_WORDS + 4 + phiBlockBase(n) + 512 * blockCap - pvBricks + 4 + 2 * blockCap + 4 + BRICK_PHI_PARAM_WORDS) + listBytes;
+    this.bytes = 4 * ((list ? 0 : texels(size)) + bricks + BRICK_FILL_PARAM_WORDS + 6 * pvBricks + 3 * SURFACE_BLOCK_HEADER_WORDS + 4 + phiBlockBase(n) + 512 * blockCap - pvBricks + 4 + 2 * blockCap + 4 + BRICK_PHI_PARAM_WORDS) + listBytes;
   }
 
   /** `cells`: the presented cells from the lattice's corner (default the lattice), at most the lattice an axis. */
@@ -944,7 +959,9 @@ export class BrickPresentation {
   encode(encoder: GPUCommandEncoder) {
     const l = this.lists, [vx, vy, vz] = coverVertices(this.cells);
     encoder.copyBufferToBuffer(this.blocksReset, 0, this.surfaceBlocks, 0, 16);
-    encoder.copyBufferToBuffer(this.blocksReset, 0, this.surfaceBlocks, 4 * surfaceCoarseHeader((this.surfaceBlocks.size / 4 - 2 * SURFACE_BLOCK_HEADER_WORDS) / 3), 16);
+    const keys = surfaceBlockCapacity(this.surfaceBlocks.size / 4);
+    encoder.copyBufferToBuffer(this.blocksReset, 0, this.surfaceBlocks, 4 * surfaceCoarseHeader(keys), 16);
+    encoder.copyBufferToBuffer(this.blocksReset, 0, this.surfaceBlocks, 4 * surfaceWallHeader(keys), 16);
     encoder.copyBufferToBuffer(this.phiRing, 4, this.params, 8, 4);
     const listBlocks = (pass: GPUComputePassEncoder) => {
       pass.setPipeline(this.blocks.pipeline); pass.setBindGroup(0, this.blocks.group); pass.dispatchWorkgroups(Math.ceil(vx! / 4), Math.ceil(vy! / 4), Math.ceil(vz! / 4));
