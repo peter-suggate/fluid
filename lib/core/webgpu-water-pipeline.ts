@@ -1130,12 +1130,13 @@ fn lodKey(q:vec3i,axis:u32,coarse:bool)->u32{return u32(q.x)|(u32(q.y)<<3u)|(u32
 const LOD_MAXV=64u;
 var<private> lodKeys:array<u32,64>;
 var<private> lodLinks:array<u32,64>;
+var<private> lodValues:array<vec2f,64>;
 var<private> lodCount:u32;
 var<private> lodBad:bool;
-fn lodVertex(key:u32)->u32{
+fn lodVertex(key:u32,values:vec2f)->u32{
   for(var i=0u;i<lodCount;i++){if(lodKeys[i]==key){return i;}}
   if(lodCount==LOD_MAXV){lodBad=true;return 0u;}
-  lodKeys[lodCount]=key;lodLinks[lodCount]=0xffffffffu;lodCount++;
+  lodKeys[lodCount]=key;lodValues[lodCount]=values;lodLinks[lodCount]=0xffffffffu;lodCount++;
   return lodCount-1u;
 }
 fn lodAttach(i:u32,j:u32){
@@ -1144,32 +1145,37 @@ fn lodAttach(i:u32,j:u32){
   else if((l>>16u)==0xffffu){lodLinks[i]=(l&0xffffu)|(j<<16u);}
   else{lodBad=true;}
 }
-fn lodSegment(k1:u32,k2:u32){
-  let i=lodVertex(k1);let j=lodVertex(k2);
+fn lodSegment(k1:u32,v1:vec2f,k2:u32,v2:vec2f){
+  let i=lodVertex(k1,v1);let j=lodVertex(k2,v2);
   if(!lodBad){lodAttach(i,j);lodAttach(j,i);}
 }
-// The LOD reads lodCoarseValue alone: a coarse block's lattice points are off the halo planes and the floor, where
-// latticeValue is its clamp (the same < 0.5), and each read site inlines brickPhiAt (fewer sites, a small compile).
-fn lodAir(base:vec3i,q:vec3i)->bool{return lodCoarseValue(base+q)<0.5;}
+// A crossing keeps its edge's end values (low end first) from the face that found it: the h scan's latticeValue on an
+// h edge, the coarse cube's lodCoarseValue corners on a 4h edge. Each value site inlines brickPhiAt, so the kernel
+// reads latticeValue at two sites (the fine face's points, the coarse face's walk) and lodCoarseValue at one (the
+// cube's corners): its Metal compile stays a few seconds.
 // A face marched at h: 4 x 4 squares, corners in cycle order (i,j), (i+1,j), (i+1,j+1), (i,j+1); side k joins corner
 // k to corner k + 1. Two crossed sides make one segment; four (a saddle) cut off each air corner with its two sides.
 fn lodFineFace(base:vec3i,a:u32,s:u32){
   let b=(a+1u)%3u;let c=(a+2u)%3u;let ea=lodAxis(a);let eb=lodAxis(b);let ec=lodAxis(c);
   let plane=ea*(4*i32(s));
-  var air=0u;
-  for(var j=0;j<5;j++){for(var i=0;i<5;i++){if(lodAir(base,plane+eb*i+ec*j)){air|=1u<<u32(i+5*j);}}}
+  var air=0u;var value:array<f32,25>;
+  for(var t=0u;t<25u;t++){
+    value[t]=latticeValue(base+plane+eb*i32(t%5u)+ec*i32(t/5u));if(value[t]<0.5){air|=1u<<t;}
+  }
   for(var j=0;j<4;j++){for(var i=0;i<4;i++){
     let at=u32(i+5*j);
     let corner=vec4u((air>>at)&1u,(air>>(at+1u))&1u,(air>>(at+6u))&1u,(air>>(at+5u))&1u);
     let q=plane+eb*i+ec*j;
     var side=array<u32,4>(lodKey(q,b,false),lodKey(q+eb,c,false),lodKey(q+ec,b,false),lodKey(q,c,false));
+    var ends=array<vec2f,4>(vec2f(value[at],value[at+1u]),vec2f(value[at+1u],value[at+6u]),vec2f(value[at+5u],value[at+6u]),
+      vec2f(value[at],value[at+5u]));
     var crossed=0u;var n=0u;
     for(var k=0u;k<4u;k++){if(corner[k]!=corner[(k+1u)%4u]){crossed|=1u<<k;n++;}}
     if(n==2u){
       var first=0xffffffffu;
-      for(var k=0u;k<4u;k++){if((crossed&(1u<<k))!=0u){if(first==0xffffffffu){first=k;}else{lodSegment(side[first],side[k]);}}}
+      for(var k=0u;k<4u;k++){if((crossed&(1u<<k))!=0u){if(first==0xffffffffu){first=k;}else{lodSegment(side[first],ends[first],side[k],ends[k]);}}}
     }else if(n==4u){
-      for(var k=0u;k<4u;k++){if(corner[k]==1u){lodSegment(side[(k+3u)%4u],side[k]);}}
+      for(var k=0u;k<4u;k++){if(corner[k]==1u){lodSegment(side[(k+3u)%4u],ends[(k+3u)%4u],side[k],ends[k]);}}
     }
   }}
 }
@@ -1180,29 +1186,35 @@ fn lodCoarseFace(base:vec3i,a:u32,s:u32,flags:u32,corners:ptr<function,array<f32
   let plane=ea*(4*i32(s));
   var start=array<vec3i,4>(plane,plane+4*eb,plane+4*eb+4*ec,plane+4*ec);
   var dir=array<vec3i,4>(eb,ec,-eb,-ec);var axis=array<u32,4>(b,c,b,c);
-  var keys:array<u32,16>;var into:array<bool,16>;var n=0u;
-  // The cycle's start is the coarse cube's corner a * s (its value in corners, MC order).
-  let o=vec3u(ea)*s;var p=start[0];var pAir=(*corners)[array<u32,8>(0u,1u,3u,2u,4u,5u,7u,6u)[o.x+2u*o.y+4u*o.z]]<0.5;
+  var keys:array<u32,16>;var ends:array<vec2f,16>;var into:array<bool,16>;var n=0u;
+  var p=start[0];var pValue=0.0;
   for(var e=0u;e<4u;e++){
     // The cube edge's index: its axis and the sides of the other two at its lower end.
     let lo=min(start[e],start[(e+1u)%4u]);let x=axis[e];
     let edge=4u*x+u32(lo[(x+1u)%3u]/4)+2u*u32(lo[(x+2u)%3u]/4);
     let split=(flags&(1u<<(6u+edge)))!=0u;
     let steps=select(1,4,split);let len=select(4,1,split);
-    for(var k=0;k<steps;k++){
-      let next=p+dir[e]*len;let nextAir=lodAir(base,next);
-      if(nextAir!=pAir){keys[n]=lodKey(min(p,next),x,!split);into[n]=nextAir;n++;}
-      p=next;pAir=nextAir;
+    // Step -1 reads the cycle's start (one latticeValue site for the walk).
+    for(var k=select(0,-1,e==0u);k<steps;k++){
+      let next=select(p+dir[e]*len,p,k<0);let nextValue=latticeValue(base+next);
+      if(k>=0&&(nextValue<0.5)!=(pValue<0.5)){
+        // A 4h edge's crossing interpolates the coarse cube's corners (MC order), an h edge's the two lattice values.
+        var v=vec2f(pValue,nextValue);
+        if(!split){
+          let order=array<u32,8>(0u,1u,3u,2u,4u,5u,7u,6u);let cp=vec3u(p/4);let cn=vec3u(next/4);
+          v=vec2f((*corners)[order[cp.x+2u*cp.y+4u*cp.z]],(*corners)[order[cn.x+2u*cn.y+4u*cn.z]]);
+        }
+        keys[n]=lodKey(min(p,next),x,!split);ends[n]=select(v.yx,v,e<2u);into[n]=nextValue<0.5;n++;
+      }
+      p=next;pValue=nextValue;
     }
   }
-  for(var k=0u;k<n;k++){if(into[k]){lodSegment(keys[k],keys[(k+1u)%n]);}}
+  for(var k=0u;k<n;k++){if(into[k]){let m=(k+1u)%n;lodSegment(keys[k],ends[k],keys[m],ends[m]);}}
 }
-fn lodSurfaceVertex(base:vec3i,key:u32,corners:ptr<function,array<f32,8>>,dims:vec3f)->SurfaceVertex{
+fn lodSurfaceVertex(base:vec3i,key:u32,v:vec2f,corners:ptr<function,array<f32,8>>,dims:vec3f)->SurfaceVertex{
   let q=vec3i(i32(key&7u),i32((key>>3u)&7u),i32((key>>6u)&7u));let x=(key>>9u)&3u;let coarse=(key&2048u)!=0u;
   let a=base+q;let b=a+lodAxis(x)*select(1,4,coarse);
-  var v=array<f32,2>();
-  for(var e=0u;e<2u;e++){let raw=lodCoarseValue(select(a,b,e==1u));v[e]=select(clamp(raw,0.0,1.0),raw,coarse);}
-  return crossing(0u,1u,vec3f(a),vec3f(b),v[0],v[1],vec3f(base),4.0,corners,dims);
+  return crossing(0u,1u,vec3f(a),vec3f(b),v.x,v.y,vec3f(base),4.0,corners,dims);
 }
 fn lodNext(i:u32,prev:u32)->u32{let l=lodLinks[i];let x=l&0xffffu;return select(x,l>>16u,x==prev);}
 // A bad cube (more than 64 crossings, or a crossing without two segments) fails the mesh loudly: the allocator is
@@ -1248,7 +1260,7 @@ fn polygoniseTransitionMain(@builtin(global_invocation_id) gid:vec3u){
     var sum=vec3f(0.0);var normal=vec3f(0.0);var centre:SurfaceVertex;var first:SurfaceVertex;var last:SurfaceVertex;
     for(var i=select(0u,n,n==3u);i<2u*n+1u;i++){
       if(i==n){prev=0xffffu;at=s;if(n!=3u){centre=SurfaceVertex(vec4f(sum/f32(n),1.0),vec4f(normalize(normal),0.0));}}
-      let v=lodSurfaceVertex(base,lodKeys[at],&corners,dims);
+      let v=lodSurfaceVertex(base,lodKeys[at],lodValues[at],&corners,dims);
       let next=lodNext(at,prev);prev=at;at=next;
       if(i<n){sum+=v.position.xyz;normal+=v.normal.xyz;continue;}
       let k=i-n;var hub=centre;var emit=k>0u;
