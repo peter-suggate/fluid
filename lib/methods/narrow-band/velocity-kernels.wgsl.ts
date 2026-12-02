@@ -546,12 +546,32 @@ ${stagedHead("vcAdvectPageOf", -1, A_LANES, `
   // uCache4 (tiered only): the C pages' CACHE4 (fsCacheRaw at each of a page's tiles' planes), a workgroup a C_ALL
   // page, through the directory (a page stages no window).
   const uCache4 = F.tiered ? k("uCache4", [CFG, FB.set, FB.dir, FB.velRO, FB.phiRO, FB.fcell], [FG_SLOT_WINDOW_WGSL, ...uCacheLibs].join("\n") + /* wgsl */`
+var<workgroup> sGo:u32;
+var<workgroup> wDirty:atomic<u32>;
+var<workgroup> sDirty:u32;
 @compute @workgroup_size(256) fn uCache4(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
- let e=nbGroup(wid);if(e>=nbListCount(NB_LIST_C_ALL)){return;}
- let cs=nbListSlot(NB_LIST_C_ALL,e);
+ let e=nbGroup(wid);
+ if(lid==0u){sGo=select(0u,1u,e<nbListCount(NB_LIST_C_ALL));atomicStore(&wDirty,0u);}
+ if(workgroupUniformLoad(&sGo)==0u){return;}
+ let cs=nbListSlot(NB_LIST_C_ALL,e);let P=vcTile(cs,0u);let pg=P>>vec3u(3u);
+ // A clean page (no h bit in its CMASK nor its three low neighbours', its tiles inside the walls, its page resolved
+ // to cs): both of fsCacheRaw's owner tests are false and its clamp is the identity, so the cache is the US face.
+ if(lid<64u){
+  let n=lid>>4u;var q=cs;
+  if(n>0u){let p=pg-fgUnit(n-1u);q=NB_NONE;if(all(p>=vec3i(0))){q=nbCSlotOfPage(p);}}
+  if(q!=NB_NONE&&dir[NB_D_CMASK+16u*q+(lid&15u)]!=0u){atomicOr(&wDirty,1u);}
+ }
+ if(lid==64u&&(any(P+vec3i(7)>(NB_WALL_BOX>>vec3u(2u))-vec3i(1))||nbCSlotOfPage(pg)!=cs)){atomicOr(&wDirty,1u);}
+ workgroupBarrier();
+ if(lid==0u){sDirty=atomicLoad(&wDirty);}
+ let clean=workgroupUniformLoad(&sDirty)==0u;
  for(var r=0u;r<2u;r++){
   let j=lid+256u*r;let T=vcTile(cs,j);
-  for(var a=0u;a<3u;a++){fcStoreF(FC_CACHE4+512u*(3u*cs+a)+j,fsCacheRaw(T,a));}
+  for(var a=0u;a<3u;a++){
+   var x=0.0;
+   if(clean){if(fgFaceOpen(4*T,a)){x=vel[NB_VEL_C_US0+NB_STRIDE*(cs+a*NB_CCAP)+foTileIndex(T)];}}else{x=fsCacheRaw(T,a);}
+   fcStoreF(FC_CACHE4+512u*(3u*cs+a)+j,x);
+  }
  }
 }`) : undefined;
   const uCache = F.tiered ? k("uCache", [CFG, FB.set, FB.dir, FB.velRO, FB.phiRO, FB.fcell], [FG_SLOT_WINDOW_STRICT_UC, ...uCacheLibs].join("\n") + /* wgsl */`
@@ -1215,6 +1235,12 @@ var<workgroup> sFlag:u32;
 var<workgroup> sCount:u32;
 var<workgroup> sDeep:u32;
 var<private> yPage:vec3i;
+var<workgroup> yDirty:atomic<u32>;
+var<workgroup> sDirty:u32;
+// A DEEP page's liquid owners (vLiquidOwner(4 t)) of tiles P-1..P+7, bit i of tile P-1 + (i%9, i/9%9, i/81): each
+// once, not once a face (its seeds' sources).
+var<workgroup> yLiqW:array<atomic<u32>,23>;
+fn yLiq(t:vec3i,P:vec3i)->bool{let r=vec3u(t-P+vec3i(1));let i=r.x+9u*(r.y+9u*r.z);return ((atomicLoad(&yLiqW[i>>5u])>>(i&31u))&1u)!=0u;}
 fn yCell(k:u32)->vec3i{return vec3i(vec3u(k%12u,(k/12u)%12u,k/144u))-vec3i(2);}
 fn yInset(j:u32)->vec3i{return vec3i(vec3u(j%10u,(j/10u)%10u,j/100u))-vec3i(1);}
 fn yAt(c:vec3i)->u32{let q=vec3u(c+vec3i(2));return q.x+12u*(q.y+12u*q.z);}
@@ -1247,9 +1273,32 @@ fn ySeed(T:vec3i,a:u32)->vec3f{
  let deep=deepWord!=0u;
  var state:array<vec3f,3>;
  if(deep){
+  // A clean DEEP page (no h bit in its CMASK nor its three low neighbours', its tiles inside the walls, its page
+  // resolved): every owner test is false and its faces' C slot is its own, so the seeds read U and UP directly
+  // (x4SeedCoarse's arithmetic) and the unsupported-owner check has nothing to find. Every page stages its tiles'
+  // liquid owners once (yLiq).
+  if(lid<23u){atomicStore(&yLiqW[lid],0u);}
+  if(lid==0u){atomicStore(&yDirty,0u);}
+  workgroupBarrier();
+  if(lid==64u&&(any(P+vec3i(7)>(NB_WALL_BOX>>vec3u(2u))-vec3i(1))||wPage[13u]==NB_NONE)){atomicOr(&yDirty,1u);}
+  if(lid<64u){
+   let k=lid>>4u;let q=wPage[select(select(select(4u,10u,k==2u),12u,k==1u),13u,k==0u)];
+   if(q!=NB_NONE&&dir[NB_D_CMASK+16u*q+(lid&15u)]!=0u){atomicOr(&yDirty,1u);}
+  }
+  for(var i=lid;i<729u;i+=512u){let t=P-vec3i(1)+vec3i(i32(i%9u),i32((i/9u)%9u),i32(i/81u));if(vLiquidOwner(4*t)){atomicOr(&yLiqW[i>>5u],1u<<(i&31u));}}
+  workgroupBarrier();
+  if(lid==0u){sDirty=atomicLoad(&yDirty);}
+  let clean=workgroupUniformLoad(&sDirty)==0u;
   for(var a=0u;a<3u;a++){
-   if(foTileOwnerH(T)||foTileOwnerH(T-fgUnit(a))){nbFail(NB_FAIL_UNSUPPORTED,0x44450001u);}
-   state[a]=x4SeedCoarse(T,a);x4Store(slot,0u,j,a,state[a]);if(state[a].z>0.0){atomicOr(&wFlag,1u);}
+   if(!clean&&(foTileOwnerH(T)||foTileOwnerH(T-fgUnit(a)))){nbFail(NB_FAIL_UNSUPPORTED,0x44450001u);}
+   let O=T-fgUnit(a);
+   if(clean){
+    let ro=(O>>vec3u(3u))-yPage+vec3i(1);
+    if(!foTileInLattice(O)||wPage[u32(ro.x+3*(ro.y+3*ro.z))]==NB_NONE){state[a]=vec3f(0.0,0.0,-1.0);}
+    else{let cs=wPage[13u];let i=NB_STRIDE*(cs+a*NB_CCAP)+foTileIndex(T);state[a]=x4Close(T,a,vec2f(vel[NB_VEL_C_U0+i],vel[NB_VEL_C_UP0+i]),yLiq(O,P)||yLiq(T,P));}
+   }else if(!foTileInLattice(O)||fgTileCSlot(O)==NB_NONE){state[a]=vec3f(0.0,0.0,-1.0);}
+   else{state[a]=x4Close(T,a,vec2f(foUCFace(T,a),foPCFace(T,a)),yLiq(O,P)||yLiq(T,P));}
+   x4Store(slot,0u,j,a,state[a]);if(state[a].z>0.0){atomicOr(&wFlag,1u);}
   }
   storageBarrier();
  }else if(x4Support(T)){atomicOr(&wFlag,1u);}
@@ -1377,18 +1426,24 @@ var<workgroup> dNode:array<f32,240>;
 var<workgroup> dOk:array<u32,240>;
 var<workgroup> dDelta:array<f32,36>;
 var<workgroup> sGo:u32;
+var<workgroup> dPage:array<u32,27>;
+var<workgroup> dDirty:array<atomic<u32>,27>;
+var<private> dPg:vec3i;
 // Node m (-1..3 along component a, -1..2 across, the page's 16h cells) of component a in the stage.
 fn dAt(a:u32,m:vec3i)->u32{return 80u*a+u32((m[a]+1)+5*(m[(a+1u)%3u]+1)+20*(m[(a+2u)%3u]+1));}
 // The area mean of the 16 US subfaces of component a's 16h node G (16h units), pairwise (bpPair16); y 0 where an open
 // subface is no C face. A closed subface (a wall's, or past the box) is 0.
 fn dRestrict(a:u32,G:vec3i)->vec2f{
  let u=(a+1u)%3u;let v=(a+2u)%3u;var s:array<f32,16>;var ok=1.0;
+ // The 16 subfaces lie in one page (4G >> 3 = G >> 1), their a-neighbours in one page.
+ let r=((4*G)>>vec3u(3u))-dPg+vec3i(1);let ri=u32(r.x+3*(r.y+3*r.z));let cs=dPage[ri];let clean=atomicLoad(&dDirty[ri])==0u;
+ let rB=((4*G-fgUnit(a))>>vec3u(3u))-dPg+vec3i(1);let rBi=u32(rB.x+3*(rB.y+3*rB.z));let csB=dPage[rBi];let cleanB=atomicLoad(&dDirty[rBi])==0u;
  for(var j=0u;j<16u;j++){
   var T=4*G;T[u]+=i32(j&3u);T[v]+=i32(j>>2u);
   var x=0.0;
   if(fgFaceOpen(4*T,a)){
-   let cs=nbCSlotOfPage(T>>vec3u(3u));
-   if(cs==NB_NONE||foTileOwnerH(T)||foTileOwnerH(T-fgUnit(a))){ok=0.0;}
+   let O=T-fgUnit(a);
+   if(cs==NB_NONE||(!clean&&foTileInLattice(T)&&nbTileH(cs,foTileIndex(T)))||(!cleanB&&foTileInLattice(O)&&csB!=NB_NONE&&nbTileH(csB,foTileIndex(O)))){ok=0.0;}
    else{x=vel[vcAt(NB_VEL_C_US0,cs,a,u32((T.x&7)|((T.y&7)<<3)|((T.z&7)<<6)))];}
   }
   s[j]=x;
@@ -1426,6 +1481,13 @@ fn dChange(P:vec3i,k:u32)->f32{
  if(lid==0u){sGo=select(0u,1u,g<nbListCount(NB_LIST_C_DEEP));}
  if(workgroupUniformLoad(&sGo)==0u){return;}
  let slot=nbListSlot(NB_LIST_C_DEEP,g);let P=nbCOrigin(slot)>>vec3u(4u);// the page's low 16h cell
+ // The 27 pages about the page (its nodes' and their a-neighbours' pages): C slot, and dDirty 0 where no tile is h
+ // (CMASK clean), so a subface's owner tests are false without their walks.
+ dPg=nbCOrigin(slot)>>vec3u(5u);
+ if(lid<27u){let p=dPg+vec3i(i32(lid%3u),i32((lid/3u)%3u),i32(lid/9u))-vec3i(1);dPage[lid]=nbCSlotOfPage(p);atomicStore(&dDirty[lid],0u);}
+ workgroupBarrier();
+ for(var i=lid;i<432u;i+=240u){let q=dPage[i/16u];if(q!=NB_NONE&&dir[NB_D_CMASK+16u*q+(i&15u)]!=0u){atomicOr(&dDirty[i/16u],1u);}}
+ workgroupBarrier();
  {
   let a=lid/80u;let r=lid%80u;var m=vec3i(0);m[a]=i32(r%5u)-1;m[(a+1u)%3u]=i32((r/5u)%4u)-1;m[(a+2u)%3u]=i32(r/20u)-1;
   // The node's 16h coordinates, in the box: across a, its box neighbour's; along a, the wall's plane at most.
