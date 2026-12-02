@@ -134,7 +134,7 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => Object.ass
     velocity: velocity.list,
     tail: tail.list,
     seams: { move: move.seams, levelSet: levelSet.seams, velocity: velocity.seams, tail: tail.seams },
-    boot: [...resolve, at(l.lInit, all), ...bootAnalysis, at(v.vGauge, both, 0, 1)],
+    boot: [...resolve, at(l.lInit, all, 0, 1), ...bootAnalysis, at(v.vGauge, both, 0, 1)],
     // The old host's projected half kick (kickMixedFrame: U <- P(U + g dt/2) before the first frame), then the
     // extension and the initial seeding from the kicked, extended U (the old engine seeds in its first frame from
     // the kicked grid), filed into bank 0. The seeding is kick.seed: E's TRIG-only census of the kicked state runs

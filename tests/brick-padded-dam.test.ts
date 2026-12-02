@@ -19,9 +19,9 @@
 // And the x mirror, the column sums V(x) and V(23 - x) apart, as a fraction of the liquid, past the boot's:
 // - exactly, while no particle exists (MIRROR_GRID; steps 1-5): the level set, the census, the fill and the pressure
 //   alone, where the boundary bugs that broke the mirror showed (the fill's split, the redistance's start cell, the
-//   census past the box: steps 1-3). Measured 8.4e-8 in most runs and 1.68e-5 in about one in four (2026-12-02: the
-//   same two values, from step 2, on HEAD and every variant tried): a race in a grid kernel, open. MIRROR_GRID 5e-5
-//   passes both while it is found, and stays three orders under the wall bugs below (6e-4 and up).
+//   census past the box: steps 1-3). Measured 8.6e-8, and runs are bit for bit repeatable here: the second value
+//   some runs took (1.2e-5 to 1.7e-5, from step 2) was lInit keeping a re-entering brick's words when it popped its
+//   old slot (brick-slot-order.test.ts, W4 2026-12-02).
 // - against an unpadded control afterwards (MARGIN). Particles are seeded on a jitter hashed from the absolute cell
 //   and split along a hashed direction, and their order is the scatter's, so their sampling is not mirror-symmetric and
 //   runs are not bitwise repeatable: a perturbation the collapse amplifies, most at the walls' impact. The control is
@@ -45,7 +45,7 @@ import { withUniformDevice } from "./helpers/uniform-geometric";
 const STEPS = 30, H_M = 0.025, DRIFT = Number(process.env.PADDED_DAM_DRIFT ?? 0.1);
 // The slab: x 7.7..16.3 of the 24-cell box (off the vertex grid, centred), 12 cells tall, the full depth.
 const HALF = 4.3, SLAB = 2 * HALF * 12 * 24, COARSE = 0.065;
-const MIRROR_GRID = Number(process.env.PADDED_DAM_MIRROR_GRID ?? 5e-5), MARGIN = Number(process.env.PADDED_DAM_MARGIN ?? 0.015);
+const MIRROR_GRID = Number(process.env.PADDED_DAM_MIRROR_GRID ?? 1e-5), MARGIN = Number(process.env.PADDED_DAM_MARGIN ?? 0.015);
 
 interface Dam { readonly grid: number; readonly gridSteps: number; readonly late: number; readonly reached: number }
 

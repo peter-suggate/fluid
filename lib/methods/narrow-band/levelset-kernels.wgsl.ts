@@ -3,8 +3,9 @@
  * levelset-formulas.wgsl.ts, in the old frame's order (uniform-mixed-frame.ts: surface.encode, reconstruct,
  * clearAir, retire, redistance), all at h. φ is in cells (the ABI's unit), positions in cells.
  *
- * - lInit: per step, clears the splat keys; on a slot F has not seen (its record key differs from FC_SLOT), sets
- *   the slot's tile words, crossing mask, nearest cells and depths to "nothing known".
+ * - lInit: per step, clears the splat keys; on a slot F has not seen (its record key differs from FC_SLOT), or a
+ *   brick back in its old slot after an absence (FC_SEEN not this step's or last's), sets the slot's tile words,
+ *   crossing mask, nearest cells and depths to "nothing known".
  * - lAdvect: φ → PHI1. The far-air keep (last step's gate), the vertex foot and the fourth-difference smoothing
  *   (umVertexFoot, umSurfaceSmoothing), the surface trace (nbfSurfaceTrace) through the extended field US, the
  *   trilinear or limited cubic (surface heat ≤ 1.5), the wall contact ("clip"), the moved smoothing.
@@ -94,9 +95,16 @@ var<workgroup> sFresh:u32;
  let g=nbGroup(wid);let live=g<nbListCount(NB_LIST_F_ALL);
  var slot=0u;var key=0u;
  if(live){slot=nbListSlot(NB_LIST_F_ALL,g);key=nbFRec(slot,NB_REC_KEY);}
- if(lid==0u){sFresh=select(0u,1u,live&&fcLoad(FC_SLOT+slot)!=key+1u);}
+ // Fresh unless lInit saw this brick in this slot at the last step (or this one). A brick that left and came back to
+ // its old slot is fresh too: whether a re-entering brick popped its old slot hung on the free stack's order, which
+ // the step's atomics set, so the kept words of an earlier residency made runs two-valued (the padded dam's PHI1 of
+ // one brick from step 2, W4 2026-12-02). FC_SEEN is the ring STEP + 2 of a step's lInit and 1 for the boot's
+ // (cfg.w = 1), which shares STEP 0 with step 0: the boot is step "-1". 0 is never seen.
+ let seenNow=select(nbRing(cfg.x,NB_RING_STEP)+2u,1u,cfg.w==1u);
+ if(lid==0u){let seen=fcLoad(FC_SEEN+slot);sFresh=select(0u,1u,live&&(fcLoad(FC_SLOT+slot)!=key+1u||(seen+1u!=seenNow&&seen!=seenNow)));}
  let fresh=workgroupUniformLoad(&sFresh)==1u;
  if(!live){return;}
+ if(lid==0u){fcStore(FC_SEEN+slot,seenNow);}
  let o=nbFOrigin(slot);
  for(var r=0u;r<2u;r++){
   let l=lid+256u*r;let i=512u*slot+l;
