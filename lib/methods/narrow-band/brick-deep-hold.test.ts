@@ -3,8 +3,9 @@
 // test, DEEP_HOLD.dwell heads running to enter and under DEEP_HOLD.leave x the threshold to stay. DEEP pages keep their
 // velocity live (C_ACT), hold their level set and 4h seeds (off C_LS), and keep their census and certificate words.
 //
-// CPU: the placements (the level set and the seeds on C_LS words, uExt4 on C_ACT's, the census and the certificate on
-// C_ALL with the DEEP skip in their text) and the class bit.
+// CPU: the placements (the level set on C_LS words, the seeds (uExt4Seed) and uExt4 on C_ACT's, the census and the
+// certificate on C_ALL with the DEEP skip in their text), the class bit, and uExt4 writing no seed (its windows read
+// their neighbours' seeds in the same dispatch).
 //
 // GPU (WEBGPU_NODE_MODULE), the 1x deep lake flat (no swell), at rest (no drop) and with its drop:
 // - hydrostatic rest (no drop): DEEP pages appear after the dwell (all STILL too), at rest far under the BULK16 floor;
@@ -15,6 +16,10 @@
 //   out (its dwell restarts) for the following steps;
 // - with the drop, save and restore with DEEP pages: the restored buffers equal the saved words and the steps after reproduce the
 //   DEEP pages and C_LS of the same steps run straight on.
+// - the 4h extension's seeds, no calm columns (the surface pages over the DEEP pages): with the drop, DEEP pages beside
+//   C_LS pages, every C_ACT page's seeds poisoned before uExt4Seed, uExt4Seed..uExt4 leaves every buffer as unpoisoned
+//   (no window reads a seed before this step's write), also with C_ACT's pages permuted (reversed; DEEP last), and
+//   twice unpoisoned the same.
 // - the 16h velocity (lane L5, M3b; inviscid, as the lake): each C_DEEP page's kept field its last field plus the
 //   prolongation of its 16h means' change (tangentially constant, normal-linear), each 4h cell's divergence change its
 //   16h cell's; a disturbance on the seam face the page above owns sends the page below out the same step.
@@ -22,6 +27,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BRICK_STRIDE, BrickLayout, F_CLASS, H, LIST, REC } from "./brick-abi";
 import { BrickEngine, type BrickEngineState } from "./brick-engine";
+import type { BrickPlacement } from "./brick-kernel";
 import { CENSUS, RG, brickCensusSchedule } from "./brick-census.wgsl";
 import { BRICK_DEEP, DEEP_HOLD, brickRegionHeatSchedule } from "./brick-region-heat.wgsl";
 import { fluidStagesAt } from "./brick-fluid-stages";
@@ -384,6 +390,68 @@ test("deep hold (GPU): a padded lake's box wall holds DEEP pages as its storage 
       console.log(`padded lake: DEEP pages (y,z) at the storage edge [${edge.join(" ")}], at the box wall [${wall.join(" ")}]`);
       assert.ok(edge.length > 0, "the storage edge's column holds DEEP pages");
       assert.deepEqual(wall, edge, "the box wall's column holds the storage edge's DEEP pages");
+    } finally { e.destroy(); }
+  });
+});
+
+test("deep hold: uExt4 writes no seed; uExt4Seed seeds the DEEP pages (C_ACT) a dispatch before uExt4's windows read them", () => {
+  const L = new BrickLayout({ lattice: [128, 128, 128], f: 600, c: 40, b: 0, k: 0, particles: 1 << 16 });
+  const stages = fluidStagesAt(true)({ layout: L, values: { volumeControlSeconds: 0 }, fluid: { viscosity_Pa_s: 0, density_kg_m3: 1000, surfaceTension_N_m: 0 } } as never);
+  const tail = stages.tail.map(p => p.kernel), seed = tail.findIndex(k => k.label === "uExt4Seed"), ext = tail.findIndex(k => k.label === "uExt4");
+  assert.ok(seed >= 0 && seed < ext, "uExt4Seed runs before uExt4");
+  // fext4 region 0 (the seeds) is written by uExt4Seed (and hfExtend) alone: uExt4 stores region 1 (its state).
+  assert.deepEqual([...tail[ext]!.code.matchAll(/x4Store\([^,]+,(\w+),/g)].map(m => m[1]), ["1u"]);
+  assert.ok(tail[seed]!.code.includes("nbListSlot(NB_LIST_C_ACT,"), "uExt4Seed runs C_ACT's pages");
+});
+
+test("deep hold (GPU): no calm columns, the drop's DEEP pages beside C_LS pages; poisoned seeds before uExt4Seed leave uExt4Seed..uExt4 exact", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  await withUniformDevice("deep hold seeds", async device => {
+    const { setup: s, values } = lakeSetup(true);
+    const e = await BrickEngine.create(device, {
+      lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2,
+      capacities: s.capacities, liquid: s.liquid, initial: s.initial, ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}),
+      solver: compositeMGPCG(), stages: fluidStagesAt(true), values, label: "deep-hold-seeds", particles: { bandDepth: s.particleBandDepth }, calm: false,
+      fluid: { density_kg_m3: s.density_kg_m3, viscosity_Pa_s: s.viscosity_Pa_s, surfaceTension_N_m: s.surfaceTension_N_m },
+    });
+    try {
+      const L = e.layout;
+      e.advance(2 * DEEP_HOLD.dwell + 4); await e.assertHealthy();
+      const schedule = (e as unknown as { scheduleNow: { part1: BrickPlacement[]; part2: BrickPlacement[] } }).scheduleNow;
+      const all = [...schedule.part1, ...schedule.part2];
+      const i0 = all.findIndex(p => p.kernel.label === "uExt4Seed"), i1 = all.findIndex(p => p.kernel.label === "uExt4");
+      assert.ok(i0 >= 0 && i1 > i0);
+      // The state just before uExt4Seed: the step's placements up to it.
+      const S0 = await e.save();
+      await e.run(all.slice(0, i0)); await e.fence();
+      const S1 = await e.save();
+      const x = await snapshot(e), keyOf = (P: number[]) => P[0]! | (P[1]! << 10) | (P[2]! << 20);
+      const classOf = (cs: number) => x.dir[L.dir.crec + 32 * cs + REC.CLASS]!, keyAt = (cs: number) => x.dir[L.dir.crec + 32 * cs + REC.KEY]!;
+      const ls = new Set(x.list(LIST.C_LS).map(keyAt)), act = x.list(LIST.C_ACT), deep = act.filter(cs => (classOf(cs) & F_CLASS.DEEP) !== 0);
+      const beside = deep.filter(cs => { const k = keyAt(cs), P = [k & 1023, (k >>> 10) & 1023, (k >>> 20) & 1023];
+        for (let a = 0; a < 3; a++) for (const d of [-1, 1]) { const Q = [...P]; Q[a]! += d; if (Q[a]! >= 0 && ls.has(keyOf(Q))) return true; } return false; });
+      assert.ok(beside.length > 0, `DEEP pages beside C_LS pages (${deep.length} DEEP on C_ACT)`);
+      const words = async () => (await e.save()).buffers;
+      // Poisoned, C_ACT's workgroups also run in a permuted page order (the list's words, put back after): a window that
+      // read a seed the same dispatch writes would see the poison wherever its writer now runs later.
+      const at = L.set.lists[LIST.C_ACT]!, order = Uint32Array.from(act);
+      const span = async (poison: boolean, permute?: (o: Uint32Array<ArrayBuffer>) => Uint32Array<ArrayBuffer>) => {
+        await e.restore(S1);
+        if (poison) { const p = new Float32Array(4608); for (let i = 0; i < 4608; i += 3) { p[i] = 7; p[i + 1] = -7; p[i + 2] = 0; } for (const cs of act) e.write("fext4", cs * 9216, p); }
+        if (permute) e.write("set", at, permute(order.slice()));
+        await e.run(all.slice(i0, i1 + 1));
+        if (permute) e.write("set", at, order.slice());
+        await e.fence(); return words();
+      };
+      const diff = (u: ReadonlyMap<string, Uint32Array>, v: ReadonlyMap<string, Uint32Array>) => [...u].map(([n, a]) => { const b = v.get(n)!; let d = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++; return d ? `${n} ${d}` : ""; }).filter(Boolean);
+      const a0 = await span(false), a1 = await span(false), b = await span(true);
+      const reversed = await span(true, o => o.reverse()), deepLast = await span(true, o => Uint32Array.from([...o].sort((x, y) => ((classOf(x) & F_CLASS.DEEP) - (classOf(y) & F_CLASS.DEEP)) || x - y)));
+      console.log(`deep hold seeds: ${deep.length} DEEP pages on C_ACT, ${beside.length} beside C_LS pages, ${act.length} C_ACT; poisoned ${diff(a0, b).join(", ") || "exact"}; reversed ${diff(a0, reversed).join(", ") || "exact"}; DEEP last ${diff(a0, deepLast).join(", ") || "exact"}`);
+      assert.deepEqual(diff(a0, a1), [], "the span repeats exactly");
+      assert.deepEqual(diff(a0, b), [], "no window reads a seed before this step's write");
+      assert.deepEqual(diff(a0, reversed), [], "the span is independent of C_ACT's page order (reversed)");
+      assert.deepEqual(diff(a0, deepLast), [], "the span is independent of C_ACT's page order (DEEP pages last)");
+      await e.restore(S0);
     } finally { e.destroy(); }
   });
 });

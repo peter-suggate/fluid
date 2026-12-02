@@ -190,9 +190,10 @@ for (const viscosity_Pa_s of [1e-3, 0]) test(`every tiered fluid placement reads
     assert.deepEqual([...reads], [want], `${p.kernel.label} (args word ${w}) reads ${[...reads].join(", ") || "no C list"}, its dispatch counts ${want}`);
     seen.add(`${p.kernel.label}:${want}`);
   }
-  for (const l of ["uExt4", ...(deep16 ? [] : ["uAdvect", "uTransfer", "uViscous"])]) assert.ok(seen.has(`${l}:C_ACT`), `${l} is on a C_ACT word`);
+  // uExt4Seed seeds every C_ACT page (the DEEP pages included) a dispatch before uExt4 reads them.
+  for (const l of ["uExt4Seed", "uExt4", ...(deep16 ? [] : ["uAdvect", "uTransfer", "uViscous"])]) assert.ok(seen.has(`${l}:C_ACT`), `${l} is on a C_ACT word`);
   for (const l of deep16 ? ["uAdvect", "uTransfer"] : []) assert.ok(seen.has(`${l}:C_LS`), `${l} is on a C_LS word`);
   for (const l of deep16 ? ["uDeep16", "uDeep16Kick"] : []) assert.ok(seen.has(`${l}:C_DEEP`), `${l} is on a C_DEEP word`);
   assert.equal(all.some(p => p.kernel.label === "uDeep16"), deep16);
-  for (const l of ["lDilateC", "uExt4Seed", "lcAdvect", "lcCouple", "lcRetire", "lcClear", "lcPublish"]) assert.ok(seen.has(`${l}:C_LS`), `${l} is on a C_LS word`);
+  for (const l of ["lDilateC", "lcAdvect", "lcCouple", "lcRetire", "lcClear", "lcPublish"]) assert.ok(seen.has(`${l}:C_LS`), `${l} is on a C_LS word`);
 });

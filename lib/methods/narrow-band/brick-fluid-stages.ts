@@ -82,9 +82,10 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => Object.ass
   const hf = L.calm ? brickCalmKernels(L) : undefined, pagesHF = list(LIST.C_HF, "G1");
   const calm = hf ? [at(hf.hfEta, pagesHF), at(hf.hfPhi, pagesHF)] : [];
   // The slab's lean velocity (brickCalmVelocityKernels): its pages leave C_VEL and uExt4; hfExtend writes their seeds
-  // before uExt4 reads a C neighbour's window.
+  // before uExt4 reads a C neighbour's window. uExt4Seed seeds every other C_ACT page, the DEEP pages included, so that
+  // no page's seeds are written in the dispatch (uExt4) whose flagged pages read their neighbours' seeds.
   const hv = L.calm ? brickCalmVelocityKernels(L) : undefined;
-  const ext4 = tiered ? [at(v.uExt4Seed, { indirect: L.calm ? ARGS.C_VEL4_G1 : ARGS.C_LS4_G1 }), ...(hv ? [at(hv.hfExtend, pagesHF)] : []), at(v.uExt4, pagesAct)] : [];
+  const ext4 = tiered ? [at(v.uExt4Seed, { indirect: ARGS.C_ACT4_G1 }), ...(hv ? [at(hv.hfExtend, pagesHF)] : []), at(v.uExt4, pagesAct)] : [];
   // Tiered, the samplers' caches of this step's opening state (after the head's transfer, before pMove; at the kick,
   // after the extension, before the seeding).
   const cache = v.uCache ? [at(v.uCache, all), ...(v.uCache4 ? [at(v.uCache4, pages)] : [])] : [];

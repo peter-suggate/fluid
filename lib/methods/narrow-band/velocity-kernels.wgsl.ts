@@ -1182,18 +1182,53 @@ var<workgroup> sHeavy:u32;
 var<workgroup> wSub:array<vec2f,128>;
 var<workgroup> wSubLiquid:array<u32,128>;
 var<workgroup> sCount:u32;
+var<workgroup> sClass:u32;
+// A clean page (uExt4's test: no h bit in its CMASK nor its three low neighbours', its tiles inside the walls, its page
+// resolved): no face has an h owner and its faces' C slot is its own, so a seed reads U and UP directly (x4SeedCoarse's
+// arithmetic). sPage: the page's slot and its -x, -y, -z neighbours'; sLiqW: the liquid owners (vLiquidOwner(4 t)) of
+// the workgroup's tiles P-1..P+7 in x and y and its two planes and the one below, each once, not once a face.
+var<workgroup> sPage:array<u32,4>;
+var<workgroup> sLiqW:array<atomic<u32>,8>;
+var<workgroup> sDirtyW:atomic<u32>;
+var<workgroup> sDirty:u32;
+fn sLiq(t:vec3i,P:vec3i,z0:i32)->bool{let r=vec3u(t-P+vec3i(1,1,1-z0));let i=r.x+9u*(r.y+9u*r.z);return ((atomicLoad(&sLiqW[i>>5u])>>(i&31u))&1u)!=0u;}
 @compute @workgroup_size(128) fn uExt4Seed(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
  let g=nbGroup(wid);
- // Calm columns (brick-calm.wgsl.ts): C_VEL's pages (C_LS's; an HF page's seeds are hfExtend's; C_VEL4_G1).
- if(lid==0u){sCount=4u*nbListCount(NB_LIST_${L.calm ? "C_VEL" : "C_LS"});}
+ // C_ACT's pages (C_ACT4_G1), the DEEP pages included: uExt4 reads every page's seeds, its own and its window's, so all
+ // are written before it. Calm columns (brick-calm.wgsl.ts): an HF page's seeds are hfExtend's.
+ if(lid==0u){sCount=4u*nbListCount(NB_LIST_C_ACT);}
  if(g>=workgroupUniformLoad(&sCount)){return;}
- let slot=nbListSlot(NB_LIST_${L.calm ? "C_VEL" : "C_LS"},g/4u);let P=nbCOrigin(slot)>>vec3u(2u);
+ let slot=nbListSlot(NB_LIST_C_ACT,g/4u);let P=nbCOrigin(slot)>>vec3u(2u);
+ if(lid==0u){sClass=nbCRec(slot,NB_REC_CLASS);}
+ let cls=workgroupUniformLoad(&sClass);${L.calm ? "if((cls&NB_CLASS_HF)!=0u){return;}" : ""}
  {
-  let j=lid+128u*(g%4u);let T=P+vec3i(i32(j&7u),i32((j>>3u)&7u),i32(j>>6u));
+  let j=lid+128u*(g%4u);let T=P+vec3i(i32(j&7u),i32((j>>3u)&7u),i32(j>>6u));let z0=i32(2u*(g%4u));
+  if(lid<8u){atomicStore(&sLiqW[lid],0u);}
+  if(lid==0u){atomicStore(&sDirtyW,0u);}
+  if(lid<4u){
+   var pg=P>>vec3u(3u);if(lid>0u){pg-=fgUnit(lid-1u);}
+   var cs=NB_NONE;if(all(pg>=vec3i(0))&&all(32*pg<=NB_LATTICE)){cs=nbCSlotOfPage(pg);}
+   sPage[lid]=cs;
+  }
+  workgroupBarrier();
+  if(lid==64u&&(any(P+vec3i(7)>(NB_WALL_BOX>>vec3u(2u))-vec3i(1))||sPage[0u]!=slot)){atomicOr(&sDirtyW,1u);}
+  if(lid<64u){let q=sPage[lid>>4u];if(q!=NB_NONE&&dir[NB_D_CMASK+16u*q+(lid&15u)]!=0u){atomicOr(&sDirtyW,1u);}}
+  for(var i=lid;i<243u;i+=128u){let t=P+vec3i(i32(i%9u)-1,i32((i/9u)%9u)-1,z0-1+i32(i/81u));if(vLiquidOwner(4*t)){atomicOr(&sLiqW[i>>5u],1u<<(i&31u));}}
+  workgroupBarrier();
+  if(lid==0u){sDirty=atomicLoad(&sDirtyW);}
+  let clean=workgroupUniformLoad(&sDirty)==0u;
   for(var a=0u;a<3u;a++){
    let O=T-fgUnit(a);
+   if(clean){
+    let ro=(O>>vec3u(3u))-(P>>vec3u(3u));let k=select(select(select(0u,3u,ro.z<0),2u,ro.y<0),1u,ro.x<0);
+    if(!foTileInLattice(O)||sPage[k]==NB_NONE){x4Store(slot,0u,j,a,vec3f(0.0,0.0,-1.0));continue;}
+    let i=NB_STRIDE*(slot+a*NB_CCAP)+foTileIndex(T);
+    x4Store(slot,0u,j,a,x4Close(T,a,vec2f(vel[NB_VEL_C_U0+i],vel[NB_VEL_C_UP0+i]),sLiq(O,P,z0)||sLiq(T,P,z0)));continue;
+   }
    if(!foTileInLattice(O)||fgTileCSlot(O)==NB_NONE){x4Store(slot,0u,j,a,vec3f(0.0,0.0,-1.0));continue;}
    if(!foTileOwnerH(O)&&!foTileOwnerH(T)){x4Store(slot,0u,j,a,x4SeedCoarse(T,a));continue;}
+   // Deep hold: a DEEP page's hood holds no h tile, so an h owner beside its face is unsupported.
+   if((cls&NB_CLASS_DEEP)!=0u){nbFail(NB_FAIL_UNSUPPORTED,0x44450001u);}
    wHeavy[atomicAdd(&wHeavies,1u)]=j|(a<<9u);
   }
  }
@@ -1222,10 +1257,10 @@ var<workgroup> sCount:u32;
 }`);
 
   // uExt4 (ufx4 and ufxPublish4, V_EXT4_WGSL): a workgroup a C page, a lane a tile, the 12^3 window of faces.
-  // Deep hold (M3a): a DEEP page (off C_LS, so uExt4Seed did not seed it) takes its seeds here (x4SeedCoarse, every
-  // face between two 4h tiles: its hood holds no h tile), stores them as uExt4Seed would, and where none is a
-  // supported non-source (seed distance > 0) its state is its seeds, as the sweep leaves every face at distance <= 0.
-  // Else it sweeps them as any flagged page. An h owner beside a DEEP page's face fails (the hood rules it out).
+  // Deep hold (M3a): a DEEP page's seeds are uExt4Seed's (x4SeedCoarse, every face between two 4h tiles: its hood
+  // holds no h tile; an h owner beside its face fails there), written a dispatch before this one, so that no window
+  // reads a seed this dispatch writes. Where none is a supported non-source (seed distance > 0) its state is its seeds,
+  // as the sweep leaves every face at distance <= 0. Else it sweeps them as any flagged page.
   const uExt4 = k("uExt4", [CFG, FB.set, FB.dir, FB.velRW, FB.phiRO, FB.fcell, FB.fext4], base + nbfExtensionWGSL.replace("alias UfxV=f32;", "alias UfxV=vec2f;") + V_CADDR_WGSL + V_EXT4_WGSL + V_LIQUID_WGSL + X4_CLOSE_WGSL + /* wgsl */`
 var<workgroup> wV:array<vec2f,1728>;
 var<workgroup> wD:array<f32,1728>;
@@ -1235,12 +1270,6 @@ var<workgroup> sFlag:u32;
 var<workgroup> sCount:u32;
 var<workgroup> sDeep:u32;
 var<private> yPage:vec3i;
-var<workgroup> yDirty:atomic<u32>;
-var<workgroup> sDirty:u32;
-// A DEEP page's liquid owners (vLiquidOwner(4 t)) of tiles P-1..P+7, bit i of tile P-1 + (i%9, i/9%9, i/81): each
-// once, not once a face (its seeds' sources).
-var<workgroup> yLiqW:array<atomic<u32>,23>;
-fn yLiq(t:vec3i,P:vec3i)->bool{let r=vec3u(t-P+vec3i(1));let i=r.x+9u*(r.y+9u*r.z);return ((atomicLoad(&yLiqW[i>>5u])>>(i&31u))&1u)!=0u;}
 fn yCell(k:u32)->vec3i{return vec3i(vec3u(k%12u,(k/12u)%12u,k/144u))-vec3i(2);}
 fn yInset(j:u32)->vec3i{return vec3i(vec3u(j%10u,(j/10u)%10u,j/100u))-vec3i(1);}
 fn yAt(c:vec3i)->u32{let q=vec3u(c+vec3i(2));return q.x+12u*(q.y+12u*q.z);}
@@ -1273,34 +1302,8 @@ fn ySeed(T:vec3i,a:u32)->vec3f{
  let deep=deepWord!=0u;
  var state:array<vec3f,3>;
  if(deep){
-  // A clean DEEP page (no h bit in its CMASK nor its three low neighbours', its tiles inside the walls, its page
-  // resolved): every owner test is false and its faces' C slot is its own, so the seeds read U and UP directly
-  // (x4SeedCoarse's arithmetic) and the unsupported-owner check has nothing to find. Every page stages its tiles'
-  // liquid owners once (yLiq).
-  if(lid<23u){atomicStore(&yLiqW[lid],0u);}
-  if(lid==0u){atomicStore(&yDirty,0u);}
-  workgroupBarrier();
-  if(lid==64u&&(any(P+vec3i(7)>(NB_WALL_BOX>>vec3u(2u))-vec3i(1))||wPage[13u]==NB_NONE)){atomicOr(&yDirty,1u);}
-  if(lid<64u){
-   let k=lid>>4u;let q=wPage[select(select(select(4u,10u,k==2u),12u,k==1u),13u,k==0u)];
-   if(q!=NB_NONE&&dir[NB_D_CMASK+16u*q+(lid&15u)]!=0u){atomicOr(&yDirty,1u);}
-  }
-  for(var i=lid;i<729u;i+=512u){let t=P-vec3i(1)+vec3i(i32(i%9u),i32((i/9u)%9u),i32(i/81u));if(vLiquidOwner(4*t)){atomicOr(&yLiqW[i>>5u],1u<<(i&31u));}}
-  workgroupBarrier();
-  if(lid==0u){sDirty=atomicLoad(&yDirty);}
-  let clean=workgroupUniformLoad(&sDirty)==0u;
-  for(var a=0u;a<3u;a++){
-   if(!clean&&(foTileOwnerH(T)||foTileOwnerH(T-fgUnit(a)))){nbFail(NB_FAIL_UNSUPPORTED,0x44450001u);}
-   let O=T-fgUnit(a);
-   if(clean){
-    let ro=(O>>vec3u(3u))-yPage+vec3i(1);
-    if(!foTileInLattice(O)||wPage[u32(ro.x+3*(ro.y+3*ro.z))]==NB_NONE){state[a]=vec3f(0.0,0.0,-1.0);}
-    else{let cs=wPage[13u];let i=NB_STRIDE*(cs+a*NB_CCAP)+foTileIndex(T);state[a]=x4Close(T,a,vec2f(vel[NB_VEL_C_U0+i],vel[NB_VEL_C_UP0+i]),yLiq(O,P)||yLiq(T,P));}
-   }else if(!foTileInLattice(O)||fgTileCSlot(O)==NB_NONE){state[a]=vec3f(0.0,0.0,-1.0);}
-   else{state[a]=x4Close(T,a,vec2f(foUCFace(T,a),foPCFace(T,a)),yLiq(O,P)||yLiq(T,P));}
-   x4Store(slot,0u,j,a,state[a]);if(state[a].z>0.0){atomicOr(&wFlag,1u);}
-  }
-  storageBarrier();
+  // uExt4Seed wrote its seeds (a dispatch before the windows that read them).
+  for(var a=0u;a<3u;a++){state[a]=x4Load(slot,0u,j,a);if(state[a].z>0.0){atomicOr(&wFlag,1u);}}
  }else if(x4Support(T)){atomicOr(&wFlag,1u);}
  workgroupBarrier();
  if(lid==0u){sFlag=atomicLoad(&wFlag);}
