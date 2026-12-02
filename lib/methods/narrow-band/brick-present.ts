@@ -331,19 +331,39 @@ var<workgroup> pbCoarseCount:atomic<u32>;
 var<workgroup> pbCoarseBase:u32;
 var<workgroup> pbWallCount:atomic<u32>;
 var<workgroup> pbWallBase:u32;
-@compute @workgroup_size(4,4,4) fn presentBlocks(@builtin(global_invocation_id) g:vec3u,@builtin(local_invocation_index) lid:u32){
+// presentBlocks takes a 4^3 tile of blocks a workgroup: the signs of bricks K0 - 2 .. K0 + 5 (K0 the tile's first
+// block) are read once into workgroup memory (past the cover: no class bits, C-native), then the coarse eligibility of
+// blocks K0 - 1 .. K0 + 4 once, and each lane takes its own block's list test and coarse mask from them.
+var<workgroup> pbSigns:array<u32,512>;
+// Blocks K0 - 1 .. K0 + 4: coarse-eligible (N and its 26 neighbours C-native, N off the halo planes and the floor).
+var<workgroup> pbEligible:array<u32,216>;
+@compute @workgroup_size(4,4,4) fn presentBlocks(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_id) local:vec3u,@builtin(local_invocation_index) lid:u32){
   if(lid==0u){atomicStore(&pbCount,0u);atomicStore(&pbCoarseCount,0u);atomicStore(&pbWallCount,0u);}
+  let K0=4*vec3i(wid);
+  for(var i=lid;i<512u;i+=64u){
+    let N=K0-vec3i(2)+vec3i(i32(i&7u),i32((i>>3u)&7u),i32(i>>6u));
+    var w=PRESENT_C_NATIVE;if(all(N>=vec3i(0))&&all(N<NB_PV)){w=signs[presentVIndex(N)];}
+    pbSigns[i]=w;
+  }
   workgroupBarrier();
-  let K=vec3i(g);var listed=false;var wall=false;var coarseBit=0u;var coarseMask=0u;
+  for(var i=lid;i<216u;i+=64u){
+    let l=vec3i(i32(i%6u),i32((i/6u)%6u),i32(i/36u));let N=K0-vec3i(1)+l;
+    var ok=all(N>vec3i(0,0,0))&&all(N<NB_PV)&&!any(8*N+vec3i(8)>=NB_PRESENT_CELLS+vec3i(1));
+    for(var e=0;e<27&&ok;e++){let m=l+vec3i(e%3,(e/3)%3,e/9);if((pbSigns[u32(m.x+8*(m.y+8*m.z))]&PRESENT_C_NATIVE)==0u){ok=false;}}
+    pbEligible[i]=select(0u,1u,ok);
+  }
+  workgroupBarrier();
+  let K=K0+vec3i(local);var listed=false;var wall=false;var coarseBit=0u;var coarseMask=0u;
   if(all(K<NB_PV)){
-    var c=signs[presentVIndex(K)]&3u;
+    let s0=vec3i(local)+vec3i(2);
+    var c=pbSigns[u32(s0.x+8*(s0.y+8*s0.z))]&3u;
     for(var k=0;k<27;k++){
       let o=vec3i(k%3,(k/3)%3,k/9)-vec3i(1);let N=K+o;
       if(all(o==vec3i(0))||any(N<vec3i(0))||any(N>=NB_PV)){continue;}
       var a=0;if(o.x==0){a=1;if(o.y==0){a=2;}}
       // The neighbour's layer facing K: its high layer below K on axis a, its low layer above.
-      let face=u32(2*a+select(0,1,o[a]<0));
-      c|=(signs[presentVIndex(N)]>>(2u+2u*face))&3u;
+      let face=u32(2*a+select(0,1,o[a]<0));let m=s0+o;
+      c|=(pbSigns[u32(m.x+8*(m.y+8*m.z))]>>(2u+2u*face))&3u;
     }
     // The halo planes among lattice points 8K .. 8K + 8 (value 0, below 0.5).
     let hi=8*K+vec3i(8)>=NB_PRESENT_CELLS+vec3i(1);
@@ -354,18 +374,11 @@ var<workgroup> pbWallBase:u32;
     if(listed){
       // The water's 4h cubes (webgpu-water-pipeline.ts, surface LOD): block N is coarse when N and its 26 neighbours
       // are C-native (no F slot, all 4h-owned, no solid tile about them; presentVertices), N off the halo planes and
-      // the floor. The key's bit 30 is K's; the mask a bit for each of the 27 about K (offset d + 1, x fastest), from
-      // the C-native bits of K - 2 .. K + 2 (past the cover counts as C-native, as N's own test is in the cover).
-      var cn=array<u32,4>();
-      for(var k=0;k<125;k++){
-        let N=K+vec3i(k%5,(k/5)%5,k/25)-vec3i(2);
-        if(any(N<vec3i(0))||any(N>=NB_PV)||(signs[presentVIndex(N)]&PRESENT_C_NATIVE)!=0u){cn[k>>5u]|=1u<<(u32(k)&31u);}
-      }
+      // the floor (pbEligible; past the cover counts as C-native, as N's own test is in the cover). The key's bit 30 is
+      // K's; the mask a bit for each of the 27 about K (offset d + 1, x fastest).
       for(var d=0;d<27;d++){
-        let o=vec3i(d%3,(d/3)%3,d/9)-vec3i(1);let N=K+o;
-        var ok=all(N>vec3i(0,0,0))&&all(N<NB_PV)&&!any(8*N+vec3i(8)>=NB_PRESENT_CELLS+vec3i(1));
-        for(var e=0;e<27&&ok;e++){let m=o+vec3i(e%3,(e/3)%3,e/9)+vec3i(1);let k=u32(m.x+5*(m.y+5*m.z));if(((cn[k>>5u]>>(k&31u))&1u)==0u){ok=false;}}
-        if(ok){coarseMask|=1u<<u32(d);}
+        let m=vec3i(local)+vec3i(d%3,(d/3)%3,d/9);
+        if(pbEligible[u32(m.x+6*(m.y+6*m.z))]!=0u){coarseMask|=1u<<u32(d);}
       }
       // A coarse block with a face or edge neighbour short of coarse holds transition cubes, whose h faces and split
       // edges read presented vertices at h (the reach read, presentReach): bit 31 (PRESENT_TRANSITION).
