@@ -318,8 +318,12 @@ fn dtActivate(i:u32){
     let since=select(step,atomicLoad(&al[A_PSINCE+min(ps,DT_B-1u)]),was);
     atomicStore(&al[A_SINCE+j],since);
     if(!was){let f=atomicAdd(&src[S_META+${M.FRESH}u],1u);if(f<DT_B){atomicStore(&src[S_FRESH+f],i);}}
-    if(step-since<${DETAIL_FRESH}u){dtSetBit(1u,i);}
-    var core=true;
+    let fresh=step-since<${DETAIL_FRESH}u;
+    if(fresh){dtSetBit(1u,i);}
+    // Core is on, not fresh, every in-container neighbour on: a fresh tile reads its node block (α 0, the parent's
+    // state), so dtlNodes must write it. A fresh core tile (a new claim's centre) once read an unwritten block: φ 0
+    // and velocity 0 over the whole tile, a plateau the advection keeps (the dam's 100 mm blocks, lod/d1 2026-12-04).
+    var core=!fresh;
     for(var k=0u;k<27u;k++){
       let Q=T+nbNeighbourOffset(k);if(!dtIn(Q)){continue;}
       let q=dtIdx(Q);if(q==i||dtBit(0u,q)){continue;}

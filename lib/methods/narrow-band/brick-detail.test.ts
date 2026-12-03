@@ -222,6 +222,23 @@ test("the allocator: its dispatches cover the candidates, the forced tiles and t
   assert.ok(heat.indexOf("wgCells[atomicAdd") < heat.indexOf("dtFace("), "no face read before the list");
 });
 
+test("the mask's core plane excludes fresh tiles, so every tile that reads its node block has one written", () => {
+  // A fresh tile is α 0 (nbDtlAlpha tests fresh first): its φ and forced velocity are its node block's. dtlNodes skips
+  // core slots, so a fresh tile must never be core. A new claim's centre (every neighbour on at once) was both, read an
+  // unwritten block and started at φ 0 and u 0 over the whole tile: a φ = 0 plateau the advection keeps, drawn as
+  // 100 mm blocks (lod/d1, dam-break-coarse-detail-32, 2026-12-04).
+  const L = new BrickLayout({ lattice: [64, 64, 64], box: [64, 64, 64], f: 512, c: 8, b: 16, k: 0, particles: 1024 });
+  const code = brickDetailAllocWGSL(L, { factor: 2, tiles: [8, 8, 8], budget: 64, slots: 192 }, { dt_s: 1 / 60, h_m: 0.01, forced: 0, runAt: fluidLayout(L).fcell.RUN });
+  const ring = code.slice(code.indexOf("fn dtlRing("), code.indexOf("fn dtlNodes("));
+  assert.match(ring, /let fresh=step-since<\d+u;\s*if\(fresh\)\{dtSetBit\(1u,i\);\}/, "the fresh bit from the activation step");
+  assert.match(ring, /var core=!fresh;/, "core starts false on a fresh tile");
+  assert.match(ring, /if\(core\)\{dtSetBit\(2u,i\);\}/, "the core bit only from core");
+  const nodes = code.slice(code.indexOf("fn dtlNodes("));
+  assert.match(nodes, /if\(slot<DT_B&&dtBit\(2u,i\)\)\{return;\}/, "dtlNodes skips the core slots alone");
+  const fine = brickDetailWGSL(new BrickLayout({ lattice: [64, 64, 64], box: [64, 64, 64], f: 512, c: 8, b: 16, k: 0, particles: 1024, detail: { factor: 2, tiles: [8, 8, 8], budget: 64, slots: 192 } }));
+  assert.match(fine, /fn nbDtlAlpha\(p:vec3f\)->f32\{\s*let T=nbDtlTileAt\(p\);if\(nbDtlBit\(1u,T\)\)\{return 0\.0;\}/, "a fresh tile is α 0: it reads its node block");
+});
+
 // The thin trigger's per-tile terms, as dtUndrawn and dtlHeat's tail compute them: a cell with n records adds
 // n / DETAIL_THIN_RECORDS less the level set's fill of it (1/2 - its 8 vertices' mean φ, clamped to [0, 1]); the tile
 // counts where that is DETAIL_THIN_SHARE of its particles' volume or more, into an exponential mean (τ the heat's).
