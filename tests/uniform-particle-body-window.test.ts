@@ -16,8 +16,8 @@ function fn(source:string,name:string):string{
 
 test("particle body windows preserve contact and containment, including contacts into excluded later bodies",{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
  await withUniformDevice("particle body window equivalence",async device=>{
-  const count=32768,solid=uniformMixedSolidWGSL(0);
-  const functions=["umQuatRotate","umBodyLocal","umBodyNear","umInsideBody","umBodyDistance","umBodyVelocity","umBodyAt","umBodyAtCandidates","umBodyCandidates"].map(n=>fn(solid,n)).join("\n");
+  const count=32768,solid=uniformMixedSolidWGSL(0,undefined,true,false,{plates:false});
+  const functions=["umQuatRotate","umBodyLocal","umBodyNear","umInsideBody","umApplyBodyCuts","umBodyDistance","umBodyVelocity","umBodyAt","umBodyAtCandidates","umBodyCandidates"].map(n=>fn(solid,n)).join("\n");
   const body=device.createBuffer({size:12*128,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const settings=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const output=device.createBuffer({size:count*64,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});

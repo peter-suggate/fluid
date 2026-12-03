@@ -62,8 +62,8 @@ fn candidateFace(p:vec3i,axis:u32)->f32{
 
 test("face candidate reuse preserves all-roster velocities, overlaps, nearest ties and interiors",{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
  await withUniformDevice("exact rigid query reuse",async device=>{
-  const count=32768,source=uniformMixedSolidWGSL(0);
-  const functions=["umQuatRotate","umBodyLocal","umBodyNear","umInsideBody","umBodyDistance","umBodyVelocity","umBodyAt","umBodyAtCandidates","umBodyCandidates","umAnyBodyNear","umBodyCellMask","umSolidFaceWorld","umSolidFaceVelocity","umFaceOpen"].map(n=>fn(source,n)).join("\n");
+  const count=32768,source=uniformMixedSolidWGSL(0,undefined,true,false,{plates:false});
+  const functions=["umQuatRotate","umBodyLocal","umBodyNear","umInsideBody","umApplyBodyCuts","umBodyDistance","umBodyVelocity","umBodyAt","umBodyAtCandidates","umBodyCandidates","umAnyBodyNear","umBodyCellMask","umSolidFaceWorld","umSolidFaceVelocity","umFaceOpen"].map(n=>fn(source,n)).join("\n");
   const body=device.createBuffer({size:12*128,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const settings=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   const output=device.createBuffer({size:count*48,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
@@ -104,7 +104,7 @@ ${["baseline","candidate","apertureBaseline","apertureCandidate"].map(name=>`@co
    const module=device.createShaderModule({code});
    const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"probe"}});
    const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:body}},{binding:1,resource:{buffer:settings}},{binding:2,resource:{buffer:output}}]});
-   const writable=uniformMixedSolidWGSL(0,undefined,true,true);let tiledCode=code;
+   const writable=uniformMixedSolidWGSL(0,undefined,true,true,{plates:false});let tiledCode=code;
    for(const name of ["umBodyCandidates","umAnyBodyNear","umBodyAt"]){tiledCode=tiledCode.replace(fn(source,name),fn(writable,name));}
    tiledCode+="\nvar<private> umSolidQueryBodies:u32=0xfffu;\n"+fn(writable,"umBodyTileCandidates");
    const point="let p=vec3i(i32(id.x&127u)-64,i32((id.x>>7u)&15u)-4,i32(id.x>>11u)-8);";
@@ -182,7 +182,7 @@ test("rebuilt body records equal direct cell and face geometry before and after 
  await withUniformDevice("body geometry record parity",async device=>{
   const scene=createRigidCouplingOracleScene("rigid-hydrostatic");
   Object.assign(scene.rigidBodies[0]!,{motion:"dynamic",density_kg_m3:500,position_m:{x:0,y:.4,z:0},linearVelocity_m_s:{x:.3,y:0,z:0}});
-  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene);
+  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene, { engine: "uniform" });
   const frame=(solver as unknown as {mixedFrame:import("../lib/methods/uniform/uniform-mixed-frame").UniformMixedFrame}).mixedFrame;
   const solid=frame.solid!,ownership=frame.ownership;
   const {nx,ny,nz}=solver.info,count=nx*ny*nz;
