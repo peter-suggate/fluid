@@ -29,7 +29,7 @@ function stillTank(): SceneDescription {
 
 test("NB volume telemetry: a still tank's unadvanced row and first-step row are one measure", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
   await withUniformDevice("nb capture measure", async device => {
-    const scene = stillTank(), solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const scene = stillTank(), solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     const frame = (solver as unknown as { mixedFrame: UniformMixedFrame }).mixedFrame;
     try {
       // The capture the wet-cloth path takes before any step.

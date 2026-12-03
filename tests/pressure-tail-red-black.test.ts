@@ -20,7 +20,7 @@ test("a cycle contracts the rest tank's BULK16 rows without a sign flip", { skip
   UniformPressureArena.diagnostics = true;
   try {
     await withUniformDevice("pressure tail red-black", async device => {
-      const solver = await createUniformSolver(device, scene, getSceneDefinition(BULK_REST_TANK_ID).methodProfile?.overrides);
+      const solver = await createUniformSolver(device, scene, { ...getSceneDefinition(BULK_REST_TANK_ID).methodProfile?.overrides, engine: "uniform" });
       const index = (solver as unknown as { mixedFrame: { band: { index: GPUBuffer } } }).mixedFrame.band.index;
       const read = device.createBuffer({ size: 4 * words, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const flips: number[] = [], cycles: number[] = [];

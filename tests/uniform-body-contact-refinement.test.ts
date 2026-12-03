@@ -53,7 +53,7 @@ test("a submerged prescribed sphere retains real pressure exchange after motion 
     scene.numerics.fixedDt_s = scene.numerics.maxDt_s = 1 / 60;
     scene.rigidBodies[0]!.position_m.y = .65;
     const bodies = initializeRigidBodies(scene.rigidBodies), body = bodies[0]!;
-    const solver = await createUniformSolver(device, scene, { solidContact: "surface" });
+    const solver = await createUniformSolver(device, scene, { solidContact: "surface", engine: "uniform" });
     const inner = solver as unknown as { rigidExchange: GPUBuffer };
     const cellVolume = .025 ** 3, expectedVolume = primitiveVolume(body.description.shape, body.description.dimensions_m);
     try {

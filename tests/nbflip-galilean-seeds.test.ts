@@ -12,7 +12,7 @@ import type {UniformNarrowBandFlip} from "../lib/methods/uniform/uniform-narrow-
 // off in 20.
 test("NB-FLIP seeds keep a translating block's velocity (FLIP delta)",{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
  await withUniformDevice("NB-FLIP Galilean seeds",async device=>{
-  const solver=await createUniformSolver(device,createNbflipAnalyticScene("translation"),{particleTransfer:"flip"});
+  const solver=await createUniformSolver(device,createNbflipAnalyticScene("translation"),{particleTransfer:"flip", engine: "uniform" });
   try{
    const flip=(solver as unknown as {mixedFrame:{narrowBandFlip:UniformNarrowBandFlip}}).mixedFrame.narrowBandFlip;
    for(let frame=1;frame<=4;frame++)await advanceUniform(solver,frame*NBFLIP_ANALYTIC_DT_S);

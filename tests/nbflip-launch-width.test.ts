@@ -50,7 +50,7 @@ function narrowed(raw: GPUDevice, width: number): GPUDevice {
 
 async function band(raw: GPUDevice, width: number): Promise<{n: number; centre: number[]}> {
  const device = narrowed(raw, width);
- const solver = await createUniformSolver(device, createNbflipAnalyticScene("dam-break"), {particleTransfer: "flip"});
+ const solver = await createUniformSolver(device, createNbflipAnalyticScene("dam-break"), {particleTransfer: "flip", engine: "uniform" });
  try {
   const flip = (solver as unknown as {mixedFrame: {narrowBandFlip: UniformNarrowBandFlip}}).mixedFrame.narrowBandFlip;
   for (let frame = 1; frame <= 6; frame++) await advanceUniform(solver, frame * NBFLIP_ANALYTIC_DT_S);

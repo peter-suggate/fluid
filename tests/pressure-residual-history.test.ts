@@ -25,7 +25,7 @@ for (const s of scenes) test(`${s.id}: pressure cycles and final residual over f
   await withUniformDevice(`${s.id} pressure history`, async device => {
     const definition = getSceneDefinition(s.id), scene = structuredClone(sceneDocument(definition)), frames = 90, from = 31;
     scene.duration_s = Math.max(scene.duration_s, frames * scene.numerics.fixedDt_s);
-    const solver = await createUniformSolver(device, scene, { ...definition.methodProfile?.overrides });
+    const solver = await createUniformSolver(device, scene, { ...definition.methodProfile?.overrides, engine: "uniform" });
     const bodies = s.bodies ? mooredMotorBodies(scene, scene.numerics.fixedDt_s) : () => [];
     let cycles = 0, logSum = 0, n = 0;
     try {

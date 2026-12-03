@@ -42,7 +42,7 @@ function sceneOf(cell: number) {
 test("BULK16 sloped-bed closed rest: still water over a cut bed stays still", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
   const { scene, values } = sceneOf(0.005);
   await withUniformDevice("bulk16 sloped-bed rest", async device => {
-    const solver = await createUniformSolver(device, scene, values);
+    const solver = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" });
     const frame = (solver as unknown as { mixedFrame: UniformMixedFrame }).mixedFrame;
     try {
       for (let step = 1; step <= STEPS; step++) {

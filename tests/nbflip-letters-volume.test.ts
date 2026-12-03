@@ -23,7 +23,7 @@ test("the falling letters keep their volume through 120 steps", gpu, async t => 
   await withUniformDevice("falling letters volume", async device => {
     const definition = getSceneDefinition(NBFLIP_LETTERS_SCENE_ID), scene = structuredClone(sceneDocument(definition)), steps = 120;
     scene.duration_s = Math.max(scene.duration_s, steps * scene.numerics.fixedDt_s);
-    const solver = await createUniformSolver(device, scene, { ...definition.methodProfile?.overrides });
+    const solver = await createUniformSolver(device, scene, { ...definition.methodProfile?.overrides, engine: "uniform" });
     const frame = (solver as unknown as { mixedFrame: UniformMixedFrame }).mixedFrame;
     try {
       for (let step = 1; step <= steps; step++) {
