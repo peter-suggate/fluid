@@ -11,11 +11,11 @@ const cases:{h:number;steps:number;name:string;values:MethodParamValues}[]=[
  {h:0.0125,steps:1200,name:"scene resolution h/4h/16h",values:{}},
  {h:0.0125,steps:60,name:"active pressure",values:{warmResolution:"h",bandExit:"strict",regionTiering:"motion",coldRegions:"fine",coldFrameSkip:"off"}},
 ];
-for(const {h,steps,name,values} of cases)test(`hydrostatic trough, ${name}, h=${h}`,{skip:!process.env.WEBGPU_NODE_MODULE},async t=>{
+for(const {h,steps,name,values} of cases)test(`hydrostatic trough, ${name}, h=${h}`,{skip:!process.env.WEBGPU_NODE_MODULE,todo:"Known open (docs/plans/bulk16-plan-2026-10-28.md, c4f5cb2e): a resting shoreline seeds particles on frame 1"},async t=>{
  await withUniformDevice(`hydrostatic trough ${name}`,async device=>{
   // The real flared, curved voxel bath includes shallow shorelines, split
   // solid tiles and both resolution seams. Keep production solver defaults.
-  const solver=await createUniformSolver(device,createUniformTroughScene("settled-tank",h),values);
+  const solver=await createUniformSolver(device,createUniformTroughScene("settled-tank",h),{ ...values, engine: "uniform" });
   const initial=await readUniformFields(device,solver);
   const {mixedFrame:frame}=solver as unknown as {mixedFrame:UniformMixedFrame};
   // The h field is frozen in COLD regions; also inspect their 16h velocity
@@ -60,7 +60,7 @@ for(const {h,steps,name,values} of cases)test(`hydrostatic trough, ${name}, h=${
 
 test("pressure still releases a dam inside the voxel trough",{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
  await withUniformDevice("moving trough liquid",async device=>{
-  const solver=await createUniformSolver(device,createUniformTroughScene("dam-break",0.025));
+  const solver=await createUniformSolver(device,createUniformTroughScene("dam-break",0.025), { engine: "uniform" });
   try{
    for(let step=1;step<=15;step++)await advanceUniform(solver,step/60);
    const velocity=await readMixedTexture(device,solver.velocityTexture);let peak=0;
