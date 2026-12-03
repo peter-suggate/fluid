@@ -8,8 +8,9 @@
  * `levels: 8`; tests/pressure-mgpcg.test.ts checks one GPU V-cycle and the
  * converged X against it.
  *
- * Hierarchy (level l aggregates c >> l; Galerkin A_c = P^T A P / OC, OC 1.6,
- * Braess 1995, as the seep):
+ * Hierarchy (level l aggregates c >> l; Galerkin A_c = P^T A P / OC, OC 2,
+ * Braess 1995; an aggregate beside a carried row OC_CARRY_H / OC_CARRY_C,
+ * pressure-model.ts):
  * - L0: the F bricks' cells, `pres` (X R Z D Q RHS DIAG K0-2), with two
  *   smoothing planes W0 and W1 in `pmgF`;
  * - L1 (2h): 64 rows an F slot, in `pmgF`;
@@ -66,16 +67,20 @@
  * its seams are its h neighbours' K and KU, gathered (pSeam*), so the matrix
  * is symmetric. A cell of a 4h-owned tile inside an F brick has DIAG 0, and
  * every reader takes its value from pres C (pNatAt), never from its F slot.
- * The hierarchy is the composite model's, A_c = W^-1 P^T A P W^-1 with W
- * sqrt(OC) on an aggregated row and 1 on a carried native row:
+ * The hierarchy is the composite model's, A_c = W^-1 P^T A P W^-1 with W 1 on
+ * a carried row and, on an aggregated one, sqrt(OC), or sqrt(OC_CARRY_H) on an
+ * h aggregate with a child linked to a native row (pmgSetupF's wCarry) and
+ * sqrt(OC_CARRY_C) on an L3 or L4 aggregate with a child linked to a DEEP16 row
+ * (pmgCoarsenC's wCarryC). So every carried row's link to an aggregate is over
+ * sqrt(OC_CARRY_H) (P_SOCCH) or sqrt(OC_CARRY_C) (P_SOCCC):
  * - L0 and L1 smooth the h rows and their 2h aggregates only. A native row is
  *   carried: 0 in pre-smoothing, its L2 EPOST in post-smoothing. An F1 row's
- *   link to a native row is the children's seams over sqrt(OC) (L1 KU holds
+ *   link to a native row is the children's seams over P_SOCCH (L1 KU holds
  *   the upper one).
  * - L2 is every tile: an h tile's aggregate, and a native row unscaled (its
  *   DIAG and native K; the link to an F2 tile below is that tile's L2 KU).
  *   A native row's L2 right side is its residual after the h pre-smoothing,
- *   r + sum_m ch(m) (e0(m) + e1(m/2)/sqrt(OC)). L2 smooths in a page kernel
+ *   r + sum_m ch(m) (e0(m) + e1(m/2)/P_SOCCH). L2 smooths in a page kernel
  *   over the page's 2^3 tile blocks, and L2 -> L3 aggregates there.
  * - A native row's z is its L2 EPOST. Its PCG vectors (X R Z D Q) are pres C's,
  *   run by page kernels beside the brick kernels; their dots share pmgRed.
@@ -83,7 +88,7 @@
 import { ARGS, BRICK_STRIDE, BrickLayout, FOLD, F_CLASS, LIST, brickAbiWGSL } from "./brick-abi";
 import { CFG, type BrickBinding, type BrickKernel, type BrickPlacement, declareBindings } from "./brick-kernel";
 import type { PressureSolver } from "./brick-pressure-slot";
-import { FINE_ORDER, OC, OC_C } from "./pressure-model";
+import { FINE_ORDER, OC, OC_CARRY_C, OC_CARRY_H } from "./pressure-model";
 import { P_FLAG, P_WALL_C, pressureCompositeKernels, pressureResolveBox } from "./pressure-composite.wgsl";
 import { NP_K } from "./pressure-rows.wgsl";
 import { DEEP16_PRES_WGSL, DEEP16_SPLIT, deep16CoreWGSL } from "./pressure-deep16.wgsl";
@@ -450,9 +455,11 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
     ...Object.entries(MG_GATE).map(([n, v]) => `const P_GATE_${n}:u32=${u(v)};`),
     ...Object.entries(CH).map(([n, v]) => `const CH_${n}:u32=${u(v)};`),
     ...Object.entries(T).filter(([n]) => n !== "words").map(([n, v]) => `const T_${n}:u32=${u(v!)};`),
-    // The aggregation's over-correction (pressure-model.ts ocOf): P_OCH and P_SOCH (its root, an aggregated row's W) into
-    // L1 and L2 (the h levels), P_OC and P_SOC from L2 up.
-    `const P_OC:f32=${OC_C.toFixed(6)};const P_SOC:f32=${Math.sqrt(OC_C).toFixed(7)};const P_OCH:f32=${OC.toFixed(6)};const P_SOCH:f32=${Math.sqrt(OC).toFixed(7)};`,
+    // The aggregation's over-correction (pressure-model.ts): P_OC and P_SOC (its root, an aggregated row's W) on every
+    // level, and an aggregate with a child coupled to a carried row (pressure-composite-model.ts) takes P_OCCH (the h
+    // levels, a native or DEEP16 row) or P_OCCC (L2 -> L3 and L3 -> L4, a DEEP16 row). A carried row's link to an
+    // aggregate is over that aggregate's root, which is so always P_SOCCH or P_SOCCC.
+    `const P_OC:f32=${OC.toFixed(6)};const P_SOC:f32=${Math.sqrt(OC).toFixed(7)};const P_OCCH:f32=${OC_CARRY_H.toFixed(6)};const P_SOCCH:f32=${Math.sqrt(OC_CARRY_H).toFixed(7)};const P_OCCC:f32=${OC_CARRY_C.toFixed(6)};const P_SOCCC:f32=${Math.sqrt(OC_CARRY_C).toFixed(7)};`,
     `const P_W0:u32=${u(M.W0)};const P_W1:u32=${u(M.W1)};const P_L1:u32=${u(M.L1)};`,
     `const P_SEAMT:u32=${u(M.SEAMT)};const P_SEAML:u32=${u(M.SEAML)};const P_SEAMF:u32=${u(M.SEAMF)};const P_SEAMN:u32=${u(M.SEAMN)};`,
     `const P_STG:u32=${u(M.STG)};const P_RKU:u32=${u(M.RKU)};const P_QSTG:u32=${u(M.QSTG)};`,
@@ -1108,6 +1115,19 @@ var<workgroup> wGLiveA:atomic<u32>;var<workgroup> wGLive:u32;
     fineApply("pApplyR", (s, l) => `pres[${X0}+NB_STRIDE*${s}+${l}]`, (cs, i) => `pres[NB_PRES_C_X+NB_STRIDE*${cs}+${i}]`) + MB + /* wgsl */`
 var<workgroup> wD:array<f32,512>;var<workgroup> wK:array<vec3f,512>;var<workgroup> wKU:array<vec3f,512>;var<workgroup> w1D:array<f32,64>;var<workgroup> w1K:array<vec3f,64>;var<workgroup> w1KU:array<vec3f,64>;
 var<workgroup> wLive:u32;
+// The aggregates with a child coupled to a carried row: [0] [1] this brick's L1 (bit pI1), [2] its tiles (bit pI4), [3 + a]
+// the brick below along a's L1 aggregates at c1[a] 3 (bit c1[a+1] + 4 c1[a+2]) and tiles at c2[a] 1 (bit 16 + c2[a+1] + 2 c2[a+2]).
+var<workgroup> wCarry:array<atomic<u32>,6>;
+// Whether h row c (slot s, local l, seen from brick b) links to a carried row: a native (or DEEP16) row below or above.
+fn pCarryLinks(b:vec3i,c:vec3i,s:u32,l:u32)->bool{
+  for(var a=0u;a<3u;a++){let e=pUnit(a);
+    if(pNatAt(b,c-e)!=NB_NONE&&pK(a,s,l)!=0.0){return true;}
+    if(pNatAt(b,c+e)!=NB_NONE&&pKU(a,s,l)!=0.0){return true;}}
+  return false;
+}
+fn pCarryBit(w:u32,bit:u32)->bool{return ((atomicLoad(&wCarry[w])>>bit)&1u)!=0u;}
+// An h aggregate's W squared: P_OCCH with a child coupled to a carried row, else P_OC.
+fn pOcH(carry:bool)->f32{return select(P_OC,P_OCCH,carry);}
 @compute @workgroup_size(512) fn pmgSetupF(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   ${fHead()}let o=nbFOrigin(slot);let b=o>>vec3u(3u);
   let l=lid;let d=pDiag(slot,l);
@@ -1137,11 +1157,28 @@ var<workgroup> wLive:u32;
   let row=pRow(b,c);
   pSmooth(row,c,ti,r,false);
   if(row.d>0.0){pmgF[P_W0+NB_STRIDE*slot+l]=tp[ti];}
-  // Galerkin aggregation over 2^3 children, A_c = W^-1 P^T A P W^-1 (W sqrt(OC) on an aggregate,
-  // 1 on a native row; the composite model): a child's lower coupling is internal (subtracted twice
-  // from D) when its coordinate along a is odd, else it crosses to the parent's lower neighbour, an
-  // aggregate (over OC) or a native row (over sqrt(OC)). Upper links (KU) reach native rows only.
-  // L2 -> L3 runs in pmgCoarsenC, beside the native rows.
+  // Galerkin aggregation over 2^3 children, A_c = W^-1 P^T A P W^-1 (W per aggregate, 1 on a native row; the
+  // composite model): a child's lower coupling is internal (subtracted twice from D) when its coordinate along a is
+  // odd, else it crosses to the parent's lower neighbour, an aggregate (over both W) or a native row (over this W).
+  // Upper links (KU) reach native rows only.
+  // L2 -> L3 runs in pmgCoarsenC, beside the native rows. W is per aggregate (pOcH): this brick's rows' carried links,
+  // and the brick below along a's two (L1) and four (tiles) layers of rows next to this brick.
+  if(lid<6u){atomicStore(&wCarry[lid],0u);}
+  workgroupBarrier();
+  if(d>0.0&&pCarryLinks(b,c,slot,l)){let i1=pI1(lc>>vec3u(1u));atomicOr(&wCarry[i1>>5u],1u<<(i1&31u));atomicOr(&wCarry[2],1u<<pI4(lc>>vec3u(2u)));}
+  for(var j=lid;j<768u;j+=512u){
+    let a=j>>8u;let r=j&255u;let u=(a+1u)%3u;let v=(a+2u)%3u;
+    var q=vec3i(0);q[a]=4+i32(r>>6u);q[u]=i32(r&7u);q[v]=i32((r>>3u)&7u);
+    let cn=o-8*pUnit(a)+q;let sn=pSlotAt(b,cn);
+    if(sn!=NB_NONE){
+      let ln=nbLocal(cn);
+      if(pDiag(sn,ln)>0.0&&pCarryLinks(b,cn,sn,ln)){
+        var bits=1u<<(16u+u32(q[u]>>2u)+2u*u32(q[v]>>2u));
+        if(q[a]>=6){bits|=1u<<(u32(q[u]>>1u)+4u*u32(q[v]>>1u));}
+        atomicOr(&wCarry[3u+a],bits);
+      }
+    }
+  }
   wD[l]=max(d,0.0);wK[l]=kl;wKU[l]=kh;
   workgroupBarrier();
   if(lid<64u){
@@ -1150,9 +1187,17 @@ var<workgroup> wLive:u32;
       let q=2*c1+pC4(m);let i=nbLocal(q);D+=wD[i];
       for(var a=0u;a<3u;a++){let w=wK[i][a];if((q[a]&1)==1){D-=2.0*w;KU[a]+=wKU[i][a];}else{K[a]+=w;}}
     }
-    let g1=(o>>vec3u(1u))+c1;
-    for(var a=0u;a<3u;a++){K[a]/=select(P_OCH,P_SOCH,pNatAt(b,2*(g1-pUnit(a)))!=NB_NONE);}
-    D/=P_OCH;KU/=P_SOCH;w1D[lid]=D;w1K[lid]=K;w1KU[lid]=KU;
+    let g1=(o>>vec3u(1u))+c1;let oc=pOcH(pCarryBit(lid>>5u,lid&31u));let sw=sqrt(oc);
+    for(var a=0u;a<3u;a++){
+      var wn=1.0;
+      if(pNatAt(b,2*(g1-pUnit(a)))==NB_NONE){
+        let u=(a+1u)%3u;let v=(a+2u)%3u;
+        if(c1[a]>0){let n=pI1(c1-pUnit(a));wn=sqrt(pOcH(pCarryBit(n>>5u,n&31u)));}
+        else{wn=sqrt(pOcH(pCarryBit(3u+a,u32(c1[u])+4u*u32(c1[v]))));}
+      }
+      K[a]/=sw*wn;
+    }
+    D/=oc;KU/=sw;w1D[lid]=D;w1K[lid]=K;w1KU[lid]=KU;
     pmgF[pL1(CH_D,slot,lid)]=D;for(var a=0u;a<3u;a++){pmgF[pL1(CH_K+a,slot,lid)]=K[a];pmgF[pL1(CH_KU+a,slot,lid)]=KU[a];}
   }
   workgroupBarrier();
@@ -1162,9 +1207,17 @@ var<workgroup> wLive:u32;
       let q=2*c2+pC4(m);let i=pI1(q);D+=w1D[i];
       for(var a=0u;a<3u;a++){let w=w1K[i][a];if((q[a]&1)==1){D-=2.0*w;KU[a]+=w1KU[i][a];}else{K[a]+=w;}}
     }
-    let T=(o>>vec3u(2u))+c2;
-    for(var a=0u;a<3u;a++){K[a]/=select(P_OCH,P_SOCH,pNatAt(b,4*(T-pUnit(a)))!=NB_NONE);}
-    D/=P_OCH;KU/=P_SOCH;
+    let T=(o>>vec3u(2u))+c2;let oc=pOcH(pCarryBit(2u,lid));let sw=sqrt(oc);
+    for(var a=0u;a<3u;a++){
+      var wn=1.0;
+      if(pNatAt(b,4*(T-pUnit(a)))==NB_NONE){
+        let u=(a+1u)%3u;let v=(a+2u)%3u;
+        if(c2[a]>0){wn=sqrt(pOcH(pCarryBit(2u,pI4(c2-pUnit(a)))));}
+        else{wn=sqrt(pOcH(pCarryBit(3u+a,16u+u32(c2[u])+2u*u32(c2[v]))));}
+      }
+      K[a]/=sw*wn;
+    }
+    D/=oc;KU/=sw;
     let i2=nbLocal(T);
     pmgC[pL2(CH_D,cs,i2)]=D;for(var a=0u;a<3u;a++){pmgC[pL2(CH_K+a,cs,i2)]=K[a];pmgC[pL2(CH_KU+a,cs,i2)]=KU[a];}
   }
@@ -1280,12 +1333,30 @@ fn pLiquidTile(p:vec3i,T:vec3i)->bool{
 var<workgroup> w2D:array<f32,512>;var<workgroup> w2K:array<vec3f,512>;var<workgroup> wNat:atomic<u32>;
 var<workgroup> w3D:array<f32,64>;var<workgroup> w3K:array<vec3f,64>;var<workgroup> w4D:array<f32,8>;var<workgroup> w4K:array<vec3f,8>;
 var<workgroup> wDeep:u32;var<workgroup> wLow:array<u32,3>;var<workgroup> wSeamA:atomic<u32>;var<workgroup> wSeamU:u32;
+// The aggregates with a child coupled to a carried DEEP16 row (pmgSetupF's wCarry, a level up): [0] [1] this page's L3
+// (bit pI1), [2] its L4 (bit pI4), [3 + a] the page below along a's L3 at c3[a] 3 and L4 at c4[a] 1; wDeepNb: a DEEP16
+// page among the 26 neighbours (else no row here is coupled to one).
+var<workgroup> wCarryC:array<atomic<u32>,6>;var<workgroup> wDeepNb:atomic<u32>;
+// Whether native tile T (page slot s, local i, seen from page p) is coupled to a DEEP16 row: its own lower link into a
+// DEEP16 page, or a DEEP16 page's lower link into it (pressure-deep16.wgsl.ts' seam K).
+fn pcCarryC(p:vec3i,T:vec3i,s:u32,i:u32)->bool{
+  if(nbTileH(s,i)||!(pres[NB_PRES_C_DIAG+NB_STRIDE*s+i]>0.0)){return false;}
+  for(var a=0u;a<3u;a++){
+    let e=pUnit(a);
+    if(pTileIn(T-e)){let sl=qPage(p,T-e,3u);if(sl!=NB_NONE&&pdDeep16(sl)&&pCK(a,s,i)!=0.0){return true;}}
+    if(pTileIn(T+e)){let su=qPage(p,T+e,3u);if(su!=NB_NONE&&pdDeep16(su)&&pCK(a,su,nbLocal(T+e))!=0.0){return true;}}
+  }
+  return false;
+}
+fn pcCarryBit(w:u32,bit:u32)->bool{return ((atomicLoad(&wCarryC[w])>>bit)&1u)!=0u;}
+// A 4h-and-up aggregate's W squared: P_OCCC with a child coupled to a DEEP16 row, else P_OC.
+fn pOcC(carry:bool)->f32{return select(P_OC,P_OCCC,carry);}
 // A native row's neighbour X: a DEEP16 cell's X16 carried by the row's own seam head (pressure-deep16.wgsl.ts).
 fn pcNbrX(s:u32,i:u32,Tn:vec3i,T:vec3i,a:u32)->f32{if(pdDeep16(s)){return pdSeen(pdX16(s,Tn),T,a);}return pres[NB_PRES_C_X+NB_STRIDE*s+i];}
 // A DEEP16 page (pressure-deep16.wgsl.ts; pressure-composite-model.ts's deep rows): its tiles carry nothing (L2 D 0,
-// the seam K, EPRE N0 N1 0, PCG vectors 0 off the origins), its L3 rows D 0 and the exiting L2 K over sqrt(OC) (the
+// the seam K, EPRE N0 N1 0, PCG vectors 0 off the origins), its L3 rows D 0 and the exiting L2 K over P_SOCCC (the
 // carried row's link to an aggregate), its L4 rows the 16h rows themselves (D the row's, K 16 to a DEEP16 cell or the
-// L3 links over sqrt(OC) to a native page's aggregate), L5 from them; each row's residual in face-difference form
+// L3 links over P_SOCCC to a native page's aggregate), L5 from them; each row's residual in face-difference form
 // (b - sum k (X16 - x_n), x_n a DEEP16 cell's X16 or the native tile's x - head) over 4096.
 fn pcDeepPage(p:vec3i,cs:u32,i:u32){
   let tl=nbLocalCoord(i);let at=NB_STRIDE*cs+i;let origin=all((tl&vec3i(3))==vec3i(0));
@@ -1299,7 +1370,7 @@ fn pcDeepPage(p:vec3i,cs:u32,i:u32){
   if(i<64u){
     let c3=pC1(i);var K3=vec3f(0.0);
     for(var m=0u;m<8u;m++){let q=2*c3+pC4(m);let k=nbLocal(q);for(var a=0u;a<3u;a++){if((q[a]&1)==0){K3[a]+=w2K[k][a];}}}
-    K3/=P_SOC;w3K[i]=K3;
+    K3/=P_SOCCC;w3K[i]=K3;
     pmgC[pL3(CH_D,cs,i)]=0.0;pmgC[pL3(CH_B,cs,i)]=0.0;pmgC[pL3(CH_EPRE,cs,i)]=0.0;for(var a=0u;a<3u;a++){pmgC[pL3(CH_K+a,cs,i)]=K3[a];}
   }
   // A x at the cell (face-difference form with the seam heads): a boundary tile's subface terms (up to three faces),
@@ -1326,7 +1397,7 @@ fn pcDeepPage(p:vec3i,cs:u32,i:u32){
       if(!pTileIn(Tn)){continue;}
       let sn=qPage(p,Tn,3u);if(sn==NB_NONE){continue;}
       if(pdDeep16(sn)){K4[a]=16.0;}
-      else{var s=0.0;for(var q=0u;q<4u;q++){var c3=2*c4;c3[(a+1u)%3u]+=i32(q&1u);c3[(a+2u)%3u]+=i32(q>>1u);s+=w3K[pI1(c3)][a];}K4[a]=s/P_SOC;}
+      else{var s=0.0;for(var q=0u;q<4u;q++){var c3=2*c4;c3[(a+1u)%3u]+=i32(q&1u);c3[(a+2u)%3u]+=i32(q>>1u);s+=w3K[pI1(c3)][a];}K4[a]=s/P_SOCCC;}
     }
     if(D4>0.0){r=pres[NB_PRES_C_RHS+o]-ax;atomicAdd(&wNat,1u);}
     pres[NB_PRES_C_R+o]=r;
@@ -1346,11 +1417,13 @@ fn pcDeepPage(p:vec3i,cs:u32,i:u32){
 }
 @compute @workgroup_size(512) fn pmgCoarsenC(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${pageHead("all")}
   qStageW(cs,lid);
-  if(lid==0u){atomicStore(&wNat,0u);atomicStore(&wSeamA,0u);wDeep=select(0u,1u,pdDeep16(cs));}
+  if(lid==0u){atomicStore(&wNat,0u);atomicStore(&wSeamA,0u);atomicStore(&wDeepNb,0u);wDeep=select(0u,1u,pdDeep16(cs));}
+  if(lid<6u){atomicStore(&wCarryC[lid],0u);}
   workgroupBarrier();
   if(workgroupUniformLoad(&wDeep)!=0u){${split ? "return;" : "pcDeepPage(p,cs,lid);return;"}}
-  // A DEEP16 page below along a: this page's lower-face links to its carried 16h rows are over sqrt(OC) a level, not OC.
+  // A DEEP16 page below along a: this page's lower-face links to its carried 16h rows are over this aggregate's W only.
   if(lid<3u){let s=qPage(p,8*p-pUnit(lid),3u);wLow[lid]=select(0u,1u,s!=NB_NONE&&pdDeep16(s));}
+  if(lid<27u&&lid!=13u){let s=qN[lid];if(s!=NB_NONE&&pdDeep16(s)){atomicOr(&wDeepNb,1u);}}
   let i=lid;let tl=nbLocalCoord(i);let T=8*p+tl;
   // The seam list: a native row's seam faces, listed in tile then face order (an exclusive scan of the counts).
   let nat=pTileIn(T)&&!nbTileH(cs,i);
@@ -1388,20 +1461,52 @@ fn pcDeepPage(p:vec3i,cs:u32,i:u32){
   }
   else if(pLiquidTile(p,T)){D=pmgC[pL2(CH_D,cs,i)];K=vec3f(pmgC[pL2(CH_K,cs,i)],pmgC[pL2(CH_K+1u,cs,i)],pmgC[pL2(CH_K+2u,cs,i)]);}
   else{pmgC[pL2(CH_D,cs,i)]=0.0;for(var a=0u;a<3u;a++){pmgC[pL2(CH_K+a,cs,i)]=0.0;}}
+  // W per aggregate (pOcC), beside a DEEP16 page only: this page's rows, and the page below along a's four layers of
+  // tiles next to this page.
+  if(atomicLoad(&wDeepNb)!=0u){
+    if(nat&&pcCarryC(p,T,cs,i)){let i3=pI1(tl>>vec3u(1u));atomicOr(&wCarryC[i3>>5u],1u<<(i3&31u));atomicOr(&wCarryC[2],1u<<pI4(tl>>vec3u(2u)));}
+    for(var j=lid;j<768u;j+=512u){
+      let a=j>>8u;let r=j&255u;let u=(a+1u)%3u;let v=(a+2u)%3u;
+      var q=vec3i(0);q[a]=4+i32(r>>6u);q[u]=i32(r&7u);q[v]=i32((r>>3u)&7u);
+      let Tn=8*(p-pUnit(a))+q;
+      if(!pTileIn(Tn)){continue;}
+      let sn=qPage(p,Tn,3u);
+      if(sn==NB_NONE||pdDeep16(sn)){continue;}
+      if(pcCarryC(p,Tn,sn,nbLocal(Tn))){
+        var bits=1u<<(16u+u32(q[u]>>2u)+2u*u32(q[v]>>2u));
+        if(q[a]>=6){bits|=1u<<(u32(q[u]>>1u)+4u*u32(q[v]>>1u));}
+        atomicOr(&wCarryC[3u+a],bits);
+      }
+    }
+  }
   w2D[i]=max(D,0.0);w2K[i]=K;
   let rmax=pMax512(lid,abs(r)/64.0);
   if(lid==0u){atomicMax(&nbSet[PH_RMAX],bitcast<u32>(rmax));atomicMax(&nbSet[PH_NSCALE],bitcast<u32>(rmax));}
   if(lid<64u){
     let c3=pC1(lid);var D3=0.0;var K3=vec3f(0.0);
     for(var m=0u;m<8u;m++){let q=2*c3+pC4(m);let k=nbLocal(q);D3+=w2D[k];for(var a=0u;a<3u;a++){let w=w2K[k][a];if((q[a]&1)==1){D3-=2.0*w;}else{K3[a]+=w;}}}
-    D3/=P_OC;K3/=P_OC;for(var a=0u;a<3u;a++){if(c3[a]==0&&wLow[a]!=0u){K3[a]*=P_SOC;}}w3D[lid]=D3;w3K[lid]=K3;
+    let oc=pOcC(pcCarryBit(lid>>5u,lid&31u));let sw=sqrt(oc);D3/=oc;
+    for(var a=0u;a<3u;a++){
+      var wn=1.0;let u=(a+1u)%3u;let v=(a+2u)%3u;
+      if(c3[a]>0){let n=pI1(c3-pUnit(a));wn=sqrt(pOcC(pcCarryBit(n>>5u,n&31u)));}
+      else if(wLow[a]==0u){wn=sqrt(pOcC(pcCarryBit(3u+a,u32(c3[u])+4u*u32(c3[v]))));}
+      K3[a]/=sw*wn;
+    }
+    w3D[lid]=D3;w3K[lid]=K3;
     pmgC[pL3(CH_D,cs,lid)]=D3;for(var a=0u;a<3u;a++){pmgC[pL3(CH_K+a,cs,lid)]=K3[a];}
   }
   workgroupBarrier();
   if(lid<8u){
     let c4=pC4(lid);var D4=0.0;var K4=vec3f(0.0);
     for(var m=0u;m<8u;m++){let q=2*c4+pC4(m);let i=pI1(q);D4+=w3D[i];for(var a=0u;a<3u;a++){let w=w3K[i][a];if((q[a]&1)==1){D4-=2.0*w;}else{K4[a]+=w;}}}
-    D4/=P_OC;K4/=P_OC;for(var a=0u;a<3u;a++){if(c4[a]==0&&wLow[a]!=0u){K4[a]*=P_SOC;}}w4D[lid]=D4;w4K[lid]=K4;
+    let oc=pOcC(pcCarryBit(2u,lid));let sw=sqrt(oc);D4/=oc;
+    for(var a=0u;a<3u;a++){
+      var wn=1.0;let u=(a+1u)%3u;let v=(a+2u)%3u;
+      if(c4[a]>0){wn=sqrt(pOcC(pcCarryBit(2u,pI4(c4-pUnit(a)))));}
+      else if(wLow[a]==0u){wn=sqrt(pOcC(pcCarryBit(3u+a,16u+u32(c4[u])+2u*u32(c4[v]))));}
+      K4[a]/=sw*wn;
+    }
+    w4D[lid]=D4;w4K[lid]=K4;
     pmgC[pL4(CH_D,cs,lid)]=D4;for(var a=0u;a<3u;a++){pmgC[pL4(CH_K+a,cs,lid)]=K4[a];}
   }
   workgroupBarrier();
@@ -1454,7 +1559,7 @@ ${Q_DEEP_WGSL}@compute @workgroup_size(64) fn pmgCoarsenD(@builtin(workgroup_id)
   {
     let c3=pC1(lid);var K3=vec3f(0.0);
     for(var m=0u;m<8u;m++){let q=2*c3+pC4(m);let k=nbLocal(q);for(var a=0u;a<3u;a++){if((q[a]&1)==0){K3[a]+=pCK(a,cs,k);}}}
-    K3/=P_SOC;dK3[lid]=K3;
+    K3/=P_SOCCC;dK3[lid]=K3;
     pmgC[pL3(CH_D,cs,lid)]=0.0;pmgC[pL3(CH_B,cs,lid)]=0.0;pmgC[pL3(CH_EPRE,cs,lid)]=0.0;for(var a=0u;a<3u;a++){pmgC[pL3(CH_K+a,cs,lid)]=K3[a];}
   }
   dS[lid]=axt;
@@ -1468,7 +1573,7 @@ ${Q_DEEP_WGSL}@compute @workgroup_size(64) fn pmgCoarsenD(@builtin(workgroup_id)
       if(!pTileIn(Tn)){continue;}
       let sn=qPage(p,Tn,3u);if(sn==NB_NONE){continue;}
       if(qDeep(p,Tn)){K4[a]=16.0;}
-      else{var s=0.0;for(var q=0u;q<4u;q++){var c3=2*c4;c3[(a+1u)%3u]+=i32(q&1u);c3[(a+2u)%3u]+=i32(q>>1u);s+=dK3[pI1(c3)][a];}K4[a]=s/P_SOC;}
+      else{var s=0.0;for(var q=0u;q<4u;q++){var c3=2*c4;c3[(a+1u)%3u]+=i32(q&1u);c3[(a+2u)%3u]+=i32(q>>1u);s+=dK3[pI1(c3)][a];}K4[a]=s/P_SOCCC;}
     }
     var r=0.0;if(D4>0.0){r=pres[NB_PRES_C_RHS+o]-ax;atomicAdd(&dN,1u);}
     pres[NB_PRES_C_R+o]=r;
@@ -1829,10 +1934,10 @@ fn pV1(b:vec3i,c:vec3i,ch:u32)->f32{let s=pSlotAt(b,2*c);if(s==NB_NONE){return 0
 }`);
 
   // D1C (a page): a native row's L2 B, its L1 residual R1 - A1 e1 (e1 its N1 and the h aggregates' EPRE; the L1
-  // seam link is the h rows' seams over sqrt(OC)), then L2's pre-smoothing over every tile, 2^3 tile blocks (the
+  // seam link is the h rows' seams over P_SOCCH), then L2's pre-smoothing over every tile, 2^3 tile blocks (the
   // bricks), zero halo.
   const down1C = kernel("pmgDown1C", FB, ["pres", "cstage", "seam"],
-    nativeApply("pApplyN1", "pSeamE1", (cs, i) => `pmgC[pL2(CH_N1,${cs},${i})]`, (s, l, m) => `pmgF[pL1(CH_EPRE,${s},pI1(${m}>>vec3u(1u)))]/P_SOCH`) + /* wgsl */`
+    nativeApply("pApplyN1", "pSeamE1", (cs, i) => `pmgC[pL2(CH_N1,${cs},${i})]`, (s, l, m) => `pmgF[pL1(CH_EPRE,${s},pI1(${m}>>vec3u(1u)))]/P_SOCCH`) + /* wgsl */`
 var<workgroup> wE:array<f32,512>;
 @compute @workgroup_size(512) fn pmgDown1C(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${pageHead("rows", "", false, true)}
   let c2l=nbLocalCoord(lid);let T=8*p+c2l;let par=pPar(T);
@@ -1895,7 +2000,7 @@ var<workgroup> wR:array<f32,512>;var<workgroup> wE:array<f32,64>;
   // the 8 cells' 170-odd scattered loads (fill-the-GPU: the gather moves onto the pages' workgroups).
   // A DEEP16 page's L4 rows (pressure-deep16.wgsl.ts) take their carried residual: the row's r plus each seam
   // subface's 1.6 times its native tile's corrections so far (N0 + N1 + L2 EPRE, and its L3 aggregate's EPRE across the
-  // carried link 1.6 / sqrt(OC)); a lane a cell's 12 subfaces.
+  // carried link 1.6 / P_SOCCC); a lane a cell's 12 subfaces.
   const down3 = kernel("pmgDown3", CBP, ["pres", "cstage"], V3 + V4 + /* wgsl */`
 var<workgroup> wR:array<f32,64>;var<workgroup> wE:array<f32,8>;var<workgroup> wDp:u32;var<workgroup> wCarry:array<f32,64>;
 fn pdCarry(p:vec3i,cs:u32,lid:u32)->f32{
@@ -1908,7 +2013,7 @@ fn pdCarry(p:vec3i,cs:u32,lid:u32)->f32{
     let sn=qPage(p,Tn,3u);if(sn==NB_NONE||pdDeep16(sn)){continue;}
     let Tt=pdSub(Tn,a,t%16u);let it=nbLocal(Tt);
     if(nbTileH(sn,it)||!(pres[NB_PRES_C_DIAG+NB_STRIDE*sn+it]>0.0)){continue;}
-    s+=PD_SEAM*(pmgC[pL2(CH_N0,sn,it)]+pmgC[pL2(CH_N1,sn,it)]+pmgC[pL2(CH_EPRE,sn,it)])+PD_SEAM/P_SOC*pmgC[pL3(CH_EPRE,sn,pI1(nbLocalCoord(it)>>vec3u(1u)))];
+    s+=PD_SEAM*(pmgC[pL2(CH_N0,sn,it)]+pmgC[pL2(CH_N1,sn,it)]+pmgC[pL2(CH_EPRE,sn,it)])+PD_SEAM/P_SOCCC*pmgC[pL3(CH_EPRE,sn,pI1(nbLocalCoord(it)>>vec3u(1u)))];
   }
   return s;
 }
@@ -2401,9 +2506,9 @@ fn ${name}(p:vec3i,cs:u32,lid:u32,n:u32)->${v2 ? "vec2f" : "f32"}{return ${v2 ? 
   pmgC[pL2(CH_N0,cs,lid)]=v;
 }`);
     // L1 pre (after pmgDown0): the row's L1 RHS R1 = r - A0 e0 (e0 its N0 and the h rows' W0), then its pass from 0, the
-    // h aggregates at their L1 EPRE (the seams over sqrt(OC)). Writes R1 and N1.
+    // h aggregates at their L1 EPRE (the seams over P_SOCCH). Writes R1 and N1.
     const pre1 = kernel(`pmgNativePre1${sx}`, NB, parts(), NATIVE +
-      nativeApplyFn("pApplyN0", cN("CH_N0")) + sum("pSeamPre1", (s, l) => w0(s, l), (s, l, m) => `${e1("CH_EPRE", s, m)}/P_SOCH`) + /* wgsl */`
+      nativeApplyFn("pApplyN0", cN("CH_N0")) + sum("pSeamPre1", (s, l) => w0(s, l), (s, l, m) => `${e1("CH_EPRE", s, m)}/P_SOCCH`) + /* wgsl */`
 @compute @workgroup_size(512) fn pmgNativePre1${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamPre1(p,cs,lid,ns);
   var r1=0.0;var rhs=0.0;if(row){r1=pP(NB_PRES_C_R,cs,lid)-pApplyN0(p,cs,lid,T,sm.x);rhs=r1+sm.y;}
@@ -2412,7 +2517,7 @@ fn ${name}(p:vec3i,cs:u32,lid:u32,n:u32)->${v2 ? "vec2f" : "f32"}{return ${v2 ? 
 }`);
     // L1 post (after pmgUp2): entry N1 + the row's L2 EPOST, the h aggregates at EPRE + their parent's L2 EPOST. Writes N1P.
     const post1 = kernel(`pmgNativePost1${sx}`, NB, parts(), NATIVE +
-      sum("pSeamP1", (s, l, m) => `(${e1("CH_EPRE", s, m)}+pmgC[pL2(CH_EPOST,nbFRec(${s},NB_REC_PARENT),nbLocal(${m}>>vec3u(2u)))])/P_SOCH`) + /* wgsl */`
+      sum("pSeamP1", (s, l, m) => `(${e1("CH_EPRE", s, m)}+pmgC[pL2(CH_EPOST,nbFRec(${s},NB_REC_PARENT),nbLocal(${m}>>vec3u(2u)))])/P_SOCCH`) + /* wgsl */`
 @compute @workgroup_size(512) fn pmgNativePost1${sx}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${nativeHead(seam)}
   let sm=pSeamP1(p,cs,lid,ns);
   var rhs=0.0;if(row){rhs=pmgC[pL2(CH_R1,cs,lid)]+sm;}

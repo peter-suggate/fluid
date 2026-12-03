@@ -9,15 +9,16 @@
  * and K[a], its lower face to the native row T - e_a. Its seam couplings are its h neighbours' K and
  * KU, so the matrix is symmetric by construction.
  *
- * The hierarchy aggregates by coordinate, as pressure-model.ts does (Braess 1995; OC 2 into L1 and L2, OC_C 1.6 above):
+ * The hierarchy aggregates by coordinate, as pressure-model.ts does (Braess 1995; OC 2, OC_CARRY_H / OC_CARRY_C at the carried rows):
  * - L0 holds the h rows (smoothed) and the native rows (carried by the h passes, smoothed by their own pass).
  * - L1 holds the 2h aggregates of the h rows (smoothed), and the native rows carried again, as at L0.
  * - L2 is the 4h tiles: the h tiles' aggregates and the native rows, smoothed together.
  * - L3 and up aggregate every L2 row by 2^3. The coarsest level is inverted exactly.
  * - Coarse operators are A_c = W^-1 P^T A P W^-1, where P sums by aggregation (identity on a carried
- *   native row) and W is sqrt(ocOf(l)) on a row aggregated from level l and 1 on a carried one. So the correction is
- *   P W (P^T A P)^-1 W P^T. Aggregates are over-corrected by ocOf(l), as the pool MGPCG's /P_OCH and /P_OC, and native rows
- *   are not. The congruence keeps A_c symmetric positive definite.
+ *   native row) and W is 1 on a carried row and, on a row aggregated from level l, sqrt(ocOf(l)), or sqrt(ocCarryOf(l))
+ *   when a child couples to a row carried at l (the least of its children's). So the correction is P W (P^T A P)^-1 W P^T.
+ *   Aggregates are over-corrected (the pool MGPCG's per-aggregate weights, pressure-mgpcg.ts) and carried rows are not.
+ *   The congruence keeps A_c symmetric positive definite for any positive W.
  * - Smoothers: level 0 runs the staggered block Schwarz over the h rows (bricks, then the blocks
  *   shifted by (4, 0, 4), then the bricks). Levels 1 and up run block red-black Gauss-Seidel in blocks of
  *   side max(2, 8 >> l). Post-smoothing is the adjoint, and carried rows are held at their current
@@ -33,11 +34,11 @@
  *   over 64, its band-equivalent (a native row is 64 h rows' worth: RHS -64 h^2 div).
  * - Deep 16h rows (lane L6, M3c: a DEEP16 page's 16h cells, the old bulk tier's BULK16 rows, uniform-pressure-arena.ts
  *   N_BULKN): carried by L0 to L3 (each level's passes hold them, and their residual is carried with every level's
- *   neighbour terms), and smoothed from L4, where they are the page's own rows (W = 1 into L4, sqrt(OC_C) out of it).
+ *   neighbour terms), and smoothed from L4, where they are the page's own rows (W = 1 into L4, sqrt(OC) out of it; the native aggregates beside them sqrt(OC_CARRY_C) into L3 and L4).
  *   A deep row couples to the deep row below (16, the 16h face) and to the native tiles beside its faces (one 4h
  *   subface each, 1.6). Its residual counts over 4096.
  */
-import { FINE_ORDER, MAX_COARSEST_ROWS, finePasses, ocOf, packCell, unpackCell } from "./pressure-model";
+import { FINE_ORDER, MAX_COARSEST_ROWS, finePasses, ocCarryOf, ocOf, packCell, unpackCell } from "./pressure-model";
 
 type V3 = [number, number, number];
 export interface CompositeRows {
@@ -129,7 +130,12 @@ function coarsen(F: Level): { C: Level; parent: number[] } {
   for (const t of targets) if (!seen.has(t.key)) seen.set(t.key, t);
   const C = level(F.scale + 1, [...seen.values()]);
   const parent = targets.map(t => C.index.get(t.key)!), w = new Float64Array(C.keys.length);
-  targets.forEach((t, i) => { w[parent[i]!] = t.w; });
+  // An aggregate takes the least of its children's W: sqrt(ocCarryOf) for a child coupled to a row carried at F.
+  targets.forEach((t, i) => {
+    const p = parent[i]!; let wi = t.w;
+    if (wi !== 1 && F.nbrs[i]!.some(([j]) => F.carried[j]!)) wi = Math.sqrt(ocCarryOf(F.scale));
+    w[p] = w[p] === 0 ? wi : Math.min(w[p]!, wi);
+  });
   const acc = new Map<string, number>();
   for (let i = 0; i < F.keys.length; i++) {
     const p = parent[i]!; C.diag[p]! += F.diag[i]!;

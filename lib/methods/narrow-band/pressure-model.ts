@@ -25,12 +25,19 @@
  *   0.8 a level, compounding over seven levels: on a captured dam state it
  *   took 10-11 PCG iterations to 0.05 1/s where OC 2 takes 6-7 (lane P,
  *   2026-11-15, docs/plans/nbflip-port/progress-lane-p1.md item 4a).
- *   That holds for the h levels (L0 -> L1 -> L2). From L2 up (the 4h tiles,
- *   OC_C 1.6) OC 2 over-corrects at the free surface: on the calm deep lake
- *   the surface's 4h rows kept 0.16 of their residual after a V-cycle (the
- *   interior 0.04), so about half its steps took a second slot; with OC_C 1.6
- *   one slot met every step, and the dam and awning took no more (lane F1,
- *   2026-12-02, fluid-scratch/lod/f1/handoff.md).
+ *   OC 2 holds on every level except where an aggregate meets a row carried
+ *   past its level (pressure-composite-model.ts: the native 4h rows at L0 and
+ *   L1, the DEEP16 rows at L0 to L3). There the carried row is not
+ *   over-corrected while its aggregated neighbour is, and the seam modes rise
+ *   to the top of the preconditioned spectrum: OC 2 throughout took the calm
+ *   deep lake's top Ritz value from 1.49 to 2.84 (native rows beside DEEP16
+ *   rows). An aggregate with a child coupled to a carried row therefore takes
+ *   OC_CARRY_H (1.7, the h levels) or OC_CARRY_C (1.3, from L2 up). That
+ *   replaced OC_C 1.6 from L2 up (lane F1's, 2026-12-02), which under-corrected
+ *   the deep native interior's smooth modes over L2..L7: on the 128^3 dam
+ *   impact (s45/s54/s60) PCG took 5/7/7 iterations (s60 capped at 8 slots on
+ *   the GPU) and takes 4/5/6, and the deep lake 1/1/2 and takes 1/1/1 (lane
+ *   P4, 2026-12-04, fluid-scratch/lod/p4/handoff.md).
  * - Coarsest level: solved exactly by Gauss-Jordan (Trottenberg, Oosterlee &
  *   Schuller 2001, sec. 2.5; Golub & Van Loan 2013, sec. 4.2). It is the
  *   first level with at most `coarsestRows` rows, capped at MAX_COARSEST_ROWS.
@@ -53,12 +60,16 @@
  *   r - alpha q drifts, as the arena's GCR(1) did: lane P1's finding, 2026-11-15.
  */
 
-/** The over-correction of the h levels' aggregation (L0 -> L1, L1 -> L2). */
+/** The aggregation's over-correction (every level). */
 export const OC = 2;
-/** The over-correction from the 4h tiles up (L2 -> L3 and every coarser level). */
-export const OC_C = 1.6;
-/** A level's aggregation over-correction by its fine level's index. */
-export const ocOf = (fineLevel: number) => (fineLevel < 2 ? OC : OC_C);
+/** An h aggregate's (L0 -> L1, L1 -> L2) with a child coupled to a carried native or DEEP16 row. */
+export const OC_CARRY_H = 1.7;
+/** A 4h-and-up aggregate's (L2 -> L3, L3 -> L4) with a child coupled to a carried DEEP16 row. */
+export const OC_CARRY_C = 1.3;
+/** A level's aggregation over-correction by its fine level's index (this model has no carried rows). */
+export const ocOf = (_fineLevel: number) => OC;
+/** An aggregate's over-correction with a child coupled to a row carried at its fine level. */
+export const ocCarryOf = (fineLevel: number) => (fineLevel < 2 ? OC_CARRY_H : OC_CARRY_C);
 export const MAX_COARSEST_ROWS = 64;
 const AX: readonly (readonly [number, number, number])[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 /** A cell coordinate packed into one number (13 bits an axis, offset so -1 packs). */
