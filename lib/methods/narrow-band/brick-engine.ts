@@ -27,7 +27,7 @@ import { bindGroupLayoutEntries, type BrickDispatch, type BrickKernel, type Bric
 import { type PressureSolver, type PressureSolverFactory, validatePressureSolver } from "./brick-pressure-slot";
 import { brickSetKernels, churnGroups } from "./brick-set.wgsl";
 import { pressureOperatorKernels } from "./pressure-operator.wgsl";
-import { type BrickCensusHold, brickCensusBuffers, brickCensusKernels, brickCensusSchedule, brickTrigCensusSchedule, censusListArgs } from "./brick-census.wgsl";
+import { type BrickCensusHold, type BrickTierCensus, brickCensusBuffers, brickCensusKernels, brickCensusSchedule, brickTrigCensusSchedule, censusListArgs } from "./brick-census.wgsl";
 import { brickResidencyKernels } from "./brick-residency.wgsl";
 import { brickTransferSchedule } from "./brick-transfer.wgsl";
 import { brickCertList, brickRegionHeatSchedule } from "./brick-region-heat.wgsl";
@@ -130,6 +130,9 @@ export interface BrickEngineOptions {
   /** Test and diagnostic only (brick-census.wgsl.ts BrickCensusHold): 4h tiles every census bands and never calms, to
    * force an h region (tests/brick-seam-rest.test.ts). No scene sets it; absent, the schedule's text is unchanged. */
   readonly censusHold?: BrickCensusHold;
+  /** The tier census (brick-census.wgsl.ts BrickTierCensus; scene.fluid.brickTiers.census). Absent: "default", the
+   * schedule's text unchanged. */
+  readonly tierCensus?: BrickTierCensus;
   /** The pressure solver at the slot (brick-abi.md §6.1). */
   readonly solver: PressureSolverFactory;
   /** F's stages (brick-abi.md §6.2; brick-stages.ts). */
@@ -500,7 +503,7 @@ export class BrickEngine {
   }
 
   /** Every placement of one step and the boot, in order (record()'s input). */
-  static scheduleFor(layout: BrickLayout, solver: PressureSolver, stages: BrickStages, boxes: number, mask?: Pick<BrickStaticMaskBinding, "walls">, bodies?: Pick<BrickBodiesBinding, "frame_m" | "h_m" | "openTop" | "density_kg_m3">, sources = false, censusHold?: BrickCensusHold, kSlots = layout.cap.k > 0): BrickStageSchedule {
+  static scheduleFor(layout: BrickLayout, solver: PressureSolver, stages: BrickStages, boxes: number, mask?: Pick<BrickStaticMaskBinding, "walls">, bodies?: Pick<BrickBodiesBinding, "frame_m" | "h_m" | "openTop" | "density_kg_m3">, sources = false, censusHold?: BrickCensusHold, kSlots = layout.cap.k > 0, tierCensus: BrickTierCensus = "default"): BrickStageSchedule {
     const tiered = stages.tiered === true;
     // P's absent-page guard (FAIL.TIER) stays on in both engines: all-h, an absent page is air only because residency
     // keeps it 8 cells from liquid, so a liquid row with a corner there is a residency defect, never air to read.
@@ -569,7 +572,7 @@ export class BrickEngine {
     // census, which needs whole pages (every scene's fluid lattice is, sceneFluidBox) and refuses others. With no
     // census there are no residency records, so such a set stays the boot's (stated: no scene runs one).
     const censused = layout.lattice.every(n => n % 32 === 0) || tiered || !stages.bringUp;
-    const census = (keep: boolean) => censused ? brickCensusSchedule(layout, g1, LIST.C_ALL, LIST.F_ALL, tiered, keep, false, censusHold, frame, mask?.walls) : [];
+    const census = (keep: boolean) => censused ? brickCensusSchedule(layout, g1, LIST.C_ALL, LIST.F_ALL, tiered, keep, false, censusHold, frame, mask?.walls, tierCensus) : [];
     // The real D (brick-region-heat.wgsl.ts), tiered only: the heat and spread after censusBegin (the head's deep runs
     // in censusCoarse), the WARM promotion in setTransferList (cfg.w = 1), the certificate after the transfer. Its
     // pressureDelta is lane P's PDELTA where the solver publishes it (pmgC), else +Inf.
@@ -583,7 +586,7 @@ export class BrickEngine {
       { kernel: k.certFine, dispatch: { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.X8 } },
       { kernel: k.certError, dispatch: { indirect: ARGS.PER_LIST * brickCertList() + ARGS.X8 }, w: 1 },
     ]; })() : [];
-    const headCensus = (): BrickPlacement[] => { const c = censused ? brickCensusSchedule(layout, g1, LIST.C_ALL, LIST.F_ALL, tiered, true, heat !== undefined, censusHold, frame, mask?.walls) : []; return heat ? [c[0]!, ...heat.head, ...c.slice(1)] : c; };
+    const headCensus = (): BrickPlacement[] => { const c = censused ? brickCensusSchedule(layout, g1, LIST.C_ALL, LIST.F_ALL, tiered, true, heat !== undefined, censusHold, frame, mask?.walls, tierCensus) : []; return heat ? [c[0]!, ...heat.head, ...c.slice(1)] : c; };
     const transfer = brickTransferSchedule(layout, g1, LIST.C_ALL).map(p => (heat && p.kernel.label === "setTransferList" ? { ...p, w: 1 } : p));
     const want: BrickPlacement[] = tiered ? [{ kernel: brickCensusKernels(layout).censusWant, dispatch: censusListArgs(LIST.C_ALL, "X8") }] : [];
     const churnClear: BrickPlacement = { kernel: set.stepEnd, dispatch: direct(1), z: 1 };
@@ -627,7 +630,7 @@ export class BrickEngine {
     const bootHead = tiered ? [...resolveHead, ...census(false), ...update(0), ...tail, bootPhi, ...lists(2), ...want, ...commit] : census(false);
     // The first frame's projected half kick (BrickStages.kick, the old host's kickMixedFrame): F's force, the solve,
     // F's after; with F's seed, a TRIG-only census of the kicked state (brickTrigCensusSchedule), then the seed.
-    const trigCensus = censused ? brickTrigCensusSchedule(layout, g1, LIST.C_ALL, LIST.F_ALL, tiered, censusHold, frame, mask?.walls) : [];
+    const trigCensus = censused ? brickTrigCensusSchedule(layout, g1, LIST.C_ALL, LIST.F_ALL, tiered, censusHold, frame, mask?.walls, tierCensus) : [];
     // The kick has no last frame, so its seam heads (rowsF's poHeadS: the start's tangential slope) start from the
     // cold prolongation; like the old arena's encodeSolve(kick), it re-solves BRICK_KICK_RESOLVES times from its own
     // pressure (each solve leaves the rows WARM, so the next starts from X), before F's after reads the projection.
@@ -685,14 +688,14 @@ export class BrickEngine {
     if (initial.length + boot.pages.length > layout.cap.f) throw new Error(`Brick engine: the boot's ${initial.length} bricks and ${boot.pages.length} page-only candidates overrun its candidate list (scene.fluid.brickPools.f = ${layout.cap.f})`);
     // boxes < 0 names the page table (bootPhi cfg.w = 1).
     const boxes = options.initial ? -1 : options.liquid.length;
-    const schedule = BrickEngine.scheduleFor(layout, solver, stages, boxes, deferred ? undefined : mask, options.bodies, options.sources !== undefined || options.liveDrops === true, options.censusHold, kPlain);
+    const schedule = BrickEngine.scheduleFor(layout, solver, stages, boxes, deferred ? undefined : mask, options.bodies, options.sources !== undefined || options.liveDrops === true, options.censusHold, kPlain, options.tierCensus);
     // The statics variant of a deferred engine: its own stages and a solver with the cuts, over the same buffers (the
     // boot is the plain one's; only part 1 and part 2 are ever recorded from it).
     let armed: { stages: BrickStages; schedule: BrickStageSchedule; solver: PressureSolver } | undefined;
     if (deferred) {
       const s2 = stagesFor(true), p2 = solverFor();
       validateBrickStages(s2); validatePressureSolver(p2);
-      const statics = BrickEngine.scheduleFor(layout, p2, s2, boxes, mask, options.bodies, options.sources !== undefined || options.liveDrops === true, options.censusHold);
+      const statics = BrickEngine.scheduleFor(layout, p2, s2, boxes, mask, options.bodies, options.sources !== undefined || options.liveDrops === true, options.censusHold, undefined, options.tierCensus);
       // A kernel the variants share in text (label, entry, bindings, code) is the plain one's: one pipeline, compiled once.
       const text = (k: BrickKernel) => `${k.label}\n${k.entry}\n${JSON.stringify(k.bindings)}\n${k.code}`;
       const plainKernels = new Map([...schedule.boot, ...schedule.part1, ...schedule.part2].map(p => [text(p.kernel), p.kernel]));

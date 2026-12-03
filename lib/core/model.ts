@@ -454,8 +454,12 @@ export interface SceneDescription {
      * its box on x and z, in 32-cell pages a side (BRICK_OPEN_WORLD_MARGIN
      * when absent). Liquid that reaches the margin's outer brick layer
      * latches FAIL.REACH: a scene whose liquid spreads farther authors it.
+     * census: the tier census (brick-census.wgsl.ts BrickTierCensus), "default"
+     * when absent. "splash" keeps h only where the surface is thin or tightly
+     * curved (faster, a smoother 4h surface elsewhere); "splashActive" also
+     * keeps the particle-held tiles of active (not calm) surface h.
      */
-    brickTiers?: { particleBandDepth?: number; openTopHeadroom?: number; openWorldMargin?: number };
+    brickTiers?: { particleBandDepth?: number; openTopHeadroom?: number; openWorldMargin?: number; census?: "default" | "splash" | "splashActive" };
     /**
      * Brick engine: automatic detail (brick-detail-regions.ts). A nested detail engine at h / factor runs on the
      * parent's 4h tiles whose surface deforms fastest (a splash's crown, a sheet breaking up), chosen every step,
@@ -819,6 +823,8 @@ export function validateScene(scene: SceneDescription): string[] {
   if (tiers?.start !== undefined && tiers.start !== "h" && tiers.start !== "4h" && tiers.start !== "census") errors.push("fluid.tiers.start must be \"h\", \"4h\" or \"census\"");
   const bandDepth = scene.fluid?.brickTiers?.particleBandDepth;
   if (bandDepth !== undefined && !(Number.isFinite(bandDepth) && bandDepth >= 2 && bandDepth <= 4)) errors.push("fluid.brickTiers.particleBandDepth must be in [2, 4] cells");
+  const tierCensus = scene.fluid?.brickTiers?.census;
+  if (tierCensus !== undefined && !["default", "splash", "splashActive"].includes(tierCensus)) errors.push("fluid.brickTiers.census must be \"default\", \"splash\" or \"splashActive\"");
   const margin = scene.fluid?.brickTiers?.openWorldMargin;
   if (margin !== undefined && !(Number.isInteger(margin) && margin >= 1 && margin <= 64)) errors.push("fluid.brickTiers.openWorldMargin must be whole pages in [1, 64]");
   const headroom = scene.fluid?.brickTiers?.openTopHeadroom;

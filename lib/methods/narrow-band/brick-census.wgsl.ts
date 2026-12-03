@@ -1291,10 +1291,25 @@ fn ncCalm(t:vec3i,s:u32,i:u32)->bool{
  * tank's deep liquid: its seams). No scene sets it; absent, the census's text is unchanged (the dam's hashes). */
 export interface BrickCensusHold { readonly lo: readonly [number, number, number]; readonly hi: readonly [number, number, number] }
 
+/** The tier census (scene.fluid.brickTiers.census; lane E1/E2, 2026-12-04). "default": today's census. "splash": a
+ * crossing tile is required only where it is thin (the thin trigger) or curved at R < 4h (|div n| of the tile normals
+ * 4h apart > 2), and a coupled particle's join bands only a source's own tiles, so the h band follows the splash and
+ * the rest of the surface is 4h (high-resolution-dam-break: median step 28.6 -> 17.4 ms, a smoother surface). "splashActive":
+ * the same required set, and the join is dropped only on a tile R2 calls calm (ncCalm, cdQuietCurve, no thin or fast
+ * shape trigger) that the set does not require: particle-held tiles on active surface stay h. It measured as the default
+ * there (28.9 ms, the same look): R2 demotes a calm band tile whatever its join, so the join holds little but active
+ * surface (2026-12-04: of the 64^3 probe's joined tiles the set does not require, 10-40% calm). Tiered engines only
+ * (all-h, every tile is h); "default" leaves the census's text unchanged. */
+export type BrickTierCensus = "default" | "splash" | "splashActive";
+export const BRICK_TIER_CENSUS: readonly BrickTierCensus[] = ["default", "splash", "splashActive"];
+
 /** `statics`: the static mask's walls (brick-static-need.wgsl.ts's need rule runs; tiered, a static K slot is the
  * rule's, not a latch). */
-export function brickCensusKernels(L: BrickLayout, opt: { readonly tiered?: boolean; readonly hold?: BrickCensusHold; readonly bodies?: BrickBodiesFrame; readonly statics?: BrickStaticWalls; readonly run?: boolean } = {}) {
+export function brickCensusKernels(L: BrickLayout, opt: { readonly tiered?: boolean; readonly hold?: BrickCensusHold; readonly bodies?: BrickBodiesFrame; readonly statics?: BrickStaticWalls; readonly run?: boolean; readonly tierCensus?: BrickTierCensus } = {}) {
   const tiered = opt.tiered ?? true, hold = opt.hold, bodies = opt.bodies, statics = opt.statics !== undefined;
+  const tc = opt.tierCensus ?? "default";
+  if (!BRICK_TIER_CENSUS.includes(tc)) throw new Error(`setCensus: unknown tier census "${String(tc)}" (one of ${BRICK_TIER_CENSUS.join(", ")})`);
+  const splash = tiered && tc !== "default", splashActive = splash && tc === "splashActive";
   if (hold && hold.lo.some((v, a) => !Number.isInteger(v) || !Number.isInteger(hold.hi[a]) || v < 0 || v >= hold.hi[a]! || hold.hi[a]! > L.lattice[a]! / 4)) throw new Error(`setCensus: the hold [${hold.lo.join(",")}] .. [${hold.hi.join(",")}] is not a non-empty box of whole tiles in the lattice`);
   if (L.lattice.some(n => n % 32 !== 0)) throw new Error(`setCensus: the lattice ${L.lattice.join("x")} is not whole pages (32 cells an axis)`);
   // BULK16 (B slots) is M3: a pool may be authored, but a live B slot fails on the GPU (censusBegin, LIVE_B).
@@ -1747,7 +1762,37 @@ var<workgroup> wgReq:array<atomic<u32>,2>;
 var<workgroup> wgMov:array<atomic<u32>,2>;
 var<workgroup> wgRequired:atomic<u32>;
 var<workgroup> wgGo:u32;
-fn ciTile(cs:u32,i:u32,lane:u32){
+${splash ? `// The splash census (BrickTierCensus): the required set, apart from the heat's triggers (bits 16..21 unchanged), is a
+// crossing tile that is thin (the thin trigger, thickness < 4h from the 4h corner depths) or curved at R < 4h (|div n|
+// of the tile mean normals 4h apart > 2, 8h/R on a ball). A source tile keeps its own required bit.
+fn ncSplashNormal(q:vec3i)->vec4f{
+  if(!nbTileInLattice(q)){return vec4f(0.0);}
+  let s=ncPageSlot(q>>vec3u(3u));if(s==NB_NONE){return vec4f(0.0);}
+  let i=ncTileLocal(q);
+  if((ncW1(s,i)&NC_CROSSES)==0u){return vec4f(0.0);}
+  if(nbTileH(s,i)){let w=census[NC_S*s+${CENSUS.VOL}u+i];if(w==0u){return vec4f(0.0);}return unpack4x8snorm(w);}
+  var v:array<f32,8>;
+  for(var k=0u;k<8u;k++){v[k]=ncLoadCorner(4*q+4*vec3i(ncCorner(k,2u)));}
+  let g=vec3f(v[1]+v[3]+v[5]+v[7]-v[0]-v[2]-v[4]-v[6],v[2]+v[3]+v[6]+v[7]-v[0]-v[1]-v[4]-v[5],v[4]+v[5]+v[6]+v[7]-v[0]-v[1]-v[2]-v[3]);
+  let m=length(g);if(!(m>0.0)){return vec4f(0.0);}
+  return vec4f(g/m,1.0);
+}
+fn ncSplashCurved(t:vec3i)->bool{
+  let n0=ncSplashNormal(t);if(n0.w<0.5){return false;}
+  var div=0.0;
+  for(var a=0u;a<3u;a++){
+    var e=vec3i(0);e[a]=1;let lo=ncSplashNormal(t-e);let hi=ncSplashNormal(t+e);
+    if(lo.w>0.5&&hi.w>0.5){div+=0.5*(hi[a]-lo[a]);}
+    else if(hi.w>0.5){div+=hi[a]-n0[a];}
+    else if(lo.w>0.5){div+=n0[a]-lo[a];}
+  }
+  return abs(div)>2.0;
+}
+fn ncSplashRequired(t:vec3i,w1:u32)->u32{
+  let req=(w1&NC_CROSSES)!=0u&&(((w1&ncTriggerBit(NC_THIN_K))!=0u)||ncSplashCurved(t));
+  return (w1&~NC_REQUIRED)|select(0u,NC_REQUIRED,req||(((w1&NC_REQUIRED)!=0u)&&nbSourceTile(t)));
+}
+` : ""}fn ciTile(cs:u32,i:u32,lane:u32){
   let o=NC_S*cs;let t=xTileOf(cs,i);
   if(!nbTileInLattice(t)){return;}
   let keys=ncKeys(cs,i);let own=vec2u(ncW0(cs,i),ncW1(cs,i));
@@ -1756,7 +1801,7 @@ fn ciTile(cs:u32,i:u32,lane:u32){
   // F's M4): with them the required bit, which is theirs. An unresolved inflow (inflowNeedsFine) keeps its criteria,
   // so thin moving liquid can also heat and seed particles.
   if(((w1>>16u)&63u)!=0u&&!nbInflowNeedsFine()&&nbSourceTile(t)){w1&=~((63u<<16u)|NC_REQUIRED);}
-  census[o+${CENSUS.FIN}u+i]=w1;
+${splash ? "  w1=ncSplashRequired(t,w1);\n" : ""}  census[o+${CENSUS.FIN}u+i]=w1;
   if(ncMovingTile(w1,keys)){atomicOr(&wgMov[lane>>5u],1u<<(i&31u));}
   // publishImportance: the crossing cells and gap of a tile seed decide only if it is required.
   let required=(w1&NC_REQUIRED)!=0u;let crossing=(w1&NC_CROSSES)!=0u;
@@ -1952,7 +1997,17 @@ fn cdQuietCurve(t:vec3i,cs:u32,i:u32)->bool{
   let curve=!nbTileH(cs,i)||w==0u||abs(div)/3.0<=${UNIFORM_TILE_UPDATE_BUDGET_H};
   return curve&&ncDt()*r/(4.0*ncH())<=${UNIFORM_TILE_UPDATE_BUDGET_H};
 }
-fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
+${splashActive ? `// R2's calm test (the demotion below): at a tiered head, not a source tile, no thin trigger, no shape trigger on a fast
+// tile, ncCalm and cdQuietCurve. cdJoinCalm: a tile the splash census does not require, calm (r2 1) or not (r2 2).
+fn cdR2Calm(t:vec3i,cs:u32,i:u32,head:bool,sourceTile:bool)->bool{
+  let f=ncFin(cs,i);
+  return head&&!sourceTile&&(f&ncTriggerBit(NC_THIN_K))==0u&&((f&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i)&&cdQuietCurve(t,cs,i);
+}
+fn cdJoinCalm(t:vec3i,cs:u32,i:u32,head:bool,sourceTile:bool,r2:ptr<function,u32>)->bool{
+  if((ncFin(cs,i)&NC_REQUIRED)!=0u){return false;}
+  let c=cdR2Calm(t,cs,i,head,sourceTile);*r2=select(2u,1u,c);return c;
+}
+` : ""}fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
   let t=xTileOf(cs,i);
   // A tile past the box (a lattice padded to whole pages past the container's walls) is no tile, as one past the
   // lattice: it never bands, so no ring brick lies more than a brick past the walls (uCache's window, 0x55430001).
@@ -1974,12 +2029,13 @@ fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
   let joined=ncJoined(t)||source;let word=i>>5u;let bit=1u<<(i&31u);
   // decideTile (l.2849): a deep COLD tile keeps the last census's decision and its static bit (a join or a source
   // still bands it); every other tile clears both, its band sets CC_DECIDED and its join CC_STATIC.
-  var band=false;
+  var band=false;${splashActive ? "var r2=0u;" : ""}
   if(head&&!joined&&census[rgAt(cs,rgOfTile(i))+RG_DEEP]!=0u){
     band=(census[o+${CENSUS.DEC}u+word]&bit)!=0u;
     if((census[o+${CENSUS.STAT}u+word]&bit)!=0u){atomicOr(&wgStat[lane>>5u],bit);}
   }else{
-    band=ncDecide(t,joined,ncFin(cs,i),ncKeys(cs,i),reach);
+${splash ? `    // The splash census: a coupled particle's join is no tier reason ${splashActive ? "on a calm tile the required set does not hold (R2's\n    // calm test, cdR2Calm, taken here for such a tile and reused below)" : "but a source's (its tile's particles retire\n    // as R2's demotions retire them)"}.
+` : ""}    band=ncDecide(t,${splashActive ? "joined&&!cdJoinCalm(t,cs,i,head,sourceTile,&r2)" : splash ? "source||(joined&&sourceTile)" : "joined"},ncFin(cs,i),ncKeys(cs,i),reach);
     if(joined){atomicOr(&wgStat[lane>>5u],bit);}
   }
   // R2: a calm band tile is 4h (ncCalm), on the certificate's error alone: no keep from a join, heat or the band. Only at a tiered head
@@ -2007,8 +2063,8 @@ fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
   // a joined source tile too: the nozzle's tiles are joined once its plug has filled them, and while 4h they hold no
   // particles, so the stream's lip at the nozzle went 4h (8-11 of the pour's 454 nozzle tiles at every step; 0 now).
   // And an h tile is calm only where its 4h-scale curvature keeps its volume within the budget (ncCurveShift).
-  if(band&&head&&!sourceTile&&(ncFin(cs,i)&ncTriggerBit(NC_THIN_K))==0u&&((ncFin(cs,i)&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i)
-     &&cdQuietCurve(t,cs,i)){
+  if(${splashActive ? "band&&(r2==1u||(r2==0u&&cdR2Calm(t,cs,i,head,sourceTile)))" : `band&&head&&!sourceTile&&(ncFin(cs,i)&ncTriggerBit(NC_THIN_K))==0u&&((ncFin(cs,i)&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i)
+     &&cdQuietCurve(t,cs,i)`}){
     atomicOr(&wgCalm[lane>>5u],bit);
     let known=census[o+${CENSUS.CALM_KEY}u+(i>>6u)]==nbCRec(cs,NB_REC_KEY)+1u;
     toCoarse=!nbTileH(cs,i)||(known&&(census[o+${CENSUS.CALM}u+word]&bit)!=0u);
@@ -2274,9 +2330,9 @@ export function brickCensusRun(): boolean {
  * workgroups a brick) and the C passes censusCoarse, censusImportance and censusDecide list cAll's (eight a page). */
 /** `heat`: the real D runs (brick-region-heat.wgsl.ts's regionHeat and regionSpread before censusCoarse): the head's
  * deep pass and decide's deep keep and activity heat. Without it D = 0 (the census alone, as the frozen passes). */
-export function brickCensusSchedule(L: BrickLayout, list: (k: number, g: "G1") => { indirect: number }, cAll: number = LIST.C_ALL, fAll: number = LIST.F_ALL, tiered = true, keep = false, heat = false, hold?: BrickCensusHold, bodies?: BrickBodiesFrame, statics?: BrickStaticWalls) {
+export function brickCensusSchedule(L: BrickLayout, list: (k: number, g: "G1") => { indirect: number }, cAll: number = LIST.C_ALL, fAll: number = LIST.F_ALL, tiered = true, keep = false, heat = false, hold?: BrickCensusHold, bodies?: BrickBodiesFrame, statics?: BrickStaticWalls, tierCensus: BrickTierCensus = "default") {
   const replay = tiered && keep && heat, run = replay && cAll === LIST.C_ALL && brickCensusRun();
-  const c = brickCensusKernels(L, { tiered, ...(hold ? { hold } : {}), ...(bodies ? { bodies } : {}), ...(statics ? { statics } : {}), ...(run ? { run } : {}) });
+  const c = brickCensusKernels(L, { tiered, ...(hold ? { hold } : {}), ...(bodies ? { bodies } : {}), ...(statics ? { statics } : {}), ...(run ? { run } : {}), ...(tierCensus !== "default" ? { tierCensus } : {}) });
   // The census cut (lane H2): at such a head the five page passes take C_RUN (censusRun, after the head's class changes).
   const slabs = censusListArgs(cAll, "X8"), pages = run ? censusListArgs(LIST.C_RUN, "X8") : slabs;
   return [
@@ -2300,10 +2356,10 @@ export function brickCensusSchedule(L: BrickLayout, list: (k: number, g: "G1") =
 /** The TRIG-only census (the boot's, after the kick, before F's seed): censusBegin through censusImportance as
  * brickCensusSchedule, then censusDecide with cfg.z = 2: TRIG (and CENSUS_TRIGGERED) alone. No band decision, no
  * WANT word, no candidate, no keep mark. */
-export function brickTrigCensusSchedule(L: BrickLayout, list: (k: number, g: "G1") => { indirect: number }, cAll: number = LIST.C_ALL, fAll: number = LIST.F_ALL, tiered = true, hold?: BrickCensusHold, bodies?: BrickBodiesFrame, statics?: BrickStaticWalls) {
+export function brickTrigCensusSchedule(L: BrickLayout, list: (k: number, g: "G1") => { indirect: number }, cAll: number = LIST.C_ALL, fAll: number = LIST.F_ALL, tiered = true, hold?: BrickCensusHold, bodies?: BrickBodiesFrame, statics?: BrickStaticWalls, tierCensus: BrickTierCensus = "default") {
   // With statics the census's text drops its static-K latches (a boot's cut K slots are the rule's), but the TRIG-only
   // census decides no band, so it promotes none: the need rule's two passes are left out.
-  return brickCensusSchedule(L, list, cAll, fAll, tiered, false, false, hold, bodies, statics).filter(p => !p.kernel.label.startsWith("censusStatic"))
+  return brickCensusSchedule(L, list, cAll, fAll, tiered, false, false, hold, bodies, statics, tierCensus).filter(p => !p.kernel.label.startsWith("censusStatic"))
     .map(p => (p.kernel.label === "censusDecide" ? { ...p, z: 2, w: 0 } : p));
 }
 /** The indirect word of list k's triple g (as brick-engine.ts places it). */

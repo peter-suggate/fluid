@@ -22,6 +22,7 @@ import { H, type BrickCapacities } from "./brick-abi";
 import { nbfVelocitySupported } from "./velocity-formulas.wgsl";
 import { brickRigidBodyGaps } from "./bodies-host";
 import type { BrickInitialPhi, BrickLiquidBox, Vec3 } from "./brick-engine";
+import type { BrickTierCensus } from "./brick-census.wgsl";
 import { BRICK_STATIC_EDIT_K, brickStaticCutBricks, brickStaticMask } from "./brick-static.wgsl";
 import type { SolidOccupancyMask } from "../../core/solid-occupancy-mask";
 import { bootParticleCount, brickInitialForm, brickInitialVelocity } from "./brick-initial";
@@ -63,6 +64,8 @@ export interface BrickSceneSetup {
   readonly capacities: BrickCapacities;
   /** The particle band's depth in cells (scene.fluid.brickTiers.particleBandDepth, 3 when absent). */
   readonly particleBandDepth: number;
+  /** The tier census (scene.fluid.brickTiers.census; brick-census.wgsl.ts BrickTierCensus); absent, "default". */
+  readonly tierCensus?: BrickTierCensus;
   /** Initial liquid in cells, the closed form (closed-wall faces continued through the wall) ... */
   readonly liquid: readonly BrickLiquidBox[];
   /** ... or the page table of the old engine's t = 0 φ (brick-initial.ts; `liquid` then empty). */
@@ -187,7 +190,7 @@ export function brickSceneSetup(scene: SceneDescription, values: Readonly<Record
     gaps,
     setup: {
       sceneId: id, lattice: L, ...(box ? { box: [box[0]!, box[1]!, box[2]!] as Vec3 } : {}), ...(openTop ? { openTop: true as const } : {}), farPhi, h_m: hs[0]!, dt_s: dt!, gravity_mps2: [g.x, g.y, g.z], density_kg_m3: f.density_kg_m3, viscosity_Pa_s: f.dynamicViscosity_Pa_s, surfaceTension_N_m: f.surfaceTension_N_m,
-      capacities: { f: p.f, c: p.c, b: p.b, k, particles: p.particles, ...("t" in p && p.t !== undefined ? { t: p.t } : {}) }, particleBandDepth: band,
+      capacities: { f: p.f, c: p.c, b: p.b, k, particles: p.particles, ...("t" in p && p.t !== undefined ? { t: p.t } : {}) }, particleBandDepth: band, ...(f.brickTiers?.census !== undefined && f.brickTiers.census !== "default" ? { tierCensus: f.brickTiers.census } : {}),
       liquid: start.liquid, initial: start.initial, initialVelocity: brickInitialVelocity(scene, L, B), bootBricks: start.bricks, bootPages: start.pages, origin_m,
       ...(cells.some((v, a) => v !== L[a]) ? { presentCells: [cells[0]!, cells[1]!, cells[2]!] as Vec3 } : {}),
       ...(sources ? { sources } : {}),
