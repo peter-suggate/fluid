@@ -29,7 +29,7 @@ test("GPU PCSS blocker search preserves every weighted bilinear receiver texel",
       const receiver=device.createShaderModule({code:`${definitions}
 struct Uniforms{container:vec4f}struct Dry{tuningRays0:vec4f,tuningRays1:vec4f}
 struct RasterSpot{positionNear:vec4f,directionTan:vec4f,rangeRadiusIndex:vec4f}
-struct Lighting{control:vec4u,farCenterExtent:vec4f,depthCell:vec4f,sun:vec4f,spots:array<RasterSpot,1>}
+struct Lighting{control:vec4u,farCenterExtent:vec4f,depthCell:vec4f,sun:vec4f,spots:array<RasterSpot,1>,lightSlots:array<vec4u,1>}
 var<private> uniforms:Uniforms;var<private> dry:Dry;var<private> rasterLighting:Lighting;
 @group(0) @binding(1) var rasterSunDepth:texture_depth_2d_array;
 @group(0) @binding(2) var<storage,read_write> result:vec4f;
