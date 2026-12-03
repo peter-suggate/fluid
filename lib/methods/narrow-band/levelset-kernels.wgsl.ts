@@ -42,6 +42,32 @@ import { brickSourceWGSL } from "./brick-source.wgsl";
 import { BRICK_SOLID_LEVEL_SET_WGSL, BRICK_SOLID_RESOLVE_WGSL, brickLevelSetDeferWGSL, brickPhiSolidWGSL, LADVECT_HEAD_WGSL } from "./brick-solid-walk.wgsl";
 import { brickStaticWGSL, type BrickStaticWalls } from "./brick-static.wgsl";
 
+/** lAdvect's entry per list (lane V1; brick-abi.ts LIST.F_H, F_HS, F_HC), each vertex's text lAdvect's:
+ * - "full", lAdvect over F_H: its head's count and slot reads swapped from F_ALL;
+ * - "copy", lAdvectS over F_HS: lAdvect's lanes, a vertex inside the box left (lAdvectP's);
+ * - "trace", lAdvectP over F_HS's X8: the brick's vertices inside the box (an axis's range max(-o, 0) ..
+ *   min(box - o, 7)) packed 64 lanes a workgroup, the brick's eighth k from vertex 64 k;
+ * - "corners", lAdvectC over F_HC: 64 lanes, eight bricks a workgroup, lane k & 7 the tile corner
+ *   4 (k & 1, k >> 1 & 1, k >> 2 & 1).
+ * Each swap is checked to hit exactly once. */
+function lAdvectHead(code: string, mode: "full" | "copy" | "trace" | "corners"): string {
+  const once = (c: string, from: string | RegExp, to: string) => {
+    const m = typeof from === "string" ? c.split(from).length - 1 : (c.match(new RegExp(from, "g")) ?? []).length;
+    if (m !== 1) throw new Error(`lAdvect: ${String(from).slice(0, 48)} occurs ${m} times`);
+    return c.replace(from, () => to);
+  };
+  const head = /let g8=nbGroup\(wid\);let g=g8>>3u;let half=g8&7u;if\(g>=nbListCount\(NB_LIST_F_ALL\)\|\|half>=2u\)\{return;\}\n let slot=nbListSlot\(NB_LIST_F_ALL,g\);/;
+  const lanes = "let l=lid+256u*half;let v=o+nbLocalCoord(l);";
+  const entry = "@compute @workgroup_size(256) fn lAdvect(";
+  const listHead = (list: string, halves: string) => `let g8=nbGroup(wid);let g=g8>>3u;let half=g8&7u;if(g>=nbListCount(NB_LIST_${list})${halves}){return;}\n let slot=nbListSlot(NB_LIST_${list},g);`;
+  if (mode === "full") return once(code, head, listHead("F_H", "||half>=2u"));
+  if (mode === "copy") return once(once(once(code, entry, "@compute @workgroup_size(256) fn lAdvectS("), head, listHead("F_HS", "||half>=2u")), lanes, `${lanes}if(lVertexIn(v)){return;}`);
+  if (mode === "trace") return once(once(once(code, entry, "@compute @workgroup_size(64) fn lAdvectP("), head, listHead("F_HS", "")), lanes,
+    "let s0=max(-o,vec3i(0));let sn=max(min(NB_WALL_BOX-o+vec3i(1),vec3i(8))-s0,vec3i(0));let si=lid+64u*half;if(i32(si)>=sn.x*sn.y*sn.z){return;}\n let sr=vec3i(i32(si)%sn.x,(i32(si)/sn.x)%sn.y,i32(si)/(sn.x*sn.y));let l=nbLocal(s0+sr);let v=o+nbLocalCoord(l);");
+  let c = once(code, entry, "@compute @workgroup_size(64) fn lAdvectC(");
+  c = once(c, head, "let g=8u*nbGroup(wid)+(lid>>3u);if(g>=nbListCount(NB_LIST_F_HC)){return;}\n let slot=nbListSlot(NB_LIST_F_HC,g);");
+  return once(c, "let l=lid+256u*half;", "let l=4u*((lid&1u)|(((lid>>1u)&1u)<<3u)|(((lid>>2u)&1u)<<6u));");
+}
 const LS_SET_WGSL = /* wgsl */`
 // Only F's own vertices (fgVertexOwned: tiered, a vertex with a 4h-owned incident tile is its tile's interpolant).
 fn lSetPhi(base:u32,slot:u32,l:u32,value:f32){
@@ -269,7 +295,17 @@ fn lAdvected(v:vec3i,dt:f32,h:vec3f)->f32{
 }`;
   // Statics (lane E, brick-solid-walk.wgsl.ts): lAdvect skips the NEAR_SOLID bricks, which phiSolid advects with
   // lAdvect's text, the trace walked and a buried vertex kept.
-  const lAdvect = k("lAdvect", lAdvectBindings, statics ? BRICK_SOLID_LEVEL_SET_WGSL + brickLevelSetDeferWGSL(lAdvectCode) : lAdvectCode);
+  // Tiered, lAdvect runs over F_H, lAdvectS and lAdvectP over F_HS and lAdvectC over F_HC (brick-abi.ts LIST.F_H;
+  // lane V1, lAdvectHead): every other brick owns no vertex; an F_HC brick owns at most the tile corners an h-owned
+  // tile below touches, so lAdvectC traces only its eight corners, eight bricks a workgroup, in place of 512 ownership
+  // walks and a 256-lane workgroup held by a few traces; a skirt brick's traces (its box-plane vertices) are packed
+  // into one workgroup, not spread one a SIMD group over two (0.5 ms of lAdvect's 1.7 on the dam's impact window).
+  // The vertex's text is lAdvect's. phiSolid stays on F_ALL.
+  const lAdvectText = statics ? BRICK_SOLID_LEVEL_SET_WGSL + brickLevelSetDeferWGSL(lAdvectCode) : lAdvectCode;
+  const lAdvect = k("lAdvect", lAdvectBindings, F.tiered ? lAdvectHead(lAdvectText, "full") : lAdvectText);
+  const lAdvectS = F.tiered ? k("lAdvectS", lAdvectBindings, lAdvectHead(lAdvectText, "copy")) : undefined;
+  const lAdvectP = F.tiered ? k("lAdvectP", lAdvectBindings, lAdvectHead(lAdvectText, "trace")) : undefined;
+  const lAdvectC = F.tiered ? k("lAdvectC", lAdvectBindings, lAdvectHead(lAdvectText, "corners")) : undefined;
   const phiSolid = statics ? k("phiSolid", lAdvectBindings, BRICK_SOLID_LEVEL_SET_WGSL + brickPhiSolidWGSL(lAdvectCode)) : undefined;
 
   const lSplat = k("lSplat", [CFG, FB.set, FB.dir, FB.partsRO, FB.fcell], [FG_SLOT_WGSL, FG_FCELL_WGSL].join("\n") + nbfPhiUnionWGSL.replace(/[\s\S]*?(fn nbfNearestKey)/, "$1").replace(/fn nbfErasure[\s\S]*/, "") + /* wgsl */`
@@ -961,5 +997,5 @@ fn lwView(v:vec3i,own:f32)->f32{
   lSetPhi(NB_PHI_F_PHI1,slot,l,view);
  }
 }`) : undefined;
-  return { lInit, lAdvect, ...(phiSolid ? { phiSolid } : {}), lSplat, lUnion, lTiles, lDilate, lDilateC, lClear, lNear, lDistance, lPublish, lResolve, lResolveD, ...(lWall ? { lWall } : {}) };
+  return { lInit, lAdvect, ...(lAdvectC ? { lAdvectS, lAdvectP, lAdvectC } : {}), ...(phiSolid ? { phiSolid } : {}), lSplat, lUnion, lTiles, lDilate, lDilateC, lClear, lNear, lDistance, lPublish, lResolve, lResolveD, ...(lWall ? { lWall } : {}) };
 }

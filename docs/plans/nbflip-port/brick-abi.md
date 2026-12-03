@@ -807,8 +807,11 @@ Lists live in `set` at `LIST[k]`, each `LIST_CAP[k]` words of slots, with the co
 | 15 | `C_LEAVE` | C | (`setUpdate`) |
 | 16 | `B_ALL` | B | live B slots (M3) |
 | 17 | `F_ACT` | F | `ACT` `NOW | PREV` (and, at the head, entering bricks) |
-| 18–23 | reserved, F | | |
-| 24–29 | reserved, P | | |
+| 18–24 | C lists (`C_ACT` … `C_RUN`: brick-abi.ts) | C | |
+| 25 | `F_H` | F | tiered: an h-owned tile (`MASK` bits 0–7) or a page with no C slot: `lAdvect` (lane V1) |
+| 26 | `F_HS` | F | tiered: else a tile past the box: `lAdvectS` (vertices past the box), `lAdvectP` (inside it, packed) |
+| 27 | `F_HC` | F | tiered: else an h-owned tile among the 19 below and behind: `lAdvectC`, the brick's 8 tile corners |
+| 28–29 | reserved, P | | |
 | 30–31 | reserved, E | | |
 
 A list over F and C at once (`phiAdvect`'s "the tier comes from the list entry") is launched over

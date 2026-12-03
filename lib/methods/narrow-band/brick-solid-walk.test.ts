@@ -40,10 +40,12 @@ test("brick solid walk: pSolid and phiSolid join F's stage set only with statics
     const solid = on.move.find(p => p.kernel.label === "pSolid")!, pmove = on.move.find(p => p.kernel.label === "pMove")!;
     assert.deepEqual(solid.dispatch, pmove.dispatch, "pSolid dispatches over the records' arguments, as pMove");
     const ls = on.levelSet.map(p => p.kernel.label);
-    assert.equal(ls[ls.indexOf("lAdvect") + 1], "phiSolid", "phiSolid follows lAdvect");
+    // Tiered, lAdvect's list placements (lAdvect, lAdvectS, lAdvectP, lAdvectC: brick-abi.ts LIST.F_H) come first.
+    const advect = tiered ? "lAdvectC" : "lAdvect";
+    assert.equal(ls[ls.indexOf(advect) + 1], "phiSolid", "phiSolid follows lAdvect");
     // Two workgroups a brick (a vertex a lane), as lAdvect: F_ALL's X8, the halves its first two (LADVECT_HEAD_WGSL).
     assert.deepEqual(on.levelSet.find(p => p.kernel.label === "phiSolid")!.dispatch, { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.X8 }, "phiSolid runs over F_ALL (its NEAR_SOLID bricks and the far vertices)");
-    assert.deepEqual(on.levelSet.find(p => p.kernel.label === "lAdvect")!.dispatch, { indirect: ARGS.PER_LIST * LIST.F_ALL + ARGS.X8 }, "lAdvect runs over F_ALL's X8");
+    assert.deepEqual(on.levelSet.find(p => p.kernel.label === "lAdvect")!.dispatch, { indirect: ARGS.PER_LIST * (tiered ? LIST.F_H : LIST.F_ALL) + ARGS.X8 }, "lAdvect runs over F_ALL's X8 (tiered, F_H's)");
     // Tiered, the resolve writes a non-owned vertex its 4h interpolant, except a buried one, which keeps its stored
     // value (BRICK_SOLID_RESOLVE_WGSL): with statics only.
     if (tiered) for (const label of ["lResolve", "lResolveD"]) {

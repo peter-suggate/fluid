@@ -197,3 +197,26 @@ for (const viscosity_Pa_s of [1e-3, 0]) test(`every tiered fluid placement reads
   assert.equal(all.some(p => p.kernel.label === "uDeep16"), deep16);
   for (const l of ["lDilateC", "lcAdvect", "lcCouple", "lcRetire", "lcClear", "lcPublish"]) assert.ok(seen.has(`${l}:C_LS`), `${l} is on a C_LS word`);
 });
+
+// lAdvect's lists (tiered, lane V1; brick-abi.ts LIST.F_H, F_HS, F_HC): lAdvect over F_H, lAdvectS and lAdvectP over
+// F_HS, lAdvectC over F_HC, each reading the list its dispatch counts and each with lAdvect's vertex text; all h,
+// lAdvect alone over F_ALL. setLists builds the three lists tiered only. The exactness (every vertex F owns lies in
+// one of them, its value lAdvect's) is checked word for word on frozen dam, awning-probe and dam-break-boxes states.
+test("tiered lAdvect runs over F_H, F_HS and F_HC, each kernel on the list it reads, with lAdvect's vertex text", () => {
+  const L = new BrickLayout({ lattice: [128, 128, 128], f: 600, c: 40, b: 0, k: 0, particles: 1 << 16 });
+  type P = { kernel: { label: string; code: string }; dispatch: { indirect?: number } };
+  const at = (tiered: boolean) => (fluidStagesAt(tiered)({ layout: L, values: { volumeControlSeconds: 0 }, fluid: { viscosity_Pa_s: 0, density_kg_m3: 1000, surfaceTension_N_m: 0 } } as never) as unknown as { levelSet: P[] }).levelSet;
+  const vertex = "if(lVertexIn(v)){value=lAdvected(v,dt,h);}";
+  const want: [string, number, number][] = [["lAdvect", LIST.F_H, ARGS.X8], ["lAdvectS", LIST.F_HS, ARGS.X8], ["lAdvectP", LIST.F_HS, ARGS.X8], ["lAdvectC", LIST.F_HC, ARGS.G8]];
+  const tiered = at(true), labels = tiered.map(p => p.kernel.label), i0 = labels.indexOf("lAdvect");
+  assert.deepEqual(labels.slice(i0, i0 + 4), want.map(w => w[0]));
+  for (const [label, list, arg] of want) {
+    const p = tiered.find(q => q.kernel.label === label)!;
+    assert.equal(p.dispatch.indirect, ARGS.PER_LIST * list + arg, `${label}'s dispatch`);
+    const reads = new Set([...p.kernel.code.matchAll(/nbList(?:Count|Slot)\(NB_LIST_(F_[A-Z_]+)\b/g)].map(m => m[1]));
+    assert.deepEqual([...reads], [Object.entries(LIST).find(([, k]) => k === list)![0]], `${label} reads its dispatch's list`);
+    assert.equal(p.kernel.code.split(vertex).length, 2, `${label} has lAdvect's vertex text once`);
+  }
+  const plain = at(false);
+  assert.deepEqual(plain.filter(p => p.kernel.label.startsWith("lAdvect")).map(p => [p.kernel.label, p.dispatch.indirect]), [["lAdvect", ARGS.PER_LIST * LIST.F_ALL + ARGS.X8]]);
+});

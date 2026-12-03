@@ -77,6 +77,9 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => Object.ass
   const records: BrickDispatch = { indirect: P_ARGS_RECORDS };
   const at = (kernel: BrickKernel, dispatch: BrickDispatch, z = 0, w = 0): BrickPlacement => ({ kernel, dispatch, z, w });
   const args = (z: number, w: number) => at(p.pArgs, { direct: [1, 1, 1] }, z, w);
+  // Tiered, lAdvect over F_H, lAdvectS (X8) and lAdvectP (X8, 64 lanes) over F_HS, lAdvectC over F_HC (eight bricks a
+  // workgroup: G8): the bricks whose vertices F may own (brick-abi.ts LIST.F_H; levelset-kernels.wgsl.ts).
+  const advectF: BrickPlacement[] = tiered && l.lAdvectC ? [at(l.lAdvect, list(LIST.F_H, "X8")), at(l.lAdvectS!, list(LIST.F_HS, "X8")), at(l.lAdvectP!, list(LIST.F_HS, "X8")), at(l.lAdvectC, list(LIST.F_HC, "G8"))] : [at(l.lAdvect, allX8)];
   // Calm columns (lane H; brick-calm.wgsl.ts): the slabs' η and their φ from it, after the C level set's advection; the
   // extension's seeds on C_HF's pages too.
   const hf = L.calm ? brickCalmKernels(L) : undefined, pagesHF = list(LIST.C_HF, "G1");
@@ -113,7 +116,7 @@ export const fluidStagesAt = (tiered: boolean): BrickStagesFactory => Object.ass
   const move = runs([[T.moveCaches, [...cache]],
     [T.move, [at(p.pLiquid, all), ...(tiered ? [at(p.pSeed, all, 1, 2)] : []), args(0, 0), at(p.pSeparate, records), at(p.pMove, records), ...(p.pSolid ? [at(p.pSolid, records)] : [])]]]);
   const levelSet = runs([
-    [T.levelAdvect, [at(v.vGauge, both), at(l.lInit, all), at(l.lAdvect, allX8), ...(l.phiSolid ? [at(l.phiSolid, allX8)] : []), ...coarse("lcAdvect"), ...calm]],
+    [T.levelAdvect, [at(v.vGauge, both), at(l.lInit, all), ...advectF, ...(l.phiSolid ? [at(l.phiSolid, allX8)] : []), ...coarse("lcAdvect"), ...calm]],
     [T.levelUnion, [at(l.lSplat, all), at(l.lUnion, all), ...coarse("lcCouple"), ...resolve]],
     [T.levelAnalysis, [...analysis, ...retire]],
     [T.levelPublish, [at(l.lPublish, all), ...coarse("lcPublish"), ...resolve, at(p.pSeed, all), ...(l.lWall ? [at(l.lWall, all)] : [])]],

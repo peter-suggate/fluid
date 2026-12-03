@@ -508,6 +508,24 @@ fn bootAt(v:vec3i,nBoxes:u32)->f32{
   // F_BODY (A6) is one list of NEAR_BODY or BODY_WAS: bodyStamp's bricks and its clean-up pass's.
   const fLists: [number, string][] = [[LIST.F_LIQ, "NB_CLASS_LIQUID"], [LIST.F_SURF, "NB_CLASS_SURFACE"], [LIST.F_PART, "NB_CLASS_PARTICLES"], [LIST.F_SEAM, "NB_CLASS_SEAM"], [LIST.F_SOLID, "NB_CLASS_NEAR_SOLID"], [LIST.F_BODY, "(NB_CLASS_NEAR_BODY|NB_CLASS_BODY_WAS)"], [LIST.F_COLD, "NB_CLASS_COLD"], [LIST.F_CHANGED, "NB_CLASS_CHANGED"]];
   const setLists = k("setLists", [CFG, setRW, dirRW], BRICK_SET_HELPERS_WGSL + /* wgsl */`
+// Tiered, lAdvect's lists (brick-abi.ts LIST.F_H, F_HS, F_HC): a brick with an h-owned tile or in a page no C slot
+// holds is F_H; else one with a tile past the box F_HS; else one with an h-owned tile among the 19 below and behind its
+// own (offsets -1..1 with a -1: the tiles whose corners it holds) F_HC. setTileH is nbTileOwnerH (brick-owner.wgsl.ts).
+fn setTileH(t:vec3i)->bool{
+  if(any(t<vec3i(0))||any(4*t>=NB_WALL_BOX)){return false;}
+  let cs=nbCSlotOfPage(t>>vec3u(3u));if(cs==NB_NONE){return false;}
+  let q=vec3u(t&vec3i(7));return nbTileH(cs,q.x|(q.y<<3u)|(q.z<<6u));
+}
+fn setListOwned(i:u32,mask:u32){
+  let o=nbFOrigin(i);
+  if((mask&0xffu)!=0u||nbCSlotOfPage(o>>vec3u(5u))==NB_NONE){nbAppend(NB_LIST_F_H,i);return;}
+  if(any(o<vec3i(0))||any(o+vec3i(4)>=NB_WALL_BOX)){nbAppend(NB_LIST_F_HS,i);return;}
+  let t0=o>>vec3u(2u);
+  for(var k=0;k<27;k++){
+    let d=vec3i(k%3,(k/3)%3,k/9)-vec3i(1);
+    if(any(d<vec3i(0))&&setTileH(t0+d)){nbAppend(NB_LIST_F_HC,i);return;}
+  }
+}
 @compute @workgroup_size(64) fn setLists(@builtin(global_invocation_id) gid:vec3u){
   let i=gid.x;
   if(i<min(atomicLoad(&nbSet[NB_H_HIGH_F]),NB_FCAP)){
@@ -517,7 +535,7 @@ fn bootAt(v:vec3i,nBoxes:u32)->f32{
       if((cls&NB_CLASS_LEAVING)!=0u){atomicStore(&dir[r+NB_REC_KEY],NB_NONE);}
       else{
         let c=cls&~NB_CLASS_ENTERING;atomicStore(&dir[r+NB_REC_CLASS],c);
-        nbAppend(NB_LIST_F_ALL,i);
+        nbAppend(NB_LIST_F_ALL,i);${tiered ? "\n        setListOwned(i,atomicLoad(&dir[r+NB_REC_MASK]));" : ""}
         var a=atomicLoad(&nbSet[NB_S_ACT+i]);
         if(cfg.z==2u){a|=NB_ACT_NOW;atomicStore(&nbSet[NB_S_ACT+i],a);}
         if((a&(NB_ACT_NOW|NB_ACT_PREV))!=0u||(cfg.z==1u&&(cls&NB_CLASS_ENTERING)!=0u)){nbAppend(NB_LIST_F_ACT,i);}
@@ -567,7 +585,7 @@ fn count(k:u32)->u32{
 }
 fn triple(at:u32,n:u32){fold(at+NB_ARGS_G1,n);fold(at+NB_ARGS_G8,(n+7u)/8u);fold(at+NB_ARGS_G64,(n+63u)/64u);fold(at+NB_ARGS_X8,8u*n);}
 @compute @workgroup_size(64) fn setArgs(@builtin(local_invocation_index) lid:u32){
-  if(lid<=NB_LIST_C_LIVE){triple(NB_ARGS_PER_LIST*lid,count(lid));}
+  if(lid<=NB_LIST_C_LIVE||lid==NB_LIST_F_H||lid==NB_LIST_F_HS||lid==NB_LIST_F_HC){triple(NB_ARGS_PER_LIST*lid,count(lid));}
   if(lid==NB_LIST_C_ACT+2u){let nA=count(NB_LIST_F_ACT)+count(NB_LIST_C_ALL);fold(NB_ARGS_FA_G1,nA);fold(NB_ARGS_FA_G8,(nA+7u)/8u);fold(NB_ARGS_FA_G64,(nA+63u)/64u);}
   // FCA: at least one workgroup, uAdvect's group 0 sets the volume control's rate (every page still, no F brick).
   if(lid==NB_LIST_C_ACT+3u){let nA=count(NB_LIST_F_ALL)+count(NB_LIST_C_ACT);fold(NB_ARGS_FCA_G1,max(nA,1u));fold(NB_ARGS_FCA_G8,(nA+7u)/8u);fold(NB_ARGS_FCA_G64,(nA+63u)/64u);

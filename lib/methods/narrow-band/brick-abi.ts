@@ -197,12 +197,25 @@ export const LIST = {
    * real D. regionDeep, censusCoarse, censusCubes, censusImportance and censusDecide run over it: the pages they would
    * run on over C_ALL (a HOLD page exits them at once), without a workgroup a HOLD page. */
   C_RUN: 24,
+  /** lAdvect's full bricks (tiered, lane V1): the F bricks that hold an h-owned tile (the F record's MASK bits 0-7,
+   * setTransfer's commit) or lie in a page no C slot holds. A vertex of a brick bounds one of its own tiles, its
+   * authority unless h-owned, past the box or in a non-resident page (nbVertexRead4), so in an F_HC brick F owns only
+   * the tile corners an h-owned tile below touches (nbVertexCoarse's corner rule), in an F_HS brick any of its
+   * vertices, and in any other none. Built by part 2's setLists, after the head's commit (the step's ownership); the
+   * head's setLists builds them from the last step's, and no part 1 pass reads them. Empty all h (lAdvect over F_ALL). */
+  F_H: 25,
+  /** lAdvect's skirt bricks (tiered, lane V1): the other F bricks with a tile past the box. lAdvectS copies their
+   * vertices past the box (no trace), lAdvectP traces those in it, packed 64 a workgroup. Built with F_H. */
+  F_HS: 26,
+  /** lAdvect's corner bricks (tiered, lane V1): the rest with an h-owned tile among the 19 tiles below and behind their
+   * own (tile offsets -1..1 with a -1): lAdvectC traces their eight tile corners, eight bricks a workgroup. */
+  F_HC: 27,
 } as const;
 export const LIST_SLOTS = 32;
 export type ListName = keyof typeof LIST;
 const listKind = (k: number): "F" | "C" | "B" => k <= 10 ? "F" : k <= 15 ? "C" : k === 16 ? "B" : k >= 18 && k <= 24 ? "C" : "F";
-/** The last list index with entries (C_RUN); list slots above it have capacity 0, and C_HF and C_VEL too without `calm`. */
-const LAST_LIST = 24;
+/** The last list index with entries (F_HC); list slots above it have capacity 0, and C_HF and C_VEL too without `calm`. */
+const LAST_LIST = 27;
 
 /** Indirect arguments: 12 words a list (G1, G8, G64, X8: eight workgroups an entry), then FC_* at 384 (F_ALL's bricks, then
  * C_ALL's pages), FA_* at 400 (F_ACT's bricks, then C_ALL's pages) and FCA_* at 412 (F_ALL's bricks, then C_ACT's
