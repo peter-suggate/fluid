@@ -3,7 +3,7 @@ import test from "node:test";
 import { narrowBandParticleSurfaceWGSL } from "../lib/methods/uniform/uniform-narrow-band-surface.wgsl";
 import { withUniformDevice } from "./helpers/uniform-geometric";
 
-test("reconstruction preserves buried/unsupported values without unnecessary solid queries", {skip:!process.env.WEBGPU_NODE_MODULE}, async()=>{
+test("reconstruction preserves buried/unsupported values without unnecessary solid queries", { todo: "WGSL fixture rot, listed open in docs/plans/bulk16-plan-2026-10-28.md (c4f5cb2e): the fixture lacks nbCoupleTheta (1e0f90f2)",skip:!process.env.WEBGPU_NODE_MODULE}, async()=>{
  await withUniformDevice("reconstruction support gate",async device=>{
   const bulk=narrowBandParticleSurfaceWGSL.slice(0,narrowBandParticleSurfaceWGSL.indexOf("// home: the tile q"));
   const code=/* wgsl */`

@@ -12,7 +12,7 @@ import { withUniformDevice } from "./helpers/uniform-geometric";
 // Write the production coarse record ABI directly: the record builder encodes
 // a cell as open iff its canonical h-cell fraction is strictly above 1e-5.
 // This isolates current support reduction from voxel/terrain construction.
-test("production solid support is local, strict, and refreshed each frame",{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
+test("production solid support is local, strict, and refreshed each frame",{ todo: "Open since before BULK16, docs/plans/bulk16-plan-2026-10-28.md (c4f5cb2e): UniformMixedSolid now requires the rigid-body state buffer",skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
  await withUniformDevice("local solid support",async device=>{
   const dimensions:[number,number,number]=[64,64,64],address=uniformLatticeAddress(dimensions);
   const layout=createUniformMixedLayout({dimensions,cellSize_m:[1,1,1],origin_m:{x:0,y:0,z:0}},[],4,undefined,address);

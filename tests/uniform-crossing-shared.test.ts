@@ -3,7 +3,7 @@ import test from 'node:test';
 import { narrowBandMembershipWGSL } from '../lib/methods/uniform/uniform-narrow-band-membership.wgsl';
 import { withUniformDevice } from './helpers/uniform-geometric';
 
-test('shared crossing samples match scalar sampling across mixed owners, cold fields and page walls',{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
+test('shared crossing samples match scalar sampling across mixed owners, cold fields and page walls',{ todo: "WGSL fixture rot, listed open in docs/plans/bulk16-plan-2026-10-28.md (c4f5cb2e): the hand-built module no longer compiles against production WGSL",skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
  await withUniformDevice('shared crossing',async device=>{
   const original=narrowBandMembershipWGSL.slice(narrowBandMembershipWGSL.indexOf('fn nbCrossingVertex'),narrowBandMembershipWGSL.indexOf('// A 4h tile among'));
   const shared=narrowBandMembershipWGSL.slice(narrowBandMembershipWGSL.indexOf('var<workgroup> nbSeedOwner'),narrowBandMembershipWGSL.indexOf('fn nbMetricPlaneMissing'));

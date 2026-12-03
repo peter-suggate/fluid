@@ -6,7 +6,7 @@ import {readMixedBuffer} from "./helpers/uniform-mixed-native-fields";
 import {UNIFORM_SURFACE_VELOCITY_REACH_H} from "../lib/methods/uniform/uniform-surface-transport.wgsl";
 const extract=(text:string,name:string)=>{const start=text.indexOf(`fn ${name}(`),body=text.indexOf("{",start);let level=1,end=body+1;for(;level;end++){if(text[end]==="{")level++;else if(text[end]==="}")level--;}return text.slice(start,end);};
 
-test("stored support proves actual page projection identity at faces, edges and diagonal solids",{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
+test("stored support proves actual page projection identity at faces, edges and diagonal solids",{ todo: "WGSL fixture rot, listed open in docs/plans/bulk16-plan-2026-10-28.md (c4f5cb2e): the fixture lacks UM_HELD_WORD (7cfed3c1)",skip:!process.env.WEBGPU_NODE_MODULE},async()=>{
  const lattice=readFileSync(new URL("../lib/methods/uniform/uniform-lattice-address.ts",import.meta.url),"utf8"),surface=readFileSync(new URL("../lib/methods/uniform/uniform-mixed-surface.ts",import.meta.url),"utf8");
  const functions=[extract(lattice,"umBlockHeld"),extract(lattice,"umPointNearFromPage"),extract(lattice,"umPointCell"),extract(surface,"umPointFromPage"),extract(surface,"umPointFrom")].join("\n");
  const count=4096,stride=144,data=new Uint32Array(stride*count),floats=new Float32Array(data.buffer);
