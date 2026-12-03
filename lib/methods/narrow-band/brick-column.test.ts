@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BrickLayout, COL, COL_COEF_WORDS, COL_GLOBAL_WORDS, COL_MODES, COL_PAGE_WORDS, COL_WORDS, brickAbiWGSL, colMgWords } from "./brick-abi";
+import { colCoefWord } from "./brick-column.wgsl";
 import { VGC_KAPPAS } from "./column-vgc-model";
 import type { BrickPlacement } from "./brick-kernel";
 
@@ -41,7 +42,9 @@ async function columnLake(device: GPUDevice, size: 1 | 4 | 16 = 1) {
   const { compositeMGPCG } = await import("./brick-pressure-solver");
   const { fluidStagesAt } = await import("./brick-fluid-stages");
   await import("../index");
-  const method = getMethod(METHOD), definition = getSceneDefinition(deepLakeId(size)), scene = sceneDocument(definition);
+  // the 16x lake is a probe size (createDeepLakeScene; not in the catalog): the 4x definition's method profile
+  const { createDeepLakeScene } = await import("../../core/deep-lake-scene");
+  const method = getMethod(METHOD), definition = getSceneDefinition(deepLakeId(size === 16 ? 4 : size)), scene = size === 16 ? createDeepLakeScene(16) : sceneDocument(definition);
   (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
   const profile = definition.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
   const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
@@ -95,8 +98,8 @@ test("column (GPU, S2): kernels against the oracle at a 3D state, and a swell's 
         }
       };
       const readAll = async () => { const set = await e.read("set"); return { u: set, f: new Float32Array(set.buffer) }; };
-      const coef = (f: Float32Array, X: number, Z: number, k: number) => f[W + CW * bOf(X, Z) + COL.COEF + COL_COEF_WORDS * lOf(X, Z) + k]!;
-      const fail = async () => { const h = await e.read("set", 0, 2); return [h[H.FAIL]!, h[H.FAIL_INFO]!]; };
+      const coef = (f: Float32Array, X: number, Z: number, k: number) => f[W + CW * bOf(X, Z) + colCoefWord(lOf(X, Z), k)]!;
+      const fail = async () => { await e.run([{ kernel: K.colFailMerge, dispatch: { direct: [1, 1, 1] } }]); const h = await e.read("set", 0, 2); return [h[H.FAIL]!, h[H.FAIL_INFO]!]; };
       // ---- A: the kernels at a 3D state (eta, psi, chi smooth and oblique; q = d psi / dx)
       const m = createVgc({ nx: NX, nz: NZ, dx: T, hs: 9.2, yB: 0, dt, g }, Array.from({ length: NX * NZ }, (_, c) => {
         const x = (c % NX + 0.5) * T, z = (Math.floor(c / NX) + 0.5) * T;
@@ -125,7 +128,7 @@ test("column (GPU, S2): kernels against the oracle at a 3D state, and a swell's 
         for (let k = 0; k < 3; k++) { const w = -Az[vgcChi(m, c, k)]!; rErr = Math.max(rErr, Math.abs(coef(r1.f, X, Z, COLC.R + k) - w)); rMax = Math.max(rMax, Math.abs(w)); }
       }
       // colAp at p = chi
-      for (let Z = 0; Z < NZ; Z++) for (let X = 0; X < NX; X++) { const c = Z * NX + X; e.write("set", W + CW * bOf(X, Z) + COL.COEF + COL_COEF_WORDS * lOf(X, Z) + COLC.P, new Float32Array([m.z[vgcChi(m, c, 0)]!, m.z[vgcChi(m, c, 1)]!, m.z[vgcChi(m, c, 2)]!])); }
+      for (let Z = 0; Z < NZ; Z++) for (let X = 0; X < NX; X++) { const c = Z * NX + X; for (let a = 0; a < 3; a++) e.write("set", W + CW * bOf(X, Z) + colCoefWord(lOf(X, Z), COLC.P + a), new Float32Array([m.z[vgcChi(m, c, a)]!])); }
       await e.run([{ kernel: K.colAp, dispatch: pagesG }, { kernel: K.colEta, dispatch: pagesG }, { kernel: K.colKick, dispatch: pagesG }]);
       assert.deepEqual(await fail(), [0, 0]);
       r1 = await readAll();
@@ -150,7 +153,7 @@ test("column (GPU, S2): kernels against the oracle at a 3D state, and a swell's 
       e.write("set", L.set.calm + CALM_WORDS * base[0]! + CALM.KIND, new Uint32Array([9]));
       await e.run([{ kernel: K.colCoef, dispatch: pagesG }]);
       assert.deepEqual(await fail(), [1 << 8, COL_FAIL.KIND]);
-      e.write("set", 0, new Uint32Array([0, 0]));
+      e.write("set", 0, new Uint32Array([0, 0])); e.write("colFail", 0, new Uint32Array([0, 0])); // the latch and the column kernels' own words
       e.write("set", L.set.calm + CALM_WORDS * base[0]! + CALM.KIND, new Uint32Array([CALM_KIND.BASE2]));
       // ---- B: a z-uniform swell along x (lambda 3.2 m, ak 0.15), 60 steps, against the oracle's slice
       const ITS = Number(process.env.COL_ITS ?? 120), lam = 3.2, amp = 0.0764, k = 2 * Math.PI / lam;
@@ -212,12 +215,9 @@ async function mgColumns(e: import("./brick-engine").BrickEngine, s: { box?: rea
   const pagesG = { direct: [hf.length, 1, 1] as [number, number, number] }, one = { direct: [1, 1, 1] as [number, number, number] };
   const G = (n: number) => ({ direct: [n, 1, 1] as [number, number, number] });
   const setup: BrickPlacement[] = [{ kernel: K.colCoef, dispatch: pagesG }, { kernel: K.colPrep, dispatch: pagesG }];
-  for (let l = 1; l <= M.levels; l++) setup.push({ kernel: M.colMgCoarse, dispatch: G(Math.ceil(M.nodes(l) / 64)), z: l, w: BY });
-  setup.push({ kernel: M.colMgDenseInv, dispatch: one, w: BY });
-  const vcycle: BrickPlacement[] = [{ kernel: M.colMgPre, dispatch: G(M.tiles(0)), w: BY }];
-  for (let l = 1; l < M.levels; l++) vcycle.push({ kernel: M.colMgRS, dispatch: G(M.tiles(l)), z: l, w: BY });
-  vcycle.push({ kernel: M.colMgDense, dispatch: one, w: BY });
-  for (let l = M.levels - 1; l >= 0; l--) vcycle.push({ kernel: M.colMgPost, dispatch: G(M.tiles(l)), z: l, w: BY });
+  for (let l = 1; l < M.tail; l++) setup.push({ kernel: M.colMgCoarse, dispatch: G(Math.ceil(M.nodes(l) / 64)), z: l, w: BY });
+  setup.push({ kernel: M.colMgSetupTail, dispatch: one, w: BY });
+  const vcycle: BrickPlacement[] = M.vcycle(BY);
   const start: BrickPlacement[] = [{ kernel: K.colRes0, dispatch: pagesG }, ...vcycle, { kernel: M.colRz, dispatch: pagesG, z: 1 }, { kernel: K.colReduce, dispatch: one, z: 0, w: 0 }];
   // bj: S2a's block-Jacobi PCG on the same placements' shape (the A/B for the multigrid)
   const KB = brickColumnKernels(L);
@@ -227,7 +227,7 @@ async function mgColumns(e: import("./brick-engine").BrickEngine, s: { box?: rea
     { kernel: KB.colUpd, dispatch: pagesG, z: par }, { kernel: KB.colReduce, dispatch: one, z: 0, w: 1 - par }, { kernel: KB.colDir, dispatch: pagesG, z: par }] : [{ kernel: K.colAp, dispatch: pagesG }, { kernel: K.colReduce, dispatch: one, z: 1, w: 2 },
     { kernel: K.colUpd, dispatch: pagesG, z: par }, ...vcycle, { kernel: M.colRz, dispatch: pagesG, z: 0 },
     { kernel: K.colReduce, dispatch: one, z: 0, w: 1 - par }, { kernel: K.colDir, dispatch: pagesG, z: par }];
-  const eta: BrickPlacement[] = [{ kernel: K.colEta, dispatch: pagesG }];
+  const eta: BrickPlacement[] = [{ kernel: K.colEta, dispatch: pagesG }, { kernel: K.colFailMerge, dispatch: one }];
   const bOf = (X: number, Z: number) => base[(Z >> 3) * (NX / 8) + (X >> 3)]!, lOf = (X: number, Z: number) => (Z & 7) * 8 + (X & 7);
   const lo = Math.min(...base), span = (Math.max(...base) + 1 - lo) * CW;
   return { L, K, M, COLC, CALM, CALM_WORDS, COL, CW, COL_COEF_WORDS, H, T, NX, NZ, y0, W, base, lo, span, bOf, lOf, setup, vcycle, head, solve, iter, eta, pagesG };
@@ -247,13 +247,13 @@ test("column (GPU, S2b): multigrid PCG iterations, the swell against the oracle,
       await e.assertHealthy();
       const C = await mgColumns(e, s, !!process.env.COL_BJ), { L, COL, CW, COLC, COL_COEF_WORDS, CALM, CALM_WORDS, T, NX, NZ, y0, W, base, lo, span, bOf, lOf } = C;
       const dt = s.dt_s, g = -s.gravity_mps2[1]!, hs = 9.2;
-      const fail = async () => { const h = await e.read("set", 0, 2); return [h[C.H.FAIL]!, h[C.H.FAIL_INFO]!]; };
+      const fail = async () => { await e.run([{ kernel: C.K.colFailMerge, dispatch: { direct: [1, 1, 1] } }]); const h = await e.read("set", 0, 2); return [h[C.H.FAIL]!, h[C.H.FAIL_INFO]!]; };
       // the divergence measure: the engine's per-cell one, |r_m| / T^3 (a 4h cell's divergence, 1/s); COL_SCALE=depth:
       // |r_m| / (T^2 int_0^hs |F_m| dy), the depth-averaged one (far looser: the swell loses energy at 0.05)
       const scale = process.env.COL_SCALE !== "depth" ? [1, 1, 1].map(v => v / (T * T * T)) : [0, 1, 2].map(m => { const k = VGC_KAPPAS[m]!, c = 1 / (1 + Math.exp(-2 * k * hs)); const ig = c * ((1 - Math.exp(-k * hs)) / k + (Math.exp(-k * hs) - Math.exp(-2 * k * hs)) / k); return 1 / (T * T * (hs - ig)); });
       const resid = async () => {
         const f = new Float32Array((await e.read("set", W + CW * lo, span)).buffer); let mx = 0, n2 = 0;
-        for (const b of base) for (let l = 0; l < 64; l++) for (let m = 0; m < 3; m++) { const r = f[CW * (b - lo) + COL.COEF + COL_COEF_WORDS * l + COLC.R + m]!; mx = Math.max(mx, Math.abs(r) * scale[m]!); n2 += r * r; }
+        for (const b of base) for (let l = 0; l < 64; l++) for (let m = 0; m < 3; m++) { const r = f[CW * (b - lo) + colCoefWord(l, COLC.R + m)]!; mx = Math.max(mx, Math.abs(r) * scale[m]!); n2 += r * r; }
         return { div: mx, norm: Math.sqrt(n2) };
       };
       const TOL = Number(process.env.COL_TOL ?? 0.05), CAP = 40;
@@ -299,10 +299,10 @@ test("column (GPU, S2b): multigrid PCG iterations, the swell against the oracle,
         let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32 - 0.5;
         const vec = () => Float32Array.from({ length: 3 * NX * NZ }, rnd), va = vec(), vb = vec();
         const V = async (v: Float32Array) => {
-          for (let Z = 0; Z < NZ; Z++) for (let X = 0; X < NX; X++) { const c = Z * NX + X; e.write("set", W + CW * bOf(X, Z) + COL.COEF + COL_COEF_WORDS * lOf(X, Z) + COLC.R, v.slice(3 * c, 3 * c + 3)); }
+          for (let Z = 0; Z < NZ; Z++) for (let X = 0; X < NX; X++) { const c = Z * NX + X; for (let a = 0; a < 3; a++) e.write("set", W + CW * bOf(X, Z) + colCoefWord(lOf(X, Z), COLC.R + a), v.slice(3 * c + a, 3 * c + a + 1)); }
           await e.run(C.vcycle);
           const f = new Float32Array((await e.read("set", W + CW * lo, span)).buffer);
-          return Float64Array.from({ length: 3 * NX * NZ }, (_, i) => { const c = Math.floor(i / 3), X = c % NX, Z = Math.floor(c / NX); return f[CW * (bOf(X, Z) - lo) + COL.COEF + COL_COEF_WORDS * lOf(X, Z) + COLC.Z + i % 3]!; });
+          return Float64Array.from({ length: 3 * NX * NZ }, (_, i) => { const c = Math.floor(i / 3), X = c % NX, Z = Math.floor(c / NX); return f[CW * (bOf(X, Z) - lo) + colCoefWord(lOf(X, Z), COLC.Z + i % 3)]!; });
         };
         const dot = (x: ArrayLike<number>, y: ArrayLike<number>) => { let q = 0; for (let i = 0; i < x.length; i++) q += x[i]! * y[i]!; return q; };
         const Va = await V(va), Vb = await V(vb), ab = dot(vb, Va), ba = dot(va, Vb), Va2 = await V(va);
@@ -383,13 +383,17 @@ test("column (GPU, S2b timing): the column step per 4h column against E4", { ski
         return best / reps;
       };
       const ms = await time(step, 20), cols = NX * NZ, e4 = 1.468 / 65536;
-      const groups: [string, BrickPlacement[]][] = [["setup (coef, prep, coarse, dense inverse)", C.setup], ["kick", [C.head[C.setup.length]!]], ["V-cycle", C.vcycle],
+      // the whole-step chain's latch (the group loop below runs groups alone, e.g. eta without its solve, and latches
+      // SPAN / PIVOT on the state it drives: reported separately, reset first)
+      const hs = await e.read("set", 0, 2), stepFail = `${hs[0]} 0x${hs[1]!.toString(16)}`;
+      e.write("set", 0, new Uint32Array([0, 0])); e.write("colFail", 0, new Uint32Array([0, 0])); // the latch and the column kernels' own words
+      const groups: [string, BrickPlacement[]][] = [["setup (coef, prep, coarse, tail)", C.setup], ["kick", [C.head[C.setup.length]!]], ["V-cycle", C.vcycle],
         ["iteration less V-cycle", C.iter(0).filter(p => !C.vcycle.includes(p))], ["eta", C.eta]];
       const parts = [];
       for (const [name, pl] of groups) parts.push(`${name} ${(1e3 * await time(pl, 20)).toFixed(1)} us`);
       if (process.env.COL_TIME_EACH) for (const p of [...C.setup, ...C.vcycle]) parts.push(`${p.kernel.entry}${p.z ?? ""} ${(1e3 * await time([p], 20)).toFixed(1)}`);
       const h = await e.read("set", 0, 2);
-      console.log(`column S2b timing: lake ${size}x, ${cols} 4h columns, ${step.length} dispatches a step: ${ms.toFixed(3)} ms a step, ${(1e6 * ms / cols).toFixed(1)} ns a column (E4 ${(1e6 * e4).toFixed(1)}: ratio ${(ms / cols / e4).toFixed(2)}); ${parts.join(", ")}; fail ${h[0]} ${h[1]}`);
+      console.log(`column S2b timing: lake ${size}x, ${cols} 4h columns, ${step.length} dispatches a step: ${ms.toFixed(3)} ms a step, ${(1e6 * ms / cols).toFixed(1)} ns a column (E4 ${(1e6 * e4).toFixed(1)}: ratio ${(ms / cols / e4).toFixed(2)}); ${parts.join(", ")}; step-chain fail ${stepFail}; group-loop fail ${h[0]} 0x${h[1]!.toString(16)}`);
     } finally { e.destroy(); }
   });
 });

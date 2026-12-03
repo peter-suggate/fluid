@@ -870,6 +870,7 @@ export class BrickEngine {
     make("parts", L.partsWords);
     make("xfer", L.xferWords);
     make("census", brickCensusBuffers(L).census);
+    if (L.column) make("colFail", 4); // the column kernels' latch (brick-column.wgsl.ts colFailMerge)
     const bodies = this.options.bodies;
     if (bodies) { this.external.set("bodies", bodies.bodies); this.external.set("bodyCuts", bodies.cuts); this.external.set("bodyExchange", bodies.exchange); this.external.set("bodyMotors", bodies.motors); }
     const mask = this.options.staticMask;

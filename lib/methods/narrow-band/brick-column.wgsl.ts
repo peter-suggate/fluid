@@ -19,8 +19,8 @@
  *            (warm from chi^n); the multigrid preconditioner replaces block Jacobi later in phase 1
  *   colEta   eta += (dt/a) sum of the faces' fluxes int (phi_d - phi_c) dy (flux form: the volume is exact)
  */
-import { BOX_TOKEN, BrickLayout, COL_COEF_WORDS, COL_GLOBAL_WORDS, brickAbiWGSL, resolveBox } from "./brick-abi";
-import { CFG, type BrickBinding, type BrickKernel, declareBindings } from "./brick-kernel";
+import { BOX_TOKEN, BrickLayout, COL, COL_COEF_WORDS, COL_GLOBAL_WORDS, brickAbiWGSL, resolveBox } from "./brick-abi";
+import { CFG, type BrickBinding, type BrickKernel, type BrickPlacement, declareBindings } from "./brick-kernel";
 import { CALM, CALM_KIND } from "./brick-calm.wgsl";
 import { VGC_KAPPAS } from "./column-vgc-model";
 import { colMgEntries, colMgWGSL } from "./pressure-column.wgsl";
@@ -37,6 +37,9 @@ export const COL_FAIL = {
  * F_c and F_d at the face top (3 + 3). */
 export const COLC = { FX: 0, FZ: 34, V: 68, DINV: 74, N: 80, R: 81, P: 84, AP: 87, D: 90, Z: 96 } as const;
 export const COL_FACE_WORDS = 34;
+/** A column's coefficient word k (COLC) on its base page's record, lane l: word-major (COL.COEF + 64 k + l), so a
+ * page's 64 lanes read and write each word contiguously. */
+export const colCoefWord = (l: number, k: number) => COL.COEF + 64 * k + l;
 /** COL.PAGE words: the page's partials; COLG: the global scalars (r.z by parity at 0 and 1, p.Ap at 2). */
 export const COL_PAGE = { RZ: 0, PAP: 1 } as const;
 export const COLG = { RZ0: 0, RZ1: 1, PAP: 2 } as const;
@@ -45,7 +48,29 @@ if (COLG.PAP >= COL_GLOBAL_WORDS) throw new Error("COLG overflows COL_GLOBAL_WOR
 
 const setRW: BrickBinding = { name: "set", kind: "rw", type: "array<atomic<u32>>" };
 const dirRW: BrickBinding = { name: "dir", kind: "rw", type: "array<atomic<u32>>" };
+const setPlain: BrickBinding = { name: "set", kind: "rw", type: "array<u32>" };
+/** The column kernels' latch (BrickEngine's colFail buffer, 4 words: FAIL bits, FAIL_INFO): the set is bound plain
+ * there, and WebGPU refuses a second, aliasing writable binding of it, so nbFail latches here (first info wins, as
+ * the set's) and colFailMerge ORs it into the set's header. */
+const colFailRW: BrickBinding = { name: "colFail", kind: "rw", type: "array<atomic<u32>>" };
+const COL_FAIL_WGSL = "fn nbFail(bits:u32,info:u32){if((atomicOr(&colFail[0],bits)&bits)!=bits){atomicCompareExchangeWeak(&colFail[1],0u,info);}}";
 const u = (n: number) => `${n >>> 0}u`;
+/** The column WGSL's set accesses (written for an atomic set, as the composite solve's modules bind it) on the
+ * column kernels' plain set: atomicLoad(&nbSet[i]) -> nbSet[i], atomicStore(&nbSet[i],v) -> nbSet[i]=v. */
+function plainSet(code: string): string {
+  const close = (t: string, i: number) => { let d = 0; for (let j = i; j < t.length; j++) { if (t[j] === "(") d++; else if (t[j] === ")") { if (d === 0) return j; d--; } } throw new Error("plainSet"); };
+  let out = "", i = 0;
+  for (;;) {
+    const a = code.indexOf("atomicLoad(&nbSet[", i), b = code.indexOf("atomicStore(&nbSet[", i);
+    const k = a < 0 ? b : b < 0 ? a : Math.min(a, b);
+    if (k < 0) return out + code.slice(i);
+    const load = k === a, open = k + (load ? 11 : 12), end = close(code, open + 1);
+    const inner = code.slice(open + 1, end);
+    if (load) out += code.slice(i, k) + inner;
+    else { let d = 0, c = -1; for (let j = 0; j < inner.length; j++) { const ch = inner[j]; if (ch === "(" || ch === "[") d++; else if (ch === ")" || ch === "]") d--; else if (ch === "," && d === 0) { c = j; break; } } out += code.slice(i, k) + inner.slice(0, c) + "=" + inner.slice(c + 1); }
+    i = end + 1;
+  }
+}
 const f = (x: number) => (Number.isInteger(x) ? `${x}.0` : `${x}`);
 
 const COL_WGSL = /* wgsl */`
@@ -66,8 +91,8 @@ fn colG()->f32{
 fn colAt(s:u32,k:u32)->u32{return NB_S_COL+NB_COL_WORDS*s+k;}
 fn colF(s:u32,k:u32)->f32{return bitcast<f32>(atomicLoad(&nbSet[colAt(s,k)]));}
 fn colPut(s:u32,k:u32,v:f32){atomicStore(&nbSet[colAt(s,k)],bitcast<u32>(v));}
-fn colC(s:u32,l:u32,k:u32)->f32{return colF(s,NB_COL_COEF+NB_COL_COEF_WORDS*l+k);}
-fn colCPut(s:u32,l:u32,k:u32,v:f32){colPut(s,NB_COL_COEF+NB_COL_COEF_WORDS*l+k,v);}
+fn colC(s:u32,l:u32,k:u32)->f32{return colF(s,NB_COL_COEF+64u*k+l);}
+fn colCPut(s:u32,l:u32,k:u32,v:f32){colPut(s,NB_COL_COEF+64u*k+l,v);}
 fn colC3(s:u32,l:u32,k:u32)->vec3f{return vec3f(colC(s,l,k),colC(s,l,k+1u),colC(s,l,k+2u));}
 fn colC3Put(s:u32,l:u32,k:u32,v:vec3f){colCPut(s,l,k,v.x);colCPut(s,l,k+1u,v.y);colCPut(s,l,k+2u,v.z);}
 fn colSym(s:u32,l:u32,k:u32)->mat3x3f{
@@ -143,8 +168,10 @@ export function brickColumnKernels(L: BrickLayout, opt: { readonly mg?: boolean 
   const mg = opt.mg === true, MG = mg ? colMgWGSL(L) : "";
   if (!L.column) throw new Error("Brick engine: the column kernels need a layout with column (BrickLayoutOptions.column)");
   const kernel = (label: string, body: string, cfgZ?: readonly [number, number]): BrickKernel => {
-    const bindings = [CFG, setRW, dirRW];
-    const code = [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: true } }), declareBindings(bindings), COL_WGSL, MG, body].join("\n");
+    // the set plain (array<u32>: atomic loads cost the column's kernels about 0.65 ms a step at 16x), the latch in
+    // colFail (colFailMerge carries it into the set's header)
+    const bindings = [CFG, setPlain, dirRW, colFailRW];
+    const code = [brickAbiWGSL(L, { set: { name: "nbSet", atomic: false }, dir: { name: "dir", atomic: true } }), declareBindings(bindings), COL_FAIL_WGSL, plainSet([COL_WGSL, MG, body].join("\n"))].join("\n");
     return { label, entry: label, code: resolveBox(L, code), bindings, ...(cfgZ ? { cfgZ } : {}) };
   };
   // The per-page preamble: the workgroup's base slot (or return), its page, the lane's column and its neighbours'
@@ -277,7 +304,15 @@ ${head("colEta")}
   if(!(next>0.5&&next<f32(8u*pages)-1.0)){nbFail(NB_FAIL_UNSUPPORTED,COL_FAIL_SPAN);}
   atomicStore(&nbSet[at],bitcast<u32>(next));
 }`);
-  const base = { colCoef, colPrep, colKick, colRes0, colAp, colUpd, colDir, colReduce, colEta };
+  // One lane: the column kernels' latch (colFail) into the set's header; once a step, after the column's kernels.
+  const colFailMerge: BrickKernel = {
+    label: "colFailMerge", entry: "colFailMerge", bindings: [CFG, setRW, dirRW, colFailRW],
+    code: resolveBox(L, [brickAbiWGSL(L, { set: { name: "nbSet", atomic: true }, dir: { name: "dir", atomic: true } }), declareBindings([CFG, setRW, dirRW, colFailRW]), /* wgsl */`
+@compute @workgroup_size(1) fn colFailMerge(){
+  let b=atomicLoad(&colFail[0]);if(b!=0u){nbFail(b,atomicLoad(&colFail[1]));}
+}`].join("\n")),
+  };
+  const base = { colCoef, colPrep, colKick, colRes0, colAp, colUpd, colDir, colReduce, colEta, colFailMerge };
   if (!mg) return { ...base, mg: undefined };
   // the multigrid: r.z with z = V(r) (cfg.z 1: p = z too), and the V-cycle's kernels (cfg.w the bases' page row)
   const colRz = kernel("colRz", /* wgsl */`
@@ -288,9 +323,18 @@ ${head("colRz")}
   const e = colMgEntries(L);
   const mgk = {
     colRz, levels: e.LD, tiles: e.tiles, nodes: e.nodes,
-    colMgCoarse: kernel("colMgCoarse", e.coarse, [1, e.LD]), colMgDenseInv: kernel("colMgDenseInv", e.denseInv),
-    colMgPre: kernel("colMgPre", e.pre), colMgRS: kernel("colMgRS", e.rs, [1, Math.max(1, e.LD - 1)]),
-    colMgDense: kernel("colMgDense", e.dense), colMgPost: kernel("colMgPost", e.post, [0, Math.max(0, e.LD - 1)]),
+    tail: e.T, colMgCoarse: kernel("colMgCoarse", e.coarse, [1, Math.max(1, e.T - 1)]), colMgSetupTail: kernel("colMgSetupTail", e.setupTail),
+    colMgPre: kernel("colMgPre", e.pre), colMgRestrict: kernel("colMgRestrict", e.restrict, [1, Math.max(1, e.T - 1)]), colMgRS: kernel("colMgRS", e.rs, [1, Math.max(1, e.T - 1)]),
+    colMgTail: kernel("colMgTail", e.tail), colMgPost: kernel("colMgPost", e.post, [0, Math.max(0, e.T - 1)]),
   };
-  return { ...base, mg: mgk };
+  /** The V-cycle's placements on the column bases' page row (cfg.w). */
+  const vcycle = (row: number): BrickPlacement[] => {
+    const G = (n: number) => ({ direct: [n, 1, 1] as [number, number, number] });
+    const v: BrickPlacement[] = [{ kernel: mgk.colMgPre, dispatch: G(e.tiles(0)), w: row }];
+    for (let l = 1; l < e.T; l++) v.push({ kernel: mgk.colMgRestrict, dispatch: G(e.tiles(l)), z: l, w: row }, { kernel: mgk.colMgRS, dispatch: G(e.tiles(l)), z: l, w: row });
+    v.push({ kernel: mgk.colMgTail, dispatch: G(1), w: row });
+    for (let l = e.T - 1; l >= 0; l--) v.push({ kernel: mgk.colMgPost, dispatch: G(e.tiles(l)), z: l, w: row });
+    return v;
+  };
+  return { ...base, mg: { ...mgk, vcycle } };
 }
