@@ -33,10 +33,10 @@ import "../index";
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE || !BRICK_DEEP16 };
 const METHOD = "uniform-narrow-band-flip";
 
-function lakeSetup(swell: boolean) {
+function lakeSetup(swell: boolean, drop = false) {
   const method = getMethod(METHOD), definition = getSceneDefinition(deepLakeId(1)), scene = sceneDocument(definition);
   if (!swell) (scene.fluid.initialHeightField as { amplitude_m: number }).amplitude_m = 0;
-  (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
+  if (!drop) (scene.fluid as { initialLiquidVolumes?: unknown[] }).initialLiquidVolumes = [];
   const profile = definition.methodProfile, quality = profile?.methodId === METHOD ? profile.quality : "balanced";
   const values = resolveMethodValues(method, quality, { ...method.appDefaults, ...(profile?.methodId === METHOD ? profile.overrides : {}), engine: "brick" });
   const { setup, gaps } = brickSceneSetup(scene, values);
@@ -61,8 +61,8 @@ test("deep16: the stages' 16h velocity switches the composite's 16h rows on, and
   assert.equal(viscous.deep16, undefined);
 });
 
-async function lakeEngine(device: GPUDevice, swell: boolean) {
-  const { s, values } = lakeSetup(swell);
+async function lakeEngine(device: GPUDevice, swell: boolean, drop = false) {
+  const { s, values } = lakeSetup(swell, drop);
   const e = await BrickEngine.create(device, {
     lattice: s.lattice, ...(s.box ? { box: s.box } : {}), ...(s.openTop ? { openTop: true } : {}), farPhi: s.farPhi, h_m: s.h_m, dt_s: s.dt_s, gravity_mps2: s.gravity_mps2,
     capacities: s.capacities, liquid: s.liquid, initial: s.initial, ...(s.bootBricks && s.bootPages ? { bootSet: { bricks: s.bootBricks, pages: s.bootPages } } : {}),
@@ -90,7 +90,13 @@ async function lakeEngine(device: GPUDevice, swell: boolean) {
     const u = (T: number[], a: number) => { if (T[a] === 0 || T[a] === TB[a]) return 0; const cs = slotOf(T); return cs === undefined ? NaN : U[a]![BRICK_STRIDE * cs + loc(T)]!; };
     // An h-owned tile (the C slot's CMASK bit), whose C faces are no flux.
     const tileH = (T: number[]) => { const cs = slotOf(T); if (cs === undefined) return false; const t = loc(T); return ((sn.dir[L.dir.cmask + 16 * cs + (t >> 5)]! >>> (t & 31)) & 1) !== 0; };
-    return { sn, hd, U, DIAG, slotOf, deep16, u, loc, tileH };
+    // The h-owned tiles' coordinates.
+    const hTiles: number[][] = [];
+    for (const [key, cs] of sn.pages) {
+      const P = brickKeyCoord(key);
+      for (let t = 0; t < 512; t++) if ((sn.dir[L.dir.cmask + 16 * cs + (t >> 5)]! >>> (t & 31)) & 1) hTiles.push([8 * P[0]! + (t & 7), 8 * P[1]! + ((t >> 3) & 7), 8 * P[2]! + (t >> 6)]);
+    }
+    return { sn, hd, U, DIAG, slotOf, deep16, u, loc, tileH, hTiles };
   };
   return { e, L, TB, h: s.h_m, dt: s.dt_s, state };
 }
@@ -169,6 +175,39 @@ test("deep16 (GPU): under the swell each DEEP16 cell and each native row beside 
       assert.ok(checked > 0 && cells > 0 && rows > 0, `DEEP16 seams under the swell (${checked} states, ${cells} cells, ${rows} rows)`);
       assert.ok(worstCell <= MG_TOLERANCE, `DEEP16 cell max |div| ${worstCell.toExponential(2)} 1/s (tolerance ${MG_TOLERANCE})`);
       assert.ok(worstRow <= MG_TOLERANCE, `seam native row max |div| ${worstRow.toExponential(2)} 1/s (tolerance ${MG_TOLERANCE})`);
+    } finally { e.destroy(); }
+  });
+});
+
+// The drop's splash over the DEEP16 pages: no h tile ever borders one. The composite rows refuse that seam (rowsD and
+// rcDeepPage latch FAIL on an h tile across a 16h face; the oracle's deep rows seam to native rows only), so no h row
+// couples to a DEEP16 row, and pmgCoarsenC's carry flags (pcCarryC: native tiles only) are the oracle's
+// (pressure-composite-model.ts coarsen: an aggregate with a child linked to a carried row). The DEEP hood keeps it so:
+// a page enters and stays DEEP only while its +-4-tile hood holds no h tile and no resident F brick (rhOpen).
+test("deep16 (GPU): under the drop's splash no h tile borders a DEEP16 page, no FAIL", GPU, async () => {
+  const { withUniformDevice } = await import("../../../tests/helpers/uniform-geometric");
+  await withUniformDevice("deep16 splash", async device => {
+    const { e, state } = await lakeEngine(device, true, true);
+    try {
+      let both = 0, least = Infinity;
+      for (let k = 1; k <= 90; k++) {
+        e.advance(1);
+        if (k % 5 !== 0) continue;
+        const x = await state();
+        assert.equal(x.hd[H.FAIL], 0, `step ${k}: FAIL 0x${(x.hd[H.FAIL]! >>> 0).toString(16)}`);
+        if (x.deep16.size === 0 || x.hTiles.length === 0) continue;
+        both++;
+        const deepPages = [...x.sn.pages].filter(([, cs]) => x.deep16.has(cs)).map(([key]) => brickKeyCoord(key));
+        for (const T of x.hTiles) {
+          for (let a = 0; a < 3; a++) for (const d of [-1, 1]) {
+            const n = [...T]; n[a]! += d; const ns = x.slotOf(n);
+            assert.ok(ns === undefined || !x.deep16.has(ns), `step ${k}: h tile ${T} borders DEEP16 tile ${n}`);
+          }
+          for (const P of deepPages) { let m = 0; for (let a = 0; a < 3; a++) { const lo = 8 * P[a]!, v = T[a]!; m = Math.max(m, v < lo ? lo - v : v > lo + 7 ? v - lo - 7 : 0); } least = Math.min(least, m); }
+        }
+      }
+      assert.ok(both > 0, "DEEP16 pages and h tiles together under the splash");
+      assert.ok(least >= 2, `least h-tile to DEEP16-page distance ${least} tiles`);
     } finally { e.destroy(); }
   });
 });

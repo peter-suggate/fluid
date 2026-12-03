@@ -1338,7 +1338,9 @@ var<workgroup> wDeep:u32;var<workgroup> wLow:array<u32,3>;var<workgroup> wSeamA:
 // page among the 26 neighbours (else no row here is coupled to one).
 var<workgroup> wCarryC:array<atomic<u32>,6>;var<workgroup> wDeepNb:atomic<u32>;
 // Whether native tile T (page slot s, local i, seen from page p) is coupled to a DEEP16 row: its own lower link into a
-// DEEP16 page, or a DEEP16 page's lower link into it (pressure-deep16.wgsl.ts' seam K).
+// DEEP16 page, or a DEEP16 page's lower link into it (pressure-deep16.wgsl.ts' seam K). An h tile never is: the DEEP
+// hood keeps h tiles off a DEEP16 page, and rowsD (and rcDeepPage) latch FAIL on an h tile across a 16h face, so the
+// oracle's rule (a child linked to a carried row) flags native tiles only (brick-deep16.test.ts, the splash).
 fn pcCarryC(p:vec3i,T:vec3i,s:u32,i:u32)->bool{
   if(nbTileH(s,i)||!(pres[NB_PRES_C_DIAG+NB_STRIDE*s+i]>0.0)){return false;}
   for(var a=0u;a<3u;a++){
