@@ -24,6 +24,7 @@ import { ARGS, BODY_FLAG, BOX_TOKEN, BrickLayout, boxPadded, FAIL, foldArgs, H, 
 import { brickStaticNeedWords } from "./brick-static-need.wgsl";
 import { brickDetailWords, type BrickDetailLayout } from "./brick-detail.wgsl";
 import { bindGroupLayoutEntries, type BrickDispatch, type BrickKernel, type BrickPlacement, ENGINE_BUFFERS } from "./brick-kernel";
+import { RESOLVED_OWNER_KERNELS, resolvedOwnerKernel } from "./brick-owner.wgsl";
 import { type PressureSolver, type PressureSolverFactory, validatePressureSolver } from "./brick-pressure-slot";
 import { brickSetKernels, churnGroups } from "./brick-set.wgsl";
 import { pressureOperatorKernels } from "./pressure-operator.wgsl";
@@ -648,7 +649,13 @@ export class BrickEngine {
     // Part 1: the head (P's bodyStamp, E's solidStamp: M3 and M5; the census, residency and remap), then the release
     // port's reach words (after every head claim, before move), F's move and rebin.
     const seams1 = seamed<BrickPlacement>([...headRuns, [T.moveCaches, release.part1], ...stageRuns("move", stages.move, T.move, stages.seams?.move), [T.rebin, stages.rebin]]);
-    return { part1: seams1.list, part2, boot, seams: { part1: seams1.seams, part2: seams2.seams } };
+    // Tiered, the owner readers RESOLVED_OWNER_KERNELS names (the census's, the certificate's, the 4h retire's) read F's
+    // resolved words in the engine's schedule (brick-owner.wgsl.ts resolvedOwnerReads; fluid-staging.test.ts checks each
+    // sits in a fresh span). A kernel built alone (the unit tests' synthetic states, the all-h certificate) walks.
+    const resolvedOf = new Map<BrickKernel, BrickKernel>();
+    const resolved = (pl: readonly BrickPlacement[]): BrickPlacement[] => pl.map(p => !tiered || !RESOLVED_OWNER_KERNELS.includes(p.kernel.label) ? p
+      : { ...p, kernel: resolvedOf.get(p.kernel) ?? resolvedOf.set(p.kernel, resolvedOwnerKernel(p.kernel)).get(p.kernel)! });
+    return { part1: resolved(seams1.list), part2: resolved(part2), boot: resolved(boot), seams: { part1: seams1.seams, part2: seams2.seams } };
   }
 
   static async create(device: GPUDevice, options: BrickEngineOptions): Promise<BrickEngine> {
