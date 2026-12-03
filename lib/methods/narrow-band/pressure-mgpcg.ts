@@ -155,10 +155,18 @@ export const MG_TOLERANCE = 0.05;
 export const MG_WALL_DECISIONS = 1, MG_WALL_LOOSE = Infinity;
 /** L0's Schwarz passes by default (MGPCGOptions.fineOrder). */
 export const MG_FINE_ORDER: "BS" | "BSB" = FINE_ORDER;
-/** The wide top by default (MGPCGOptions.topWide); NB_TOP_WIDE=0 keeps the one-workgroup pmgTopCycle (the A/B). */
 /** The CG scalars (r.z, p.q) folded once a slot by a one-workgroup kernel each (pmgFoldRZ, pmgFoldPQ) rather than by
  * every workgroup of pmgDirection / pmgUpdate; NB_PCG_FOLD=0 restores the per-workgroup folds (the A/B). */
 export const PCG_FOLD1 = !(typeof process !== "undefined" && process.env?.NB_PCG_FOLD === "0");
+/**
+ * The wide top by default when the C pool exceeds MG_TOP_NARROW_PAGES pages (MGPCGOptions.topWide); at or under it, and
+ * with NB_TOP_WIDE=0 at any size, the one-workgroup pmgTopCycle. L5 holds at most a row a C slot, so a pool of at most
+ * 1024 pages keeps a lane a row in pmgTopCycle's 1024 lanes, and its one launch beats the wide top's six dependent
+ * launches of a few workgroups each: in situ on high-resolution-dam-break s54 (125 pages, L5 ~52 rows), the narrow top
+ * cost 0.27 ms a step against the wide's 0.58 (5 live slots); on deep-lake-4x 300 (2759 pages, L5 1536) the wide top
+ * stays faster, 0.26 against 0.43 (lane P5, 2026-12-04).
+ */
+export const MG_TOP_NARROW_PAGES = 1024;
 export const MG_TOP_WIDE = !(typeof process !== "undefined" && process.env?.NB_TOP_WIDE === "0");
 /** The eight-level top's row caps (L6, L7), and the dense level's at every top: Gauss-Jordan in one workgroup. */
 export const MG_ROWS6 = 512, MG_ROWS7 = 64;
@@ -308,7 +316,8 @@ export interface MGPCGOptions {
    * smoothed level's red-black passes are block-local (a row's pre-smoothing sees only its parent's other children,
    * its post-smoothing a frozen halo), so a 64-lane workgroup runs eight parents' blocks in workgroup memory, a level a
    * launch down (its right side from its children's residuals) and a launch up; the dense level one workgroup, and
-   * L4's post-smoothing eight pages a workgroup. The sums are pmgTopCycle's, term for term. Default MG_TOP_WIDE.
+   * L4's post-smoothing eight pages a workgroup. The sums are pmgTopCycle's, term for term. Default: wide when the
+   * C pool exceeds MG_TOP_NARROW_PAGES (and MG_TOP_WIDE).
    */
   readonly topWide?: boolean;
   /** Encoded slots (PCG iterations) at most a step; brick-abi.md §6.1 says 8. */
@@ -438,7 +447,7 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
   // DEEP16 pages' PCG vectors in their own 64-lane launches (pmgDirectionD, pmgUpdateD), with the folds' scalars.
   const splitPCG = split && fold1;
   const u = (n: number) => `${n >>> 0}u`;
-  const wide = options.topWide ?? MG_TOP_WIDE;
+  const wide = options.topWide ?? (MG_TOP_WIDE && L.cap.c > MG_TOP_NARROW_PAGES);
   // Level l's row count in the slot (L5 the pages with rows; L6 .. L7 the header's, L8 .. pmgTop's N words).
   const topCount = (l: number) => l === 5 ? "min(atomicLoad(&nbSet[PH_N5]),NB_CCAP)" : `min(${l <= 7 ? `atomicLoad(&nbSet[PH_N${l}])` : `pmgTop[T_N${l}]`},P_ROWS${l})`;
   const live = options.live ?? mgLive(L);
