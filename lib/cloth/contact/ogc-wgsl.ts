@@ -1976,10 +1976,11 @@ fn ogcFieldBaseOf(v: u32, ent: vec4<u32>) -> OgcFieldBase {
 // A pair entry's base: its ids, the recorded feature, its points relative to the anchor (the first cloth vertex's
 // base), the lagged weights' slip and normal.
 struct OgcPairBase { ids: vec4<u32>, kind: u32, feature: u32, st: vec2<f32>, R0: array<vec3<f32>, 4>, cloth: vec4<f32>, wl: vec4<f32>, u0: vec3<f32>, nl: vec3<f32>, y0: f32, ml: f32, sl: f32, Rl: array<vec3<f32>, 4> }
+${OGC_PAIR_PENALTY ? `// The pair penalty's side (only its energy deltas call it; ogcSweptCross exists only with the pair penalty).
 fn ogcPenSide(kind: u32, Rl: array<vec3<f32>, 4>, X: array<vec3<f32>, 4>) -> f32 {
   ${PEN_UNSIGNED ? "if (true) { return 1.0; }" : ""}
   return select(1.0, -1.0, ogcSweptCross(kind == 3u, Rl, X));
-}
+}` : ""}
 // kind: 0 VT (cloth vertex, cloth face), 1 sample-face, 2 hull facet, 3 EE.
 fn ogcPairWeights(b: OgcPairBase, X: array<vec3<f32>, 4>) -> vec4<f32> {
   ${OGC_PAIR_PENALTY ? `if (b.kind == 3u) { let ss = ogcSegmentSegment(X[0], X[1], X[2], X[3]); return vec4<f32>(1.0 - ss.x, ss.x, -(1.0 - ss.y), -ss.y); }
