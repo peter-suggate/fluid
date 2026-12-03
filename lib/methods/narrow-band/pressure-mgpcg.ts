@@ -30,7 +30,9 @@
  *   as the seep's shiftSmoothKernel: red-black Gauss-Seidel over the bricks,
  *   then over the 8^3 blocks shifted by (4, 0, 4), then the bricks, each block
  *   staged as a 10^3 tile with its halo frozen at the pass's entry. A shifted
- *   block is run by the first liquid brick of its four (x fastest).
+ *   block is run by the first of its four bricks (x fastest) whose quadrant in
+ *   it holds a row; a block holding no row is not listed (it has nothing to
+ *   smooth).
  * - L1-L6: block red-black Gauss-Seidel over blocks of side max(2, 8 >> l).
  * - Post-smoothing applies the adjoint (the same palindromic passes, each
  *   block's colours reversed), so the V-cycle is symmetric positive definite.
@@ -203,8 +205,8 @@ const HS6 = 1024, HS7 = 256;
 const CH = { D: 0, K: 1, B: 4, EPRE: 5, EPOST: 6, KU: 7, N: 10, N0: 10, R1: 11, N1: 12, N1P: 13, N0P: 14, NC: 15 } as const;
 
 /**
- * pmgTop's words. RBN, RB and RBF are the row bricks: the F slots holding an h row (RBF[slot] 1, set by pmgSetupF
- * over F_ALL), listed in RB (RBN of them) by pmgCoarsenTop. P owns this list and reads no F_LIQ: on the tiered
+ * pmgTop's words. RBN, RB and RBF are the row bricks: the F slots holding an h row (RBF[slot] nonzero, set by pmgSetupF
+ * over F_ALL: the mask of the brick's 4x8x4 x-z quadrants that hold a row, which the shifted blocks read), listed in RB (RBN of them) by pmgCoarsenTop. P owns this list and reads no F_LIQ: on the tiered
  * dam 613 of 3492 F bricks hold an h row (the rest are the native tiles' bricks).
  */
 export function mgTopLayout(C: number, F: number, top: MGTop = mgTop([0, 0, 0])) {
@@ -615,6 +617,13 @@ fn pMax512(lid:u32,v:f32)->f32{
   if(v>0.0){atomicMax(&wMaxA,bitcast<u32>(v));}
   workgroupBarrier();
   var r=0.0;if(lid==0u){r=bitcast<f32>(atomicLoad(&wMaxA));}return r;
+}
+// The OR of v over the workgroup, at lane 0 (wMaxA's word: no other workgroup memory).
+fn pOr512(lid:u32,v:u32)->u32{
+  workgroupBarrier();if(lid==0u){atomicStore(&wMaxA,0u);}workgroupBarrier();
+  if(v!=0u){atomicOr(&wMaxA,v);}
+  workgroupBarrier();
+  var r=0u;if(lid==0u){r=atomicLoad(&wMaxA);}return r;
 }
 `;
   const GATE = /* wgsl */`${wide ? `
@@ -1134,7 +1143,10 @@ fn pOcH(carry:bool)->f32{return select(P_OC,P_OCCH,carry);}
   let kl=vec3f(pK(0u,slot,l),pK(1u,slot,l),pK(2u,slot,l));let kh=vec3f(pKU(0u,slot,l),pKU(1u,slot,l),pKU(2u,slot,l));
   let rows=pMax512(lid,select(0.0,1.0,d>0.0));
   let links=pMax512(lid,select(0.0,1.0,any(kl!=vec3f(0.0))||any(kh!=vec3f(0.0))));
-  if(lid==0u){pmgTop[T_RBF+slot]=select(0u,1u,rows>0.0);wLive=select(0u,1u,rows>0.0||links>0.0);}
+  // RBF: the brick's row quadrants (bit (x >> 2 & 1) | (z >> 2 & 1) << 1 of a row's local cell), 0 with no row: the
+  // shifted blocks (pmgCoarsenTop SB) each cover one quadrant of four bricks, and list only those holding a row.
+  let quad=pOr512(lid,select(0u,1u<<(((u32(nbLocalCoord(l).x)>>2u)&1u)|(((u32(nbLocalCoord(l).z)>>2u)&1u)<<1u)),d>0.0));
+  if(lid==0u){pmgTop[T_RBF+slot]=quad;wLive=select(0u,1u,rows>0.0||links>0.0);}
   let at=NB_STRIDE*slot+l;
   pres[NB_PRES_F_D+at]=0.0;pres[NB_PRES_F_Q+at]=0.0;
   let cs=nbFRec(slot,NB_REC_PARENT);
@@ -1625,12 +1637,16 @@ fn ${name}(key:u32)->u32{
     let sl=nbListSlot(NB_LIST_F_ALL,e);if(pmgTop[T_RBF+sl]==0u){continue;}
     pmgTop[T_RB+atomicAdd(&wRB,1u)]=sl;
     // The shifted blocks (L0's S passes): block q, origin 8q - (4, 0, 4), holds bricks (qx-1..qx, b.y, qz-1..qz) and is
-    // run by its first row brick (x fastest), listed as (slot << 2) | k for q = (b.x + (k & 1), b.y, b.z + (k >> 1)).
+    // run by its first brick (x fastest) whose quadrant in it holds a row, listed as (slot << 2) | k for
+    // q = (b.x + (k & 1), b.y, b.z + (k >> 1)); a block none of whose quadrants holds a row has nothing to smooth, and is
+    // not listed (on the tiered dam at s54, 611 blocks against 1136 when every block touching a row brick ran).
     for(var k=0u;k<4u;k++){
       var own=false;
       for(var m=0u;m<4u;m++){
         let d=vec3i(i32(k&1u)-1+i32(m&1u),0,i32(k>>1u)-1+i32(m>>1u));let n=nbFRec(sl,nbNeighbourIndex(d));
-        if(n<NB_SEAM&&pmgTop[T_RBF+n]!=0u){own=all(d==vec3i(0));break;}
+        // Brick n's quadrant in block q: its upper x half when it is the block's lower x brick, and so for z.
+        let qb=select(0u,1u,(m&1u)==0u)|select(0u,2u,(m>>1u)==0u);
+        if(n<NB_SEAM&&((pmgTop[T_RBF+n]>>qb)&1u)!=0u){own=all(d==vec3i(0));break;}
       }
       if(own){pmgTop[T_SB+atomicAdd(&wSB,1u)]=(sl<<2u)|k;}
     }
