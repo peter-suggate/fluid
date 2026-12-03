@@ -571,6 +571,32 @@ export function createHighResolutionDamBreakScene(): SceneDescription {
 }
 
 /**
+ * The high-resolution dam asked the other way round: large cells everywhere and very fine ones only for the splash.
+ * The same 0.8 m tank and column on a coarse core lattice (32³: 25 mm, or 64³: 12.5 mm) with the h/4 detail engine
+ * (fluid.automaticDetail, brick-detail.ts) on the 4h tiles whose surface tears or thins, so the splash is drawn at
+ * 6.25 mm (high-resolution-dam-break's own cell) or 3.125 mm. The detail is one way: the core carries the flow.
+ * Pools are the core's measured peaks (fluid-scratch/lod/d1, 2026-12-03); the fine engine's follow its budget.
+ */
+export function createDamBreakCoarseDetailScene(core: 32 | 64): SceneDescription {
+  const scene = createMinimalPowerDamBreakScene();
+  scene.solidVoxels = solidVoxelEditsForScene(scene);
+  scene.sceneId = `dam-break-coarse-detail-${core}`;
+  scene.duration_s = 20;
+  scene.fluid.dynamicViscosity_Pa_s = 0;
+  scene.voxelDomain = { ...scene.voxelDomain, finestCellSize_m: scene.voxelDomain.finestCellSize_m * 16 / core };
+  scene.solidVoxels = [...solidVoxelShellForScene(scene), ...scene.solidVoxels];
+  scene.fluid.tiers = { ...scene.fluid.tiers, particlesPerFineCell: 4 };
+  scene.fluid.brickTiers = { particleBandDepth: 2 };
+  // Budgets: the default 128 tiles held a quarter of the 32³ core's splash and a small part of the 64³ core's (the mask
+  // full, its candidates 40-130 and 300-880 at steps 20-90), so 256 and 512 tiles.
+  scene.fluid.automaticDetail = { factor: 4, budget: core === 32 ? 256 : 512 };
+  // The core's pools: f and c its whole lattice (5³ bricks, 2³ pages; 9³, 3³: measured peaks 125/8 and 714/27 at
+  // steps 20-90), particles 1.5x the measured peaks (27.1k, 143k).
+  scene.fluid.brickPools = core === 32 ? { f: 125, c: 8, b: 16, k: 0, particles: 45_000 } : { f: 729, c: 27, b: 16, k: 0, particles: 220_000 };
+  return scene;
+}
+
+/**
  * The depth-uniform extrusion of the 2D case the advance lab already runs.
  *
  * The lab seeds its Rust 2D world from `water-box-dam-break` by cutting one
@@ -1735,6 +1761,18 @@ export const SCENE_CATALOG: readonly SceneDefinition[] = Object.freeze([
     build: createHighResolutionDamBreakScene,
     camera: { distance_m: 1.9, target_m: { x: 0, y: 0.3, z: 0 } },
   }),
+  // The 64³ core (createDamBreakCoarseDetailScene(64)) is not listed: its fine engine latches FAIL.REACH at t ~ 2 s,
+  // a particle's support in a fine brick its residency does not hold by the lid (fluid-scratch/lod/d1, 2026-12-04).
+  ...([32] as const).map(core => defineScene({
+    id: `dam-break-coarse-detail-${core}`,
+    name: `Dam break · ${core}³ core, h/4 splash detail`,
+    blurb: `The high-resolution dam's 0.8 m column on a coarse ${core}³ lattice, with 6.25 mm detail cells only where the splash tears and thins.`,
+    audience: "explore",
+    shelf: "Tanks",
+    environment: "stage",
+    build: () => createDamBreakCoarseDetailScene(core),
+    camera: { distance_m: 1.9, target_m: { x: 0, y: 0.3, z: 0 } },
+  })),
   defineScene({
     id: "twin-dam-collision",
     name: "Twin dams · corner collision",
