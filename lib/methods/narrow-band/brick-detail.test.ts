@@ -34,6 +34,7 @@ import { validateScene, type FluidRefinementRegion, type SceneDescription } from
 import { detailRegionRefusal, refinementRegionLattice, validateRefinementRegions } from "../../core/refinement-regions";
 import { refinementRegionFromRecord, refinementRegionRecord, studioRegionSpaceForMethod } from "../../core/editor-refinement-region";
 import { sceneEditRequiresReset } from "../../core/webgpu-renderer";
+import { surfaceRasterShader } from "../../core/webgpu-water-pipeline";
 import { brickSceneSetup } from "./brick-scene";
 import { BRICK_STATIC_EDIT_K, brickStaticCutBricks } from "./brick-static.wgsl";
 import { BrickDetailBodies, brickDetailPools, brickDetailSpecs, DETAIL_RING } from "./brick-detail";
@@ -317,6 +318,16 @@ test("the fine surface: the floor open, the side walls and lid capped, the budge
   assert.equal(brickDetailSurfaceCapacity([128, 128, 128], 2 ** 40, mask), 6 * 2 * 3 * 8 * 8 * 64, "the budget's, not the lattice's");
   assert.equal(brickDetailSurfaceCapacity([128, 128, 128], 2 ** 40) % 3, 0, "whole triangles");
   assert.equal(brickDetailSurfaceCapacity([128, 128, 128], 32 * 300), 300, "held to the device's binding");
+});
+
+test("the parent's mesh is clipped at the mask's tile faces exactly, not by whole triangles", () => {
+  // The parent's cubes span cell centres, half a cell off the tile faces where the fine mesh ends: a triangle can cross
+  // a face. A whole-triangle clip by its centroid left a sawtooth of slits half a cell deep along every seam (the
+  // coarse-core dam, lod/d1 2026-12-04). The vertex stage drops only triangles inside on tiles; fragments do the rest.
+  const clipped = surfaceRasterShader.slice(surfaceRasterShader.indexOf("fn surfaceClipped("));
+  assert.match(clipped, /return surfaceClippedAt\(c\)&&surfaceClippedAt\(a\+[^&]+&&surfaceClippedAt\(b\+[^&]+&&surfaceClippedAt\(d\+/, "a triangle is dropped only when each vertex lies in an on tile");
+  const fragment = surfaceRasterShader.slice(surfaceRasterShader.indexOf("@fragment fn surfaceFragment("));
+  assert.match(fragment, /^@fragment fn surfaceFragment\(input:Out\)->SurfaceOut \{\s*if\(surfaceClippedAt\(input\.world\)\)\{discard;\}/, "each pixel in an on tile is discarded");
 });
 
 test("the scene document: validation, the editor's tiers, re-seeding, refusal", () => {

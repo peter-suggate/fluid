@@ -2241,13 +2241,24 @@ fn project(world:vec3f)->vec4f {
   let ndc=vec2f(dot(relative,right)/(depth*aspect*aperture),dot(relative,up)/(depth*aperture));
   return vec4f(ndc*depth,WATER_INTERFACE_NEAR_M,depth);
 }
-fn surfaceClipped(index:u32)->bool{
+// The mask's tile at p is on (this mesh is not drawn there).
+fn surfaceClippedAt(p:vec3f)->bool{
   if(surfaceClip.n.x==0u){return false;}
-  let first=index-index%3u;let c=(vertices[first].position.xyz+vertices[first+1u].position.xyz+vertices[first+2u].position.xyz)/3.0;
-  let t=vec3i(floor((c-surfaceClip.origin.xyz)/surfaceClip.origin.w));let n=vec3i(surfaceClip.tiles.xyz);
+  let t=vec3i(floor((p-surfaceClip.origin.xyz)/surfaceClip.origin.w));let n=vec3i(surfaceClip.tiles.xyz);
   if(any(t<vec3i(0))||any(t>=n)){return false;}
   let i=u32(t.x+n.x*(t.y+n.y*t.z));
   return ((clipMask[surfaceClip.n.y+(i>>5u)]>>(i&31u))&1u)!=0u;
+}
+// The clip is exact at the tile faces: this mesh's cubes span cell centres (half a cell off the tile planes the fine
+// mesh ends on), so a triangle may cross a face. The vertex stage drops a triangle only when it lies in on tiles
+// (each vertex, pulled a hair toward the centroid, in one); surfaceFragment discards the rest of the on tiles' pixels.
+// A whole-triangle clip by its centroid left a sawtooth of slits and overlaps half a cell deep along every seam
+// (the coarse-core dam's dotted seams, lod/d1 2026-12-04).
+fn surfaceClipped(index:u32)->bool{
+  if(surfaceClip.n.x==0u){return false;}
+  let first=index-index%3u;let a=vertices[first].position.xyz;let b=vertices[first+1u].position.xyz;let d=vertices[first+2u].position.xyz;
+  let c=(a+b+d)/3.0;let e=1e-4*surfaceClip.origin.w;
+  return surfaceClippedAt(c)&&surfaceClippedAt(a+e*normalize(c-a+vec3f(1e-12)))&&surfaceClippedAt(b+e*normalize(c-b+vec3f(1e-12)))&&surfaceClippedAt(d+e*normalize(c-d+vec3f(1e-12)));
 }
 @vertex fn surfaceVertex(@builtin(vertex_index) index:u32)->Out {
   let v=vertices[index]; var o:Out; o.clip=project(v.position.xyz);
@@ -2283,6 +2294,7 @@ fn breezeSlope(p:vec2f, time:f32, dx:vec2f, dy:vec2f, direction:vec2f, k:f32, ph
 }
 struct SurfaceOut { @location(0) position:vec4f, @location(1) normal:vec4f }
 @fragment fn surfaceFragment(input:Out)->SurfaceOut {
+  if(surfaceClippedAt(input.world)){discard;}
   let dx=dpdx(input.world.xz);let dy=dpdy(input.world.xz);
   var optical=normalize(input.normal);
   if(u.cameraBasisRight.w>0. && optical.y>.55 && input.film<.001){
@@ -3477,8 +3489,8 @@ export class RasterWaterPipeline {
     this.surfaceLayout = this.device.createBindGroupLayout({ label: "Water surface bindings", entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
-      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
-      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } }
+      { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } }
     ] });
     this.surfaceClipNone = this.device.createBuffer({ label: "Water surface clip mask (none)", size: 16, usage: GPUBufferUsage.STORAGE });
     this.surfaceClipBuffer = this.device.createBuffer({ label: "Water surface clip", size: SURFACE_CLIP_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
