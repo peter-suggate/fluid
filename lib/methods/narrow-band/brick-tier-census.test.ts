@@ -1,12 +1,14 @@
 // The tier census option (scene.fluid.brickTiers.census, brick-census.wgsl.ts BrickTierCensus; lanes E1/E2 2026-12-04).
 // "default" (or unset) is today's census, text unchanged; "splash" keeps h only where a crossing tile is thin or curved
 // at R < 4h and drops the particle join as a tier reason (high-resolution-dam-break: median step 28.6 -> 17.4 ms);
-// "splashActive" drops the join only on R2-calm tiles the splash set does not require (it measured as the default).
-// - CPU: unset and "default" give the same census text on every schedule; the two variants change only the tiered
-//   censusImportance and censusDecide; an unknown kind fails in the kernel factory and in validateScene.
-// - GPU: the dam probe (high-resolution-dam-break's recipe on a 64^3 lattice, E1's probe), 90 steps through the impact
-//   under each kind: no FAIL, "splash" holds fewer F bricks than the default (median over steps 31..90: 426 vs 616),
-//   "splashActive" no more than the default's (584).
+// "splashFast" also keeps the join on fast tiles (18.8 ms; today's impact band, then splash's).
+// - CPU: unset and "default" give the same census text on every schedule; the variants change only the tiered
+//   censusImportance and censusDecide; an unknown kind (the retired "splashActive" too) fails in the kernel factory and
+//   in validateScene.
+// - GPU: the dam probe (high-resolution-dam-break's recipe on a 64^3 lattice, E1's probe), 240 steps (4 s) under each
+//   kind: no FAIL, and once the water slows both variants hold far fewer F bricks than the default (median over steps
+//   181..240: default 360, splash 0, splashFast 0; over 91..150 run to run splashFast varied 282-449 vs default ~505,
+//   as its fast tiles follow the sloshing).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getMethod } from "../../core/method-registry";
@@ -31,16 +33,16 @@ test("tier census: unset and \"default\" give the same text; the variants change
   for (const tiered of [true, false]) for (const keep of [false, true]) for (const heat of [false, true]) {
     const plain = texts(tiered, keep, heat);
     assert.deepEqual(texts(tiered, keep, heat, "default"), plain);
-    for (const kind of ["splash", "splashActive"] as const) {
+    for (const kind of ["splash", "splashFast"] as const) {
       const v = texts(tiered, keep, heat, kind), changed = new Set(v.filter((x, i) => x !== plain[i]).map(x => x.split("\n")[0]));
       assert.deepEqual([...changed].sort(), tiered ? ["censusDecide", "censusImportance"] : [], `${kind} tiered ${tiered}`);
     }
   }
-  assert.throws(() => brickCensusKernels(L, { tierCensus: "nope" as BrickTierCensus }), /unknown tier census "nope"/);
+  for (const kind of ["nope", "splashActive"]) assert.throws(() => brickCensusKernels(L, { tierCensus: kind as BrickTierCensus }), /unknown tier census/);
   const scene = createMinimalPowerDamBreakScene();
   scene.fluid.brickTiers = { census: "nope" as "splash" };
   assert.ok(validateScene(scene).some(e => e.includes("fluid.brickTiers.census")));
-  scene.fluid.brickTiers = { census: "splashActive" };
+  scene.fluid.brickTiers = { census: "splashFast" };
   assert.ok(!validateScene(scene).some(e => e.includes("fluid.brickTiers.census")));
 });
 
@@ -85,11 +87,11 @@ async function fSeries(census: BrickTierCensus | undefined, steps: number): Prom
   return F;
 }
 
-test("tier census (GPU): the dam probe runs clean under each kind; \"splash\" holds fewer F bricks than the default", GPU, async () => {
-  const steps = 90, median = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]!;
-  const tail = (a: number[]) => median(a.slice(30));
-  const base = await fSeries(undefined, steps), splash = await fSeries("splash", steps), active = await fSeries("splashActive", steps);
-  console.log(`dam probe 64^3, F median steps 31..${steps}: default ${tail(base)}, splash ${tail(splash)}, splashActive ${tail(active)}`);
-  assert.ok(tail(splash) < 0.85 * tail(base), `splash F ${tail(splash)} vs default ${tail(base)}: the option engages`);
-  assert.ok(tail(active) <= 1.15 * tail(base), `splashActive F ${tail(active)} vs default ${tail(base)}`);
+test("tier census (GPU): the dam probe runs clean under each kind; once the water slows both variants hold far fewer F bricks", GPU, async () => {
+  const steps = 240, median = (a: number[]) => [...a].sort((x, y) => x - y)[a.length >> 1]!;
+  const tail = (a: number[]) => median(a.slice(180));
+  const base = await fSeries(undefined, steps), splash = await fSeries("splash", steps), fast = await fSeries("splashFast", steps);
+  console.log(`dam probe 64^3, F median steps 181..${steps}: default ${tail(base)}, splash ${tail(splash)}, splashFast ${tail(fast)}`);
+  assert.ok(tail(splash) < 0.5 * tail(base), `splash F ${tail(splash)} vs default ${tail(base)}: the option engages`);
+  assert.ok(tail(fast) < 0.5 * tail(base), `splashFast F ${tail(fast)} vs default ${tail(base)}: the option engages`);
 });

@@ -1291,17 +1291,17 @@ fn ncCalm(t:vec3i,s:u32,i:u32)->bool{
  * tank's deep liquid: its seams). No scene sets it; absent, the census's text is unchanged (the dam's hashes). */
 export interface BrickCensusHold { readonly lo: readonly [number, number, number]; readonly hi: readonly [number, number, number] }
 
-/** The tier census (scene.fluid.brickTiers.census; lane E1/E2, 2026-12-04). "default": today's census. "splash": a
+/** The tier census (scene.fluid.brickTiers.census; lanes E1/E2, 2026-12-04). "default": today's census. "splash": a
  * crossing tile is required only where it is thin (the thin trigger) or curved at R < 4h (|div n| of the tile normals
  * 4h apart > 2), and a coupled particle's join bands only a source's own tiles, so the h band follows the splash and
- * the rest of the surface is 4h (high-resolution-dam-break: median step 28.6 -> 17.4 ms, a smoother surface). "splashActive":
- * the same required set, and the join is dropped only on a tile R2 calls calm (ncCalm, cdQuietCurve, no thin or fast
- * shape trigger) that the set does not require: particle-held tiles on active surface stay h. It measured as the default
- * there (28.9 ms, the same look): R2 demotes a calm band tile whatever its join, so the join holds little but active
- * surface (2026-12-04: of the 64^3 probe's joined tiles the set does not require, 10-40% calm). Tiered engines only
- * (all-h, every tile is h); "default" leaves the census's text unchanged. */
-export type BrickTierCensus = "default" | "splash" | "splashActive";
-export const BRICK_TIER_CENSUS: readonly BrickTierCensus[] = ["default", "splash", "splashActive"];
+ * the rest of the surface is 4h (high-resolution-dam-break: median step 28.6 -> 17.4 ms, impact 41.1 -> 31.7 ms, a
+ * smooth surface from the impact on). "splashFast": the same required set, and the join also bands a fast tile
+ * (ncFastTile, R2's speed horizon |u| >= 2h/dt), so the impact keeps today's h band and the slowing water goes 4h (there:
+ * median 18.8 ms, impact 38.7 ms, today's look to about 1 s, then splash's). Tiered engines only (all-h, every tile is
+ * h); "default" leaves the census's text unchanged. Lanes E1/E2 2026-12-04 also measured the join kept only on R2-calm
+ * tiles (as default) and only within 1 or 2 tiles of a required tile (as splash, 17.6 / 20.5 ms): not offered. */
+export type BrickTierCensus = "default" | "splash" | "splashFast";
+export const BRICK_TIER_CENSUS: readonly BrickTierCensus[] = ["default", "splash", "splashFast"];
 
 /** `statics`: the static mask's walls (brick-static-need.wgsl.ts's need rule runs; tiered, a static K slot is the
  * rule's, not a latch). */
@@ -1309,7 +1309,9 @@ export function brickCensusKernels(L: BrickLayout, opt: { readonly tiered?: bool
   const tiered = opt.tiered ?? true, hold = opt.hold, bodies = opt.bodies, statics = opt.statics !== undefined;
   const tc = opt.tierCensus ?? "default";
   if (!BRICK_TIER_CENSUS.includes(tc)) throw new Error(`setCensus: unknown tier census "${String(tc)}" (one of ${BRICK_TIER_CENSUS.join(", ")})`);
-  const splash = tiered && tc !== "default", splashActive = splash && tc === "splashActive";
+  const splash = tiered && tc !== "default";
+  // The splash census's join (cdTile): a source's tiles, and splashFast's fast tiles.
+  const keepJoin = !splash ? "joined" : tc === "splashFast" ? "source||(joined&&(sourceTile||ncFastTile(cs,i)))" : "source||(joined&&sourceTile)";
   if (hold && hold.lo.some((v, a) => !Number.isInteger(v) || !Number.isInteger(hold.hi[a]) || v < 0 || v >= hold.hi[a]! || hold.hi[a]! > L.lattice[a]! / 4)) throw new Error(`setCensus: the hold [${hold.lo.join(",")}] .. [${hold.hi.join(",")}] is not a non-empty box of whole tiles in the lattice`);
   if (L.lattice.some(n => n % 32 !== 0)) throw new Error(`setCensus: the lattice ${L.lattice.join("x")} is not whole pages (32 cells an axis)`);
   // BULK16 (B slots) is M3: a pool may be authored, but a live B slot fails on the GPU (censusBegin, LIVE_B).
@@ -1997,17 +1999,7 @@ fn cdQuietCurve(t:vec3i,cs:u32,i:u32)->bool{
   let curve=!nbTileH(cs,i)||w==0u||abs(div)/3.0<=${UNIFORM_TILE_UPDATE_BUDGET_H};
   return curve&&ncDt()*r/(4.0*ncH())<=${UNIFORM_TILE_UPDATE_BUDGET_H};
 }
-${splashActive ? `// R2's calm test (the demotion below): at a tiered head, not a source tile, no thin trigger, no shape trigger on a fast
-// tile, ncCalm and cdQuietCurve. cdJoinCalm: a tile the splash census does not require, calm (r2 1) or not (r2 2).
-fn cdR2Calm(t:vec3i,cs:u32,i:u32,head:bool,sourceTile:bool)->bool{
-  let f=ncFin(cs,i);
-  return head&&!sourceTile&&(f&ncTriggerBit(NC_THIN_K))==0u&&((f&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i)&&cdQuietCurve(t,cs,i);
-}
-fn cdJoinCalm(t:vec3i,cs:u32,i:u32,head:bool,sourceTile:bool,r2:ptr<function,u32>)->bool{
-  if((ncFin(cs,i)&NC_REQUIRED)!=0u){return false;}
-  let c=cdR2Calm(t,cs,i,head,sourceTile);*r2=select(2u,1u,c);return c;
-}
-` : ""}fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
+fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
   let t=xTileOf(cs,i);
   // A tile past the box (a lattice padded to whole pages past the container's walls) is no tile, as one past the
   // lattice: it never bands, so no ring brick lies more than a brick past the walls (uCache's window, 0x55430001).
@@ -2029,13 +2021,14 @@ fn cdJoinCalm(t:vec3i,cs:u32,i:u32,head:bool,sourceTile:bool,r2:ptr<function,u32
   let joined=ncJoined(t)||source;let word=i>>5u;let bit=1u<<(i&31u);
   // decideTile (l.2849): a deep COLD tile keeps the last census's decision and its static bit (a join or a source
   // still bands it); every other tile clears both, its band sets CC_DECIDED and its join CC_STATIC.
-  var band=false;${splashActive ? "var r2=0u;" : ""}
+  var band=false;
   if(head&&!joined&&census[rgAt(cs,rgOfTile(i))+RG_DEEP]!=0u){
     band=(census[o+${CENSUS.DEC}u+word]&bit)!=0u;
     if((census[o+${CENSUS.STAT}u+word]&bit)!=0u){atomicOr(&wgStat[lane>>5u],bit);}
   }else{
-${splash ? `    // The splash census: a coupled particle's join is no tier reason ${splashActive ? "on a calm tile the required set does not hold (R2's\n    // calm test, cdR2Calm, taken here for such a tile and reused below)" : "but a source's (its tile's particles retire\n    // as R2's demotions retire them)"}.
-` : ""}    band=ncDecide(t,${splashActive ? "joined&&!cdJoinCalm(t,cs,i,head,sourceTile,&r2)" : splash ? "source||(joined&&sourceTile)" : "joined"},ncFin(cs,i),ncKeys(cs,i),reach);
+${splash ? `    // The splash census: a coupled particle's join is a tier reason only on the tiles it keeps (BrickTierCensus); the
+    // rest's particles retire as R2's demotions retire them.
+` : ""}    band=ncDecide(t,${keepJoin},ncFin(cs,i),ncKeys(cs,i),reach);
     if(joined){atomicOr(&wgStat[lane>>5u],bit);}
   }
   // R2: a calm band tile is 4h (ncCalm), on the certificate's error alone: no keep from a join, heat or the band. Only at a tiered head
@@ -2063,8 +2056,8 @@ ${splash ? `    // The splash census: a coupled particle's join is no tier reaso
   // a joined source tile too: the nozzle's tiles are joined once its plug has filled them, and while 4h they hold no
   // particles, so the stream's lip at the nozzle went 4h (8-11 of the pour's 454 nozzle tiles at every step; 0 now).
   // And an h tile is calm only where its 4h-scale curvature keeps its volume within the budget (ncCurveShift).
-  if(${splashActive ? "band&&(r2==1u||(r2==0u&&cdR2Calm(t,cs,i,head,sourceTile)))" : `band&&head&&!sourceTile&&(ncFin(cs,i)&ncTriggerBit(NC_THIN_K))==0u&&((ncFin(cs,i)&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i)
-     &&cdQuietCurve(t,cs,i)`}){
+  if(band&&head&&!sourceTile&&(ncFin(cs,i)&ncTriggerBit(NC_THIN_K))==0u&&((ncFin(cs,i)&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i)
+     &&cdQuietCurve(t,cs,i)){
     atomicOr(&wgCalm[lane>>5u],bit);
     let known=census[o+${CENSUS.CALM_KEY}u+(i>>6u)]==nbCRec(cs,NB_REC_KEY)+1u;
     toCoarse=!nbTileH(cs,i)||(known&&(census[o+${CENSUS.CALM}u+word]&bit)!=0u);
