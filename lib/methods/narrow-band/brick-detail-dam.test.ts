@@ -1,5 +1,5 @@
 /**
- * dam-break-coarse-detail-32 (and the unlisted 64³ core, scenes.ts createDamBreakCoarseDetailScene): high-resolution-dam-break's tank and
+ * The coarse-core dams (scenes.ts createDamBreakCoarseDetailScene, unlisted: fine REACH at the lid, lod/d1): high-resolution-dam-break's tank and
  * column on a coarse core with the h/4 detail engine for the splash. On the CPU:
  * - the physical dam is the high-resolution one's (tank, fill, inviscid, particle band), only the core cell differs;
  * - the scene validates and runs on the brick engine, its detail engine builds (no gap) at h/4 on the core's 4h tiles,
@@ -24,8 +24,8 @@ test("the coarse-core dam: the high-resolution dam's physics on a 32³ or 64³ c
   const method = getMethod(METHOD), values = resolveMethodValues(method, "balanced", { ...method.appDefaults, engine: "brick" });
   const hr = sceneDocument(getSceneDefinition("high-resolution-dam-break"));
   for (const [core, budget, detail_m] of [[32, 256, 0.00625], [64, 512, 0.003125]] as const) {
-    // The catalog lists the 32³ core; the 64³ one (fine REACH at the lid, t ~ 2 s) is the builder's alone.
-    const scene = core === 32 ? sceneDocument(getSceneDefinition(`dam-break-coarse-detail-${core}`)) : createDamBreakCoarseDetailScene(core);
+    // Neither core is listed (fine REACH at the lid, t ~ 2 s, scenes.ts): the builder's alone.
+    const scene = createDamBreakCoarseDetailScene(core);
     assert.deepEqual(validateScene(scene), [], `${core}: the scene validates`);
     assert.deepEqual(sceneLatticeDimensions(scene), [core, core, core]);
     assert.deepEqual(scene.container, hr.container, "the high-resolution dam's tank and column");

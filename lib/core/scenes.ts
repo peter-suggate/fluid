@@ -1761,18 +1761,9 @@ export const SCENE_CATALOG: readonly SceneDefinition[] = Object.freeze([
     build: createHighResolutionDamBreakScene,
     camera: { distance_m: 1.9, target_m: { x: 0, y: 0.3, z: 0 } },
   }),
-  // The 64³ core (createDamBreakCoarseDetailScene(64)) is not listed: its fine engine latches FAIL.REACH at t ~ 2 s,
-  // a particle's support in a fine brick its residency does not hold by the lid (fluid-scratch/lod/d1, 2026-12-04).
-  ...([32] as const).map(core => defineScene({
-    id: `dam-break-coarse-detail-${core}`,
-    name: `Dam break · ${core}³ core, h/4 splash detail`,
-    blurb: `The high-resolution dam's 0.8 m column on a coarse ${core}³ lattice, with 6.25 mm detail cells only where the splash tears and thins.`,
-    audience: "explore",
-    shelf: "Tanks",
-    environment: "stage",
-    build: () => createDamBreakCoarseDetailScene(core),
-    camera: { distance_m: 1.9, target_m: { x: 0, y: 0.3, z: 0 } },
-  })),
+  // The coarse-core dams (createDamBreakCoarseDetailScene(32 | 64)) are not listed: the 32³ core's fine engine latched
+  // FAIL.REACH in 1 of ~6 runs at t ~ 2 s (setMark's 1-ring: a liquid h vertex at the lid whose vertex-plane brick no
+  // source holds, by a shell tile). Its cause is open: fluid-scratch/lod/d1/handoff.md (2026-12-04).
   defineScene({
     id: "twin-dam-collision",
     name: "Twin dams · corner collision",
