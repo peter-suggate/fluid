@@ -72,5 +72,6 @@ test("reseed sites are independent of the seed list's fill order", { skip: !proc
   // The seeding itself salts with the frame alone (seedCandidate).
   const source = readFileSync(new URL("../lib/methods/uniform/uniform-narrow-band-flip.ts", import.meta.url), "utf8");
   const sets = [...source.matchAll(/nbSeedSalt=([^;]*);/g)].map(m => m[1]);
-  assert.deepEqual(sets, ["params.live.z"], "seedCandidate's salt is the frame index");
+  // Both seeding paths (seedCandidate and, since 02f2c921, the surface layer's samples) salt the same way.
+  assert.ok(sets.length > 0 && sets.every(s => s === "params.live.z"), `seedCandidate's salt is the frame index (${sets.join(", ")})`);
 });
