@@ -48,7 +48,7 @@ test("inflow refinement follows the swept plug and aperture at the actual timest
 test("the empty long slide continuously emits liquid from its sub-4h inflow", gpu, async () => {
   await withUniformDevice("long slide inflow", async device => {
     const scene = createNbflipWaterSlideLong(), dt = scene.numerics.fixedDt_s;
-    const solver = await createUniformSolver(device, scene);
+    const solver = await createUniformSolver(device, scene, { engine: "uniform" });
     try {
       let firstVolume = 0;
       for (let frame = 1; frame <= 30; frame++) {

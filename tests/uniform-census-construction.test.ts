@@ -33,7 +33,7 @@ async function construct(scene: SceneDescription, values: Record<string, unknown
       const value = Reflect.get(target, key);
       return typeof value === "function" ? value.bind(target) : value;
     } });
-    const solver = await createUniformSolver(device, scene, values as never);
+    const solver = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" });
     try {
       assert.equal(solver.info.simulationPipelineError, undefined);
       const s = audit.snapshot();

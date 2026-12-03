@@ -29,7 +29,7 @@ function channelDam(): SceneDescription {
 // step 60 (+4.1% before), a source not yet found (docs/plans/bulk16-plan-2026-10-28.md).
 test("a dam released down a channel keeps its volume through the run-up (60 steps)", { skip: !process.env.WEBGPU_NODE_MODULE, todo: "M4b merge item: +2.5 to +3.1% at step 60 after the surface shift" }, async () => {
   await withUniformDevice("channel dam volume", async device => {
-    const scene = channelDam(), solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const scene = channelDam(), solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     try {
       const drift: number[] = [];
       for (let step = 1; step <= 60; step++) {

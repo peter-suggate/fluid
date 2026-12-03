@@ -25,7 +25,7 @@ test("the hose-fill pool covers the bath and open-top support at each resolution
 test("the hose-fill trough can spread beyond its initially pinned pages", { skip: !process.env.WEBGPU_NODE_MODULE }, async t => {
   await withUniformDevice("hose-fill trough page growth", async device => {
     const scene = createUniformTroughScene("hose-fill");
-    const solver = await createUniformSolver(device, scene);
+    const solver = await createUniformSolver(device, scene, { engine: "uniform" });
     try {
       let peakResident = 0;
       const frames = Math.round(scene.duration_s / scene.numerics.fixedDt_s);

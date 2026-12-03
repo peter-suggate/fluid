@@ -92,7 +92,7 @@ async function build(device: GPUDevice, c: Case, oracle: boolean) {
   if (oracle) proto.bulkStartState = function (this: unknown, cells: number[]) { const s = original.call(this, cells); held = s.pages; return { ...s, pages: [], records: new Uint32Array(0) }; };
   const { scene, values } = sceneOf(c);
   let solver;
-  try { solver = await createUniformSolver(device, scene, values); } finally { proto.bulkStartState = original; }
+  try { solver = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" }); } finally { proto.bulkStartState = original; }
   const frame = (solver as any).mixedFrame;
   return { solver, frame, address: (solver as any).address, held };
 }

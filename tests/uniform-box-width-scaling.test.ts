@@ -48,7 +48,7 @@ test("the same water in a 4x-wider box builds the same resources and steps the s
   for (const factor of [1, FACTOR]) {
    const audit = auditUniformGPUAllocations(device), counter = gpuDispatchCounter(audit.device);
    const wide = widenSceneBox(scene, factor);
-   const solver = await createUniformSolver(counter.device, wide, { ...overrides });
+   const solver = await createUniformSolver(counter.device, wide, { ...overrides, engine: "uniform" });
    try {
     const bytes: Record<string, number> = {};
     for (const r of audit.snapshot().resources) bytes[`${r.kind}:${r.label}`] = (bytes[`${r.kind}:${r.label}`] ?? 0) + r.bytes;

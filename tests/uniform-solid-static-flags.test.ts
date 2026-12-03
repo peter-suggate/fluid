@@ -64,7 +64,7 @@ test("static tile flags follow voxel fills, terrain carves, undo, redo and save/
    for(let i=0;i<a.flags.length;i++)if(a.stored[i]&&b.stored[i]){shared++;assert.equal(a.flags[i],b.flags[i],`${label}: cell ${i}`);}
    assert.ok(shared>1000,`${label}: ${shared} cells stored by both`);};
   const VOXEL=1,TERRAIN=2;
-  const solver=await createUniformSolver(device,scene);
+  const solver=await createUniformSolver(device,scene, { engine: "uniform" });
   let loaded:Awaited<ReturnType<typeof createUniformSolver>>|undefined;
   try{
    const before=await sample(solver,1);
@@ -94,7 +94,7 @@ test("static tile flags follow voxel fills, terrain carves, undo, redo and save/
    solver.applySceneUniforms(filled);same(await sample(solver,6),afterFill,"redo the fill");
    solver.applySceneUniforms(carved);same(await sample(solver,7),afterCarve,"redo the carve");
    // Save and load: the edited document, serialized and parsed, builds the same flags.
-   loaded=await createUniformSolver(device,JSON.parse(JSON.stringify(carved)) as SceneDescription);
+   loaded=await createUniformSolver(device,JSON.parse(JSON.stringify(carved)) as SceneDescription, { engine: "uniform" });
    same(await sample(loaded,1),afterCarve,"saved and loaded");
   }finally{solver.destroy();loaded?.destroy();}
  });

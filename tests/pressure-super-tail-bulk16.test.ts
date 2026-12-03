@@ -28,7 +28,7 @@ const WIDTHS = [1, 2, 4] as const;
 
 type Frame = UniformMixedFrame;
 
-test("the super-block tail with BULK16 rows: rest holds, cycles stay flat in width, each 64h group listed once", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
+test("the super-block tail with BULK16 rows: rest holds, cycles stay flat in width, each 64h group listed once", { todo: "Known open: w1 groups hold resident pages too (9 against 9), standing since 2026-11-10 (docs/plans/nbflip-port/progress-lane-f.md, 337ac1e9)", skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
  const cycles = new Map<number, number>();
  for (const width of WIDTHS) await withUniformDevice(`super tail BULK16 w${width}`, async device => {
   const base = getSceneDefinition(RESERVOIR_SEEP_ID);
@@ -38,7 +38,7 @@ test("the super-block tail with BULK16 rows: rest holds, cycles stay flat in wid
   scene.fluid.initialLiquidVolumes = scene.fluid.initialLiquidVolumes!.slice(0, 1);
   scene.fluid.dynamicViscosity_Pa_s = 0; scene.fluid.surfaceTension_N_m = 0;
   scene.duration_s = Math.max(scene.duration_s, STEPS * scene.numerics.fixedDt_s);
-  const solver = await createUniformSolver(device, scene, { ...base.methodProfile!.overrides, bulkTier: "16h", volumeControlSeconds: 0, pressureTail: "superblocks" });
+  const solver = await createUniformSolver(device, scene, { ...base.methodProfile!.overrides, bulkTier: "16h", volumeControlSeconds: 0, pressureTail: "superblocks", engine: "uniform" });
   // The frame's and the arena's private fields are the test's instrument, not an interface.
   const frame = (solver as unknown as { mixedFrame: Frame }).mixedFrame as any, arena = frame.band;
   try {

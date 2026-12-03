@@ -124,7 +124,7 @@ test("tile body masks cover every reaching body and leave each masked or certifi
    scene.rigidBodies.push({...first,id:`mask-${i}`,name:`mask-${i}`,shape:shape as typeof first.shape,dimensions_m:d,position_m:p,
     orientation:{w:Math.cos(.3*i),x:Math.sin(.3*i),y:0,z:0},linearVelocity_m_s:{x:.2*(i%2?1:-1),y:.1,z:-.15},angularVelocity_rad_s:{x:1+i,y:.5,z:0}});
   }
-  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene);
+  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene, { engine: "uniform" });
   const frame=(solver as unknown as {mixedFrame:import("../lib/methods/uniform/uniform-mixed-frame").UniformMixedFrame}).mixedFrame;
   const solid=frame.solid!,ownership=frame.ownership;
   const {nx,ny,nz}=solver.info,count=nx*ny*nz;

@@ -25,7 +25,7 @@ test("a thin moving plate keeps its dry side dry while uncoupled water beside it
       dimensions_m: { x: 2 * h, y: 1.2, z: 1.2 }, position_m: { x: -.1125, y: .4, z: 0 } }];
     const bodies = initializeRigidBodies(scene.rigidBodies), plate = bodies[0]!;
     plate.linearVelocity_m_s = { x: speed, y: 0, z: 0 };
-    const solver = await createUniformSolver(device, scene);
+    const solver = await createUniformSolver(device, scene, { engine: "uniform" });
     try {
       let coarsened = 0;
       for (let step = 1; step <= 90; step++) {

@@ -56,7 +56,7 @@ async function read(device: GPUDevice, buffer: GPUBuffer, offset: number, words:
 /** A built tank: its start's BULK16 pages and slots, and readers of the store and the pool. */
 async function open(device: GPUDevice, t: Tank) {
   const { scene, values } = sceneOf(t);
-  const solver: any = await createUniformSolver(device, scene, values), frame = solver.mixedFrame, a = solver.address;
+  const solver: any = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" }), frame = solver.mixedFrame, a = solver.address;
   assert.ok(frame.bulkTransfer && frame.bulkPages, "bulkTier 16h builds the BULK16 store and transfer");
   const [px, py, pz] = a.pages as number[], D: { page: [number, number, number]; slot: number }[] = [];
   for (let z = 0; z < pz!; z++) for (let y = 0; y < py!; y++) for (let x = 0; x < px!; x++)

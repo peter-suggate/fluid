@@ -38,7 +38,7 @@ test("a tile changing width over a BULK16 page remaps its low face from its own 
   s.rigidBodies = [{ ...ball, id: "remap/stone", dimensions_m: { x: R, y: R, z: R }, density_kg_m3: 2500, position_m: { x: 0, y: top + R, z: 0 }, linearVelocity_m_s: { x: 0, y: -3, z: 0 } }];
   const values = { ...base.methodProfile!.overrides, bulkTier: "16h", volumeControlSeconds: 0 } as never;
   await withUniformDevice("BULK16 low-face remap", async device => {
-    const solver: any = await createUniformSolver(device, scene, values), a = solver.address;
+    const solver: any = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" }), a = solver.address;
     try {
       const [px, py, pz] = a.pages as number[];
       let D = 0;

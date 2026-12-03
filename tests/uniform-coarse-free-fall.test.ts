@@ -53,7 +53,7 @@ async function meanVy(device: GPUDevice, solver: Awaited<ReturnType<typeof creat
 test("4h liquid in free fall accelerates at g", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
   await withUniformDevice("coarse free fall", async device => {
     const scene = all4hScene([{ shape: "sphere", center_m: { x: 0, y: 2.2, z: 0 }, radius_m: 0.2 }]);
-    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     try {
       const g = scene.fluid.gravity_m_s2.y, velocity: number[] = [];
       for (let step = 1; step <= 8; step++) { await advance(solver, step); velocity.push((await meanVy(device, solver)).velocity); }
@@ -73,7 +73,7 @@ async function dropMerge(radius: number, centre: number) {
   await withUniformDevice("coarse drop merge", async device => {
     const scene = all4hScene([{ shape: "box", min_m: { x: -1.6, y: 0, z: -1.6 }, max_m: { x: 1.6, y: 0.6, z: 1.6 } },
       { shape: "sphere", center_m: { x: 0, y: centre, z: 0 }, radius_m: radius }]);
-    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     try {
       const g = Math.abs(scene.fluid.gravity_m_s2.y), dv = g / 60, contact = Math.floor(Math.sqrt(2 * (centre - radius - 0.6) / g) * 60);
       const drop: number[] = [], volume: number[] = [(await solver.readStats()).volumeCellSum!];
@@ -109,7 +109,7 @@ test("a sub-resolution 4h drop hands over to the liquid it falls onto", { skip: 
 async function filmRest(check: (initial: number, stats: Awaited<ReturnType<Awaited<ReturnType<typeof createUniformSolver>>["readStats"]>>) => void) {
   await withUniformDevice("coarse film rest", async device => {
     const scene = all4hScene([{ shape: "box", min_m: { x: -0.6, y: 0, z: -0.6 }, max_m: { x: 0.6, y: 0.08, z: 0.6 } }]);
-    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     try {
       // Stats are a step behind their request: read every step, so the last read is current.
       const initial = (await solver.readStats()).volumeCellSum!;

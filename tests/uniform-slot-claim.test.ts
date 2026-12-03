@@ -27,7 +27,7 @@ test("the build's slot claim refuses to 4h past its free slots: no fatal, every 
     scene.numerics = { ...scene.numerics, fixedDt_s: 1 / 60, maxDt_s: 1 / 60 };
     // Eight slots (one layer of the slot grid): the letters' band asks for far more.
     scene.fluid.tiers = { ...scene.fluid.tiers, start: "4h", bricks: 512, fineBlocks: 8 };
-    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     try {
       const detail = (solver as unknown as { detailStorage: Detail }).detailStorage, w = detail.slotClaims.words, capacity = detail.fineSlots.capacity;
       assert.ok(capacity >= 8 && capacity < 64, `a few slots: ${capacity}`);
@@ -70,7 +70,7 @@ test("the build's tile cut keeps the h tiles at the owners' capacity: no fatal, 
     scene.numerics = { ...scene.numerics, fixedDt_s: 1 / 60, maxDt_s: 1 / 60 };
     // 64 bricks: 512 h tiles; slots enough that only the tile cut binds.
     scene.fluid.tiers = { ...scene.fluid.tiers, start: "4h", bricks: 64, fineBlocks: 256 };
-    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0 });
+    const solver = await createUniformSolver(device, scene, { volumeControlSeconds: 0, engine: "uniform" });
     try {
       const detail = (solver as unknown as { detailStorage: Detail }).detailStorage, capacity = detail.fineSlots.capacity;
       let most = 0;

@@ -43,7 +43,7 @@ ${narrowBandTerrainContactWGSL}
  result[3]=vec4f(umCellOpen(vec3i(5,12,5)),umTerrainBoundary(vec3f(5.5,12.5,5.5)).w,0,0);
 }`});
    assert.deepEqual((await module.getCompilationInfo()).messages.filter(m=>m.type==="error").map(m=>`${m.lineNum}:${m.linePos} ${m.message}`),[]);
-  const solver=await createUniformSolver(device,scene);
+  const solver=await createUniformSolver(device,scene, { engine: "uniform" });
   const solid=(solver as unknown as {mixedFrame:{solid:UniformMixedSolid}}).mixedFrame.solid;
   const output=device.createBuffer({size:64,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
   try {

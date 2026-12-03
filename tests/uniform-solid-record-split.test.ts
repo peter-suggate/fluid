@@ -26,7 +26,7 @@ test("the incremental solid record equals a full rebuild and the direct geometry
   scene.rigidBodies=[0,1,2].map(k=>({...base,id:`split-${k}`,name:`split ${k}`,shape:k===1?"box":"sphere",motion:"dynamic" as const,density_kg_m3:span(400,900),
    dimensions_m:k===1?{x:.08,y:.06,z:.1}:{x:.07,y:.07,z:.07},position_m:{x:span(-.22,.22),y:span(.32,.5),z:span(-.22,.22)},
    linearVelocity_m_s:{x:span(-.6,.6),y:span(-.3,.3),z:span(-.6,.6)},angularVelocity_rad_s:{x:span(-4,4),y:span(-4,4),z:span(-4,4)}}));
-  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene);
+  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene, { engine: "uniform" });
   const frame=(solver as unknown as {mixedFrame:import("../lib/methods/uniform/uniform-mixed-frame").UniformMixedFrame}).mixedFrame;
   const solid=frame.solid!,ownership=frame.ownership;
   const {nx,ny,nz}=solver.info,count=nx*ny*nz;

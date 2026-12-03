@@ -53,7 +53,7 @@ test("pool sphere impact responds to the solved pressure impulse without extra m
   scene.solidVoxels=[[[0,0,0],[64,4,64]],[[0,0,0],[8,40,64]],[[56,0,0],[64,40,64]],[[8,0,0],[56,40,8]],[[8,0,56],[56,40,64]]].map(([minimum,maximumExclusive])=>({operation:"fill",minimum:minimum as [number,number,number],maximumExclusive:maximumExclusive as [number,number,number],materialId:1}));
   scene.fluid.initialLiquidVolumes=[{shape:"box",min_m:{x:-1.2,y:.2,z:-1.2},max_m:{x:1.2,y:1.8,z:1.2}}];
   Object.assign(scene.rigidBodies[0]!,{position_m:{x:0,y:2.2,z:0},linearVelocity_m_s:{x:0,y:-8,z:0}});
-  const bodies=initializeRigidBodies(scene.rigidBodies),mass=bodies[0]!.mass_kg,solver=await createUniformSolver(device,scene);
+  const bodies=initializeRigidBodies(scene.rigidBodies),mass=bodies[0]!.mass_kg,solver=await createUniformSolver(device,scene, { engine: "uniform" });
   const inner=solver as unknown as {mixedFrame:UniformMixedFrame;rigidSystem:{stateBuffer:GPUBuffer};rigidExchange:GPUBuffer};
   const dt=1/60;let previous=[0,-8,0],impulseY=0,deepest=2.2,crest=1.8;
   try{

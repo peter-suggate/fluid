@@ -51,7 +51,7 @@ async function residentPages(device: GPUDevice, solver: any): Promise<Set<string
 test("a wholly solid page beside the liquid: the rule stores it for the request, the dry pages past it stay AIR, and the rest holds", gpu, async () => {
   const { scene, values } = sceneWith();
   await withUniformDevice("wall page by rule", async device => {
-    const solver: any = await createUniformSolver(device, scene, values);
+    const solver: any = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" });
     try {
       const a = solver.address, stored = (x: number, y: number) => uniformBlockStored(a, uniformPageWord(a, x, y, 0));
       assert.ok(stored(1, 0) && stored(1, 1) && ![2, 3].some(x => stored(x, 0) || stored(x, 1)), "the rule stores the wall's pages and not the dry ones");

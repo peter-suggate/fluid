@@ -38,7 +38,7 @@ for (const [pages, widthScale] of [[8, 1], [9, 1.125]] as const) {
     assert.equal(nx, 32 * pages);
     assert.equal((high - 16) % 32 === 0, pages % 2 === 1, "an odd count puts the wall's low face on a page boundary");
     await withUniformDevice(`rest ${pages} pages`, async device => {
-      const solver: any = await createUniformSolver(device, scene, values);
+      const solver: any = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" });
       try {
         for (let step = 1; step <= STEPS; step++) await advanceUniform(solver, step / 60);
         const stats = await solver.readStats();

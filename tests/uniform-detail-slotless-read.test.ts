@@ -15,7 +15,7 @@ test("a slotless block reads back as its base after a coarse start compacts the 
    const scene=sceneDocument(getSceneDefinition("hydrostatic-power-large-offset"));
    scene.numerics.fixedDt_s=scene.numerics.maxDt_s=1/60;
    scene.fluid.tiers={...scene.fluid.tiers,start};
-   const solver=await createUniformSolver(device,scene);
+   const solver=await createUniformSolver(device,scene, { engine: "uniform" });
    try{
     const f=await readUniformFields(device,solver),v=await readMixedTexture(device,solver.velocityTexture);
     let phi=0,speed=0;for(const x of f.phi)if(!Number.isFinite(x))phi++;for(let i=0;i<v.length;i++)if(i%4!==3&&!Number.isFinite(v[i]!))speed++;

@@ -30,7 +30,7 @@ test("frame extension: sources exact, every face written, a maximum principle at
  await withUniformDevice("frame extension",async device=>{
   const scene=createNbflipAnalyticScene("dam-break"),g=NBFLIP_ANALYTIC_GRID,h=NBFLIP_ANALYTIC_CELL_M;
   scene.fluid.refinementRegions=[{id:"frame-extension-h",min_m:cellPoint(g,h,[8,8,8]),max_m:cellPoint(g,h,[40,40,24]),rule:"minimum-cell-size",minimumCellSize_cells:1,maximumCellSize_cells:1}];
-  const solver=await createUniformSolver(device,scene);
+  const solver=await createUniformSolver(device,scene, { engine: "uniform" });
   try{
    for(let step=1;step<=3;step++)await advanceUniform(solver,step*NBFLIP_ANALYTIC_DT_S);
    await solver.awaitFrameCompletion();
@@ -102,7 +102,7 @@ test("pair tail: an h face's delta is exact at sources, a linear shear's to the 
  await withUniformDevice("frame extension pair",async device=>{
   const scene=createNbflipAnalyticScene("dam-break"),g=NBFLIP_ANALYTIC_GRID,h=NBFLIP_ANALYTIC_CELL_M;
   scene.fluid.refinementRegions=[{id:"frame-extension-h",min_m:cellPoint(g,h,[8,8,8]),max_m:cellPoint(g,h,[40,40,24]),rule:"minimum-cell-size",minimumCellSize_cells:1,maximumCellSize_cells:1}];
-  const solver=await createUniformSolver(device,scene,{particleTransfer:"flip"});
+  const solver=await createUniformSolver(device,scene,{particleTransfer:"flip", engine: "uniform" });
   try{
    for(let step=1;step<=3;step++)await advanceUniform(solver,step*NBFLIP_ANALYTIC_DT_S);
    await solver.awaitFrameCompletion();

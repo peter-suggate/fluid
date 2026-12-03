@@ -67,7 +67,7 @@ test("long slide stage requests and post-commit certificates agree and keep flui
   // Start with all pages resident: the test must observe actual retirement,
   // rather than pass because the empty corner was never allocated.
   scene.fluid.pagePool={...scene.fluid.pagePool,air:[]};
-  const solver=await createUniformSolver(device,scene);
+  const solver=await createUniformSolver(device,scene, { engine: "uniform" });
   const internal=solver as unknown as {mixedDynamic:{work:GPUBuffer;localOffset:number};mixedFrame:{requestNarrowBandVolumeProbe():void;pagePool:UniformPagePool;ownership:{support:GPUBuffer;capacity:{tiles:number}}}};
   const {pagePool:pool,ownership}=internal.mixedFrame,{mixedDynamic:dynamic}=internal;
   const l=pool.layout,n=8*l.blocks,certificate=9*ownership.capacity.tiles+28;

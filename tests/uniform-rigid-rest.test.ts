@@ -17,7 +17,7 @@ test("a stationary sphere crossing the NB-FLIP waterline does not generate flow"
    sphere.position_m.y=height;
    sphere.dimensions_m={x:0.15,y:0.15,z:0.15};
    const bodies=initializeRigidBodies(scene.rigidBodies);
-   const solver=await createUniformSolver(device,scene);
+   const solver=await createUniformSolver(device,scene, { engine: "uniform" });
    try{
     for(let step=1;step<=60;step++){
      // Passing [] silently removes the body and turns this into an empty-tank test.
@@ -42,7 +42,7 @@ test("a freely floating sphere near equilibrium does not boil", {skip:!process.e
   scene.numerics.fixedDt_s=scene.numerics.maxDt_s=1/60;
   const sphere=scene.rigidBodies[0]!;
   Object.assign(sphere,{motion:"dynamic",density_kg_m3:500,position_m:{x:0,y:0.4,z:0},dimensions_m:{x:0.15,y:0.15,z:0.15}});
-  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene);
+  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene, { engine: "uniform" });
   try{
    for(let step=1;step<=120;step++){
     assert.ok(solver.advanceTo(step/60,bodies));await solver.awaitFrameCompletion();
@@ -67,7 +67,7 @@ test("a large floating sphere retains hydrostatic support after buried phi is re
   scene.numerics.fixedDt_s=scene.numerics.maxDt_s=1/60;
   scene.rigidBodies=createRigidCouplingOracleScene("rigid-hydrostatic").rigidBodies;
   Object.assign(scene.rigidBodies[0]!,{motion:"dynamic",density_kg_m3:500,position_m:{x:0,y:1.6,z:0},dimensions_m:{x:1,y:1,z:1}});
-  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene);
+  const bodies=initializeRigidBodies(scene.rigidBodies),solver=await createUniformSolver(device,scene, { engine: "uniform" });
   const inner=solver as unknown as {frame:{origin_m:number[]};mixedFrame:{fields:{phase:GPUTexture}};rigidExchange:GPUBuffer};
   const {nx,ny}=solver.info,h=scene.voxelDomain.finestCellSize_m;
   try{

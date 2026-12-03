@@ -40,7 +40,7 @@ async function stone(t: { diagnostic(message: string): void }, tier: "16h" | "of
   const { scene, values } = uniformStoneTank(tier, depth_m);
   let travel: number[] = [];
   await withUniformDevice("BULK16 body approach", async device => {
-    const solver: any = await createUniformSolver(device, scene, values), a = solver.address;
+    const solver: any = await createUniformSolver(device, scene, { ...(values as object), engine: "uniform" }), a = solver.address;
     try {
       const [px, py, pz] = a.pages as number[];
       let D = 0;
