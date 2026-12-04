@@ -189,6 +189,10 @@ export function UniformTunePanel() {
   const activityValues = narrowBandControlValues(resolved);
   const set: SetParam = (key, value) => simulation.setMethodParam(method.methodId, key, value, session.id);
   const budget = NARROW_BAND_ACTIVITY_CONTROLS[0];
+  // The brick engine implements eight surface samples a cell only (nbfParticleSupported), so 64 is offered
+  // only where the uniform engine runs: the engine the running solver reports, or "brick" when asked for.
+  const ranEngine = session.diagnostics(state => state.gpuInfo?.nbEngine?.ran);
+  const brick = resolved.engine === "brick" || (resolved.engine !== "uniform" && ranEngine === "brick");
   return <>
     <RailReadout label="Dynamic detail" value={fine === undefined ? "—" : `${percent(fine, fine + (coarse ?? 0))} h`}
       hint="Where the solver runs h cells on its 4h base: tiles of 4×4×4 h cells running h in the accepted layout."
@@ -198,14 +202,14 @@ export function UniformTunePanel() {
       unit={budget.unit} hint={BUDGET_HINT} testId="scene-detail-tune-budget"
       onInput={value => set(budget.key, value)} onChange={value => set(budget.key, value)} />
     <RailChoice label="Surface particles" value={String(resolved.surfaceSamples) === "64" ? "64" : "8"}
-      options={[{ value: "8", label: "8" }, { value: "64", label: "64" }]}
-      hint="Particles a cell in the top cell and a half, where they define the surface. 64 gives a smoother, less biased surface (nothing finer than a cell) at more particle work; deeper particles are unchanged. Restarts the solver."
+      options={[{ value: "8", label: "8" }, { value: "64", label: "64", disabled: brick, ...(brick ? { hint: "The brick engine runs eight a cell only." } : {}) }]}
+      hint={`Particles a cell in the top cell and a half, where they define the surface. 64 gives a smoother, less biased surface (nothing finer than a cell) at more particle work; deeper particles are unchanged.${brick ? " The brick engine running this scene implements 8 only." : ""} Restarts the solver.`}
       testId="scene-detail-surface-samples" onChange={value => set("surfaceSamples", value)} />
     <RailChoice label="Transfer" value={resolved.particleTransfer === "apic" ? "apic" : "flip"}
       options={[{ value: "flip", label: "FLIP" }, { value: "apic", label: "APIC" }]}
       hint="How particles and grid exchange velocity. FLIP (95%) carries the particles' residual velocity; APIC (experimental) replaces it with quadratic affine transfers (Sato 2018). Restarts the solver."
       testId="scene-detail-particle-transfer" onChange={value => set("particleTransfer", value)} />
-    <RailChoice label="Tier census" value={String(resolved.tierCensus ?? "scene")}
+    <RailChoice label="Census" value={String(resolved.tierCensus ?? "scene")}
       options={[{ value: "scene", label: "Scene" }, { value: "default", label: "Default" }, { value: "splashFast", label: "Splash fast" }, { value: "splash", label: "Splash" }]}
       hint="Which tiles the brick engine runs at h. Default: every tile its particles reach (finest late ripples and spray, slowest). Splash: only thin or tightly curved surface (fastest, smoother elsewhere). Splash fast: also fast-moving tiles, so the impact looks like Default. Scene: the scene's own choice. Restarts the solver."
       testId="scene-detail-tier-census" onChange={value => set("tierCensus", value)} />
