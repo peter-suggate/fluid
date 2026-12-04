@@ -38,6 +38,13 @@
  *   every active slot's parent pressure (its tile's C X: a floating component's gauge, pressure-floating.wgsl.ts).
  * Every store is the budget's size or the parent's pools' (the heat is a C slot's tiles', tagged with the tile), none
  * the container's but the mask's bit planes (3 bits a 4h tile).
+ *
+ * The heat is measured only on the tiles the parent's census triggers (NB_S_TRIG, its importance or thin bit): the
+ * census already tests every surface tile for strain, rotation, impact, approach, shape misfit and thinness, and a tile
+ * with none of them has no deformation worth a fine tile (dt ‖∇u‖ ≥ 1 is strain); a brick with no triggered tile exits.
+ *
+ * Idle (BrickDetail: nothing on, no candidate, the fine engine empty, as its lagged receipts show): dtlIdle and dtlHeat
+ * alone, the candidates counted and nothing marked, so the fine engine and its presentation need not run.
  */
 import { BrickLayout, boxWGSL, brickAbiWGSL, foldArgs, resolveBox } from "./brick-abi";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
@@ -179,6 +186,15 @@ fn dtPrevSlot(i:u32)->u32{
   }
 }
 
+// The idle step (BrickDetail's idle mode: no tile on, no candidate, the fine engine empty): the heat alone, its
+// counters reset; the mask, the slot map and the previous step's words are left as the last full step left them, the
+// state the fine engine (not stepped while idle) last read.
+@compute @workgroup_size(64) fn dtlIdle(@builtin(global_invocation_id) g:vec3u){
+  let j=g.x;
+  if(j<DT_NBINS){atomicStore(&al[A_HIST+j],0u);atomicStore(&al[A_HISTH+j],0u);}
+  if(j==0u){atomicStore(&al[A_ST+${ST.CAND}u],0u);atomicAdd(&al[A_ST+${ST.STEP}u],1u);}
+}
+
 var<workgroup> wgGo:u32;
 var<workgroup> wgMax:array<atomic<u32>,8>;
 var<workgroup> wgN:atomic<u32>;
@@ -204,17 +220,22 @@ fn dtUndrawn(s:u32,l:u32,c:vec3i,t:u32){
 }
 @compute @workgroup_size(64) fn dtlHeat(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   let g=nbGroup(wid);
-  if(lane==0u){wgGo=select(0u,1u,g<nbListCount(NB_LIST_F_ALL));}
+  // The census's triggers (NB_S_TRIG: bit j tile j's importance, bit 8 + j its thin trigger) gate the heat: a tile
+  // whose surface the census finds neither straining, turning, striking, approaching, misfit nor thin is not
+  // measured (a still or uniformly moving brick's workgroup exits at once).
+  if(lane==0u){wgGo=0u;if(g<nbListCount(NB_LIST_F_ALL)){wgGo=nbSet[NB_S_TRIG+nbListSlot(NB_LIST_F_ALL,g)]&0xffffu;}}
   if(lane<8u){atomicStore(&wgMax[lane],0u);atomicStore(&wgThin[lane],0);atomicStore(&wgRec[lane],0u);}
-  if(workgroupUniformLoad(&wgGo)==0u){return;}
+  let trig=workgroupUniformLoad(&wgGo);
+  if(trig==0u){return;}
   let s=nbListSlot(NB_LIST_F_ALL,g);let o=nbFOrigin(s);
   // The surface cells first, listed, then the lanes share them: a surface lies on few of a brick's cells, scattered
   // over the lanes' eight, and walked in place every lane waited on its SIMD's slowest (0.28 of 0.36 ms a step on
   // cm12-figure-6's parent, 2026-11-23).
   for(var j=0u;j<8u;j++){
     let l=lane+64u*j;let c=o+vec3i(i32(l&7u),i32((l>>3u)&7u),i32(l>>6u));
-    if(!nbInWallBox(c)||!nbCellOwnerH(c)){continue;}
-    dtUndrawn(s,l,c,(l&7u)/4u+2u*(((l>>3u)&7u)/4u)+4u*((l>>6u)/4u));
+    let tl=(l&7u)/4u+2u*(((l>>3u)&7u)/4u)+4u*((l>>6u)/4u);
+    if((((trig>>tl)|(trig>>(8u+tl)))&1u)==0u||!nbInWallBox(c)||!nbCellOwnerH(c)){continue;}
+    dtUndrawn(s,l,c,tl);
     let p=dtPhi(c);
     if(p>=0.0||p<=-DT_SURF){continue;}
     wgCells[atomicAdd(&wgN,1u)]=l;
@@ -238,7 +259,7 @@ fn dtUndrawn(s:u32,l:u32,c:vec3i,t:u32){
   workgroupBarrier();
   if(lane>=8u){return;}
   let T=(o>>vec3u(2u))+vec3i(i32(lane&1u),i32((lane>>1u)&1u),i32(lane>>2u));
-  if(!dtIn(T)){return;}
+  if(!dtIn(T)||(((trig>>lane)|(trig>>(8u+lane)))&1u)==0u){return;}
   let raw=bitcast<f32>(atomicLoad(&wgMax[lane]));let i=dtIdx(T);let step=dtSt(${ST.STEP}u);
   // The undrawn volume, counted only past its share of the particles' (else 0: a resolved surface's noise), into
   // its exponential mean (a step's weight 1 - e^(-dt/τ); the steps a tile is not listed count 0).
@@ -362,12 +383,18 @@ fn dtActivate(i:u32){
 }`);
 }
 
+/** The idle step's dispatches (BrickDetailAlloc.encode idle): the heat alone. */
+export function brickDetailIdleDispatches(parent: Pick<BrickLayout, "cap">): Record<string, [number, number, number]> {
+  return { dtlIdle: [Math.ceil(DETAIL_ALL_BINS / 64), 1, 1], dtlHeat: foldArgs(Math.max(1, parent.cap.f)) };
+}
+
 /** The allocator's dispatches (workgroups), in order. */
 export function brickDetailAllocDispatches(parent: Pick<BrickLayout, "cap">, d: BrickDetailLayout, forced: number): Record<string, [number, number, number]> {
   const a = brickDetailAllocWords(d, parent, forced), H = brickDetailHash(d);
   const g = (n: number): [number, number, number] => [Math.max(1, Math.ceil(n / 64)), 1, 1];
   return {
     dtlClear: g(Math.max(H, d.budget, 64)),
+    // Its pool's bound; encoded indirectly over the parent's F list (BrickDetailAlloc.encode).
     dtlHeat: foldArgs(Math.max(1, parent.cap.f)),
     dtlThreshold: [1, 1, 1],
     dtlMark: g(a.cand + forced),

@@ -88,7 +88,7 @@
  */
 import { brickLowerOn, brickModuleCode } from "./brick-lower";
 import { BRICK_CELLS, BRICK_STRIDE, BrickLayout, CMASK_WORDS, FAIL, FLAG, NONE, PHI_AIR, PHI_AIR_C, SEAM, boxPadded, boxWGSL, brickAbiWGSL, foldArgs } from "./brick-abi";
-import type { BrickEngine } from "./brick-engine";
+import { uploadWords, type BrickEngine } from "./brick-engine";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
 import { BRICK_FILL_PARAM_WORDS, brickFillWGSL } from "./brick-present-fill.wgsl";
 import { BRICK_PHI_KIND, BRICK_PHI_PARAM_WORDS, BRICK_PHI_REACH, BRICK_PHI_SLOT_MASK, brickPhiWGSL } from "./brick-present-phi.wgsl";
@@ -1043,16 +1043,16 @@ export class BrickPresentation {
     this.blockCapacity = blockCap;
     this.phiStore = d.createBuffer({ label: "nb-brick.present.phiStore", size: 4 * (phiBlockBase(n) + 512 * blockCap), usage: B.STORAGE | B.COPY_DST | B.COPY_SRC });
     this.phiParams = brickPhiParams(L, n, far_m, engine.options.h_m);
-    d.queue.writeBuffer(this.phiStore, 0, this.phiParams);
+    uploadWords(d.queue, this.phiStore, 0, this.phiParams);
     this.phiParamsUniform = d.createBuffer({ label: "nb-brick.present.phiParams", size: 4 * BRICK_PHI_PARAM_WORDS, usage: B.UNIFORM | B.COPY_DST });
     d.queue.writeBuffer(this.phiParamsUniform, 0, this.phiParams);
     this.phiRing = d.createBuffer({ label: "nb-brick.present.phiRing", size: 4 * (4 + 2 * blockCap), usage: B.STORAGE | B.COPY_DST | B.COPY_SRC });
-    { const ring = new Uint32Array(4 + 2 * blockCap); ring[1] = blockCap; for (let i = 0; i < blockCap; i++) ring[4 + i] = i; d.queue.writeBuffer(this.phiRing, 0, ring); }
+    { const ring = new Uint32Array(4 + 2 * blockCap); ring[1] = blockCap; for (let i = 0; i < blockCap; i++) ring[4 + i] = i; uploadWords(d.queue, this.phiRing, 0, ring); }
     const phiEntries = [{ binding: 10, resource: { buffer: this.phiStore } },
       { binding: 12, resource: { buffer: this.phiRing } }];
     // Far everywhere at first: every vertex above the margin.
     this.signs = d.createBuffer({ label: "nb-brick.present.signs", size: 4 * pvBricks, usage: B.STORAGE | B.COPY_DST | B.COPY_SRC });
-    d.queue.writeBuffer(this.signs, 0, new Uint32Array(pvBricks).fill(0b10101010101010));
+    uploadWords(d.queue, this.signs, 0, new Uint32Array(pvBricks).fill(0b10101010101010));
     this.surfaceBlocks = d.createBuffer({ label: "nb-brick.present.surfaceBlocks", size: 4 * surfaceBlockWords(pvBricks), usage: B.STORAGE | B.INDIRECT | B.COPY_DST | B.COPY_SRC });
     this.blocksReset = d.createBuffer({ label: "nb-brick.present.surfaceBlocksReset", size: 16, usage: B.COPY_SRC | B.COPY_DST });
     d.queue.writeBuffer(this.blocksReset, 0, new Uint32Array([0, 0, 1, 0]));
@@ -1074,7 +1074,7 @@ export class BrickPresentation {
       const buffer = (label: string, words: number, usage: number) => { listBytes += 4 * words; return d.createBuffer({ label: `nb-brick.present.${label}`, size: 4 * words, usage }); };
       const snap = buffer("snap", cap.c + cap.f + PS_SLOT * cap.c, B.STORAGE | B.COPY_DST | B.COPY_SRC);
       // The last copy read no slot: every live slot differs on the first frame (the full copy).
-      d.queue.writeBuffer(snap, 0, new Uint32Array(cap.c + cap.f).fill(NONE));
+      uploadWords(d.queue, snap, 0, new Uint32Array(cap.c + cap.f).fill(NONE));
       const stamps = buffer("stamps", pvBricks, B.STORAGE);
       const listV = buffer("listV", 4 + pvBricks, B.STORAGE | B.INDIRECT | B.COPY_DST | B.COPY_SRC);
       const reset = buffer("reset", 4, B.COPY_SRC | B.COPY_DST);
@@ -1238,7 +1238,7 @@ export class BrickPresentation {
     const d = this.engine.device, l = this.lists!, cap = this.engine.layout.cap;
     d.queue.writeBuffer(this.params, 12, new Float32Array([on ? 1 : 0]));
     // Every live slot differs from the snapshot: the next copy lists every brick about a held page or F brick.
-    d.queue.writeBuffer(l.snap, 0, new Uint32Array(cap.c + cap.f).fill(NONE));
+    uploadWords(d.queue, l.snap, 0, new Uint32Array(cap.c + cap.f).fill(NONE));
   }
 
   /** The sparse vertices as a consumer binds them (DenseLevelSetVolumeConsumerSource.brickPhi): the store, the

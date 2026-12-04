@@ -46,6 +46,9 @@ export interface BrickDetailSurfaceOptions {
   /** The mask (brick-detail.wgsl.ts): its tiles an axis, a tile's fine cells on an edge, and the on plane's first
    * word in the fine engine's dir. */
   readonly mask: { readonly tiles: readonly [number, number, number]; readonly unit: number; readonly word: number; readonly budget: number };
+  /** The allocator's active list in the fine engine's `src` (brick-detail.wgsl.ts brickDetailSrc): the active count's
+   * word and the keys' first word (tile indices, the first `budget` slots the on tiles). */
+  readonly active: { readonly count: number; readonly keys: number };
   /** The air value past the presented cells (m). */
   readonly far_m: number;
 }
@@ -58,17 +61,22 @@ export function brickDetailSurfaceCapacity(cells: readonly number[], maxBytes: n
   return Math.max(3, Math.min(Math.floor(maxBytes / VERTEX_BYTES / 3) * 3, 6 * 2 * (x * y + y * z + x * z), tiles));
 }
 
+/** The workgroups an axis that cover a tile's cubes (unit fine cells, the capped face's cube past it): cubes from
+ * unit · T − 1, 8 a workgroup. */
+export const detailSurfaceSpan = (unit: number) => Math.ceil((unit + 2) / 8);
+
 export function brickDetailSurfaceWGSL(o: BrickDetailSurfaceOptions): string {
   // A face is capped (air past it) where it is closed and not the floor.
   const closed = (a: number, side: number) => !(a === 1 && side === 0);
   const b3 = (side: number) => `vec3<bool>(${[0, 1, 2].map(a => closed(a, side)).join(",")})`;
-  const groups = o.cells.map(n => Math.ceil((n + 2) / 8));
+  const span = detailSurfaceSpan(o.mask.unit);
   return /* wgsl */`
 ${marchingCubesLookupWGSL}
 struct SurfaceVertex { position:vec4f, normal:vec4f }
 const DS_CELLS:vec3i=vec3i(${o.cells.join(",")});
 const DS_BRICKS:vec3i=vec3i(${o.bricks.join(",")});
-const DS_GROUPS:vec3i=vec3i(${groups.join(",")});
+const DS_SPAN:u32=${span}u;const DS_UNIT_G:i32=${o.mask.unit / 8};const DS_B:u32=${o.mask.budget}u;
+const DS_COUNT:u32=${o.active.count}u;const DS_KEYS:u32=${o.active.keys}u;
 // The capped faces: closed side walls and lid (the floor is open, as a coupled face).
 const DS_CLOSED_LO:vec3<bool>=${b3(0)};const DS_CLOSED_HI:vec3<bool>=${b3(1)};
 const DS_H:f32=${o.h_m};const DS_FAR:f32=${o.far_m};
@@ -82,6 +90,7 @@ override capacity:u32=3u;
 @group(0) @binding(4) var<storage,read> dtl:array<u32>;
 @group(0) @binding(5) var<storage,read> dsPhiDir:array<u32>;
 @group(0) @binding(6) var<storage,read> dsPhiPool:array<u32>;
+@group(0) @binding(7) var<storage,read> dsSrc:array<u32>;
 ${brickPhiWGSL({ store: "dsPhiStore", dir: "dsPhiDir", pool: "dsPhiPool" })}
 var<workgroup> wgCount:atomic<u32>;
 var<workgroup> wgBase:u32;
@@ -97,12 +106,14 @@ fn dsGrad(v:vec3i)->vec3f{
 // The cube's corners in marching-cubes order (the water's windowCell order).
 const DS_CORNER=array<vec3i,8>(vec3i(0,0,0),vec3i(1,0,0),vec3i(1,1,0),vec3i(0,1,0),vec3i(0,0,1),vec3i(1,0,1),vec3i(1,1,1),vec3i(0,1,1));
 // Cube c is meshed: inside the presented cells, or one past them on a capped face (its wall face).
-// ... and its cell's tile is on (a cube past the cells takes the tile it caps).
+// ... and its cell's tile is the workgroup's on tile T (a cube past the cells takes the tile it caps): each on tile's
+// workgroups mesh its cubes alone, so no cube is meshed twice.
+var<private> dsTile:vec3i;
 fn dsCube(c:vec3i)->bool{
   let lo=select(vec3i(0),vec3i(-1),DS_CLOSED_LO);let hi=DS_CELLS+select(vec3i(0),vec3i(1),DS_CLOSED_HI);
   if(!(all(c>=lo)&&all(c<hi))){return false;}
   let t=min(clamp(c,vec3i(0),DS_CELLS-vec3i(1))>>vec3u(DS_SHIFT),DS_TILES-vec3i(1));let i=u32(t.x+DS_TILES.x*(t.y+DS_TILES.y*t.z));
-  return ((dtl[DS_ON+(i>>5u)]>>(i&31u))&1u)!=0u;
+  return all(t==dsTile)&&((dtl[DS_ON+(i>>5u)]>>(i&31u))&1u)!=0u;
 }
 fn dsCase(c:vec3i,value:ptr<function,array<f32,8>>)->u32{
   for(var k=0u;k<8u;k++){(*value)[k]=0.5-dsPhi(c+DS_CORNER[k])/DS_H;}
@@ -117,8 +128,14 @@ fn dsVertex(c:vec3i,edge:u32,value:ptr<function,array<f32,8>>)->SurfaceVertex{
   if(dot(n,n)<1e-20){n=vec3f(0.0,1.0,0.0);}
   return SurfaceVertex(vec4f(DS_ORIGIN+p*DS_H,1.0),vec4f(normalize(n),0.0));
 }
+// A workgroup an (on slot, span³ offset): wid.y the slot (past the active count it exits), wid.x the offset w of the
+// workgroups 8³ cubes each whose cubes 8g - 1 .. 8g + 6 cover tile T's (g = T · unit / 8 + w).
 @compute @workgroup_size(64) fn detailSurface(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
-  let g=vec3i(wid);
+  if(wid.y>=min(dsSrc[DS_COUNT],DS_B)){return;}
+  let key=dsSrc[DS_KEYS+wid.y];let n=vec3u(DS_TILES);
+  dsTile=vec3i(vec3u(key%n.x,(key/n.x)%n.y,key/(n.x*n.y)));
+  let w=vec3i(vec3u(wid.x%DS_SPAN,(wid.x/DS_SPAN)%DS_SPAN,wid.x/(DS_SPAN*DS_SPAN)));
+  let g=DS_UNIT_G*dsTile+w;
   if(lid==0u){
     atomicStore(&wgCount,0u);
     var live=0u;
@@ -178,7 +195,7 @@ export class BrickDetailSurface {
     readonly mask: { readonly buffer: GPUBuffer; readonly word: number; readonly tiles: readonly [number, number, number]; readonly origin_m: readonly [number, number, number]; readonly tile_m: number },
   ) {}
 
-  static async create(device: GPUDevice, presentation: BrickPresentation, o: BrickDetailSurfaceOptions, dir: GPUBuffer): Promise<BrickDetailSurface> {
+  static async create(device: GPUDevice, presentation: BrickPresentation, o: BrickDetailSurfaceOptions, dir: GPUBuffer, src: GPUBuffer): Promise<BrickDetailSurface> {
     const capacity = brickDetailSurfaceCapacity(o.cells, Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize), o.mask);
     const module = device.createShaderModule({ label: "nb-brick.detailSurface", code: brickDetailSurfaceWGSL(o) });
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === "error");
@@ -190,7 +207,8 @@ export class BrickDetailSurface {
       { binding: 2, visibility: B, buffer: { type: "storage" } },
       { binding: 3, visibility: B, buffer: { type: "storage" } },
       { binding: 4, visibility: B, buffer: { type: "read-only-storage" } },
-      { binding: 5, visibility: B, buffer: { type: "read-only-storage" } }, { binding: 6, visibility: B, buffer: { type: "read-only-storage" } }] });
+      { binding: 5, visibility: B, buffer: { type: "read-only-storage" } }, { binding: 6, visibility: B, buffer: { type: "read-only-storage" } },
+      { binding: 7, visibility: B, buffer: { type: "read-only-storage" } }] });
     const pipeline = await device.createComputePipelineAsync({ label: "nb-brick.detailSurface", layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module, entryPoint: "detailSurface", constants: { capacity } } });
     const vertices = device.createBuffer({ label: "nb-brick.detailSurface.vertices", size: VERTEX_BYTES * capacity, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const args = device.createBuffer({ label: "nb-brick.detailSurface.args", size: ARGS_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
@@ -198,14 +216,18 @@ export class BrickDetailSurface {
     const phi = presentation.phiSource, group = device.createBindGroup({ label: "nb-brick.detailSurface", layout, entries: [
       { binding: 0, resource: { buffer: phi.store } }, { binding: 1, resource: { buffer: presentation.shown } },
       { binding: 2, resource: { buffer: args } }, { binding: 3, resource: { buffer: vertices } }, { binding: 4, resource: { buffer: dir } },
-      { binding: 5, resource: { buffer: phi.dir } }, { binding: 6, resource: { buffer: phi.pool } }] });
-    const groups = o.cells.map(n => Math.ceil((n + 2) / 8)) as unknown as [number, number, number];
+      { binding: 5, resource: { buffer: phi.dir } }, { binding: 6, resource: { buffer: phi.pool } }, { binding: 7, resource: { buffer: src } }] });
+    // The on slots' (the budget's), never the lattice's: an empty slot's workgroups exit at once.
+    const groups: [number, number, number] = [detailSurfaceSpan(o.mask.unit) ** 3, o.mask.budget, 1];
     const mask = { buffer: dir, word: o.mask.word, tiles: o.mask.tiles, origin_m: o.origin_m, tile_m: o.mask.unit * o.h_m };
     return new BrickDetailSurface(vertices, args, capacity, pipeline, group, groups, mask);
   }
 
   /** The water's draw: the pool and its indirect arguments. */
   get geometry() { return { vertices: this.vertices, indirect: this.args, indirectOffset: 0 }; }
+
+  /** Draw nothing (the detail engine idle: no tile on). */
+  clear(encoder: GPUCommandEncoder) { encoder.clearBuffer(this.args, 0, 4); }
 
   /** Mesh the presentation's current φ (encode after the presentation's copy). */
   encode(encoder: GPUCommandEncoder) {

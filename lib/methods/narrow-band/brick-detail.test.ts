@@ -37,18 +37,18 @@ import { sceneEditRequiresReset } from "../../core/webgpu-renderer";
 import { surfaceRasterShader } from "../../core/webgpu-water-pipeline";
 import { brickSceneSetup } from "./brick-scene";
 import { BRICK_STATIC_EDIT_K, brickStaticCutBricks } from "./brick-static.wgsl";
-import { BrickDetailBodies, brickDetailPools, brickDetailSpecs, DETAIL_RING } from "./brick-detail";
+import { BrickDetail, BrickDetailBodies, brickDetailPools, brickDetailSpecs, DETAIL_IDLE_CALM, DETAIL_RING, detailPresentBlocks, type DetailAllocReceipt } from "./brick-detail";
 import { brickDetailPlan, DETAIL_DEFAULT_BUDGET } from "./brick-detail-regions";
 import { brickDetailSceneGaps, brickDetailSubScene } from "./brick-detail-scene";
 import { brickDetailHash, brickDetailPlaneWords, brickDetailSrc, brickDetailWGSL, DETAIL_HASH_WGSL, type BrickDetailLayout } from "./brick-detail.wgsl";
 import { brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords, DETAIL_ALL_BINS, DETAIL_BINS, DETAIL_HEAT_MIN, DETAIL_HEAT_WORDS, DETAIL_HOLD_BINS, DETAIL_THIN_BINS, DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
 import { fluidLayout } from "./fluid-grid.wgsl";
-import { brickDetailSurfaceCapacity, brickDetailSurfaceWGSL } from "./brick-detail-surface";
+import { brickDetailSurfaceCapacity, brickDetailSurfaceWGSL, detailSurfaceSpan } from "./brick-detail-surface";
 import { BRICK_SOURCE_WGSL, brickSourceWGSL } from "./brick-source.wgsl";
 import { brickResidencyKernels } from "./brick-residency.wgsl";
 import { brickSetKernels } from "./brick-set.wgsl";
 import { brickRegionHeatKernels } from "./brick-region-heat.wgsl";
-import { BODY_FLAG, BrickLayout, FLAG_DTL_OUT, resolveBox } from "./brick-abi";
+import { BODY_FLAG, BrickLayout, FLAG_DTL_OUT, H, resolveBox } from "./brick-abi";
 import type { Vec3 } from "./brick-engine";
 import "../index";
 
@@ -311,10 +311,14 @@ test("the fine engine's bodies: the parent's, one-way, a K slot a fine brick", (
 
 test("the fine surface: the floor open, the side walls and lid capped, the budget's pool", () => {
   const mask = { tiles: [16, 16, 16] as [number, number, number], unit: 8, word: 1234, budget: 64 };
-  const text = brickDetailSurfaceWGSL({ cells: [128, 128, 128], bricks: [16, 16, 16], h_m: 0.01, origin_m: [0, 0, 0], mask, far_m: 1 });
+  const text = brickDetailSurfaceWGSL({ cells: [128, 128, 128], bricks: [16, 16, 16], h_m: 0.01, origin_m: [0, 0, 0], mask, active: { count: 4, keys: 99 }, far_m: 1 });
   assert.match(text, /DS_CLOSED_LO:vec3<bool>=vec3<bool>\(true,false,true\)/, "the floor is open");
   assert.match(text, /DS_CLOSED_HI:vec3<bool>=vec3<bool>\(true,true,true\)/);
   assert.match(text, /DS_SHIFT:u32=3u;const DS_ON:u32=1234u;/);
+  // The on slots' workgroups (the budget's), never the lattice's: a tile's cubes and its capped face, 8 an axis.
+  assert.match(text, /DS_SPAN:u32=2u;const DS_UNIT_G:i32=1;const DS_B:u32=64u;/);
+  assert.match(text, /DS_COUNT:u32=4u;const DS_KEYS:u32=99u;/);
+  assert.equal(detailSurfaceSpan(16), 3, "x4: cubes 16T - 1 .. 16T + 16 in three workgroups an axis");
   assert.equal(brickDetailSurfaceCapacity([128, 128, 128], 2 ** 40, mask), 6 * 2 * 3 * 8 * 8 * 64, "the budget's, not the lattice's");
   assert.equal(brickDetailSurfaceCapacity([128, 128, 128], 2 ** 40) % 3, 0, "whole triangles");
   assert.equal(brickDetailSurfaceCapacity([128, 128, 128], 32 * 300), 300, "held to the device's binding");
@@ -352,4 +356,37 @@ test("the scene document: validation, the editor's tiers, re-seeding, refusal", 
   assert.equal(detailRegionRefusal(scene, "x"), undefined);
   assert.match(detailRegionRefusal(teaser({ refinementRegions: [r] }), "The uniform engine")!, /only the brick NB-FLIP engine/);
   assert.match(detailRegionRefusal(teaser({ automaticDetail: { factor: 2 } }), "The uniform engine")!, /automatic detail/);
+});
+
+test("idle: the fine step, its presentation and its mesh stop after DETAIL_IDLE_CALM quiet receipts with the fine engine empty, and resume at the first candidate", () => {
+  const calls: string[] = [], header = new Uint32Array(256);
+  const d = Object.assign(Object.create(BrickDetail.prototype), {
+    alloc: { receipt: undefined as DetailAllocReceipt | undefined, submit: (idle?: boolean) => calls.push(idle ? "idle" : "full") },
+    engine: { receipt: { step: 0, header }, advance: () => calls.push("fine") },
+    presentation: { encode: () => calls.push("present") }, surface: { encode: () => calls.push("mesh"), clear: () => calls.push("clear") },
+    idle: false, calm: 0, seen: 0, meshCleared: false,
+  }) as BrickDetail & { alloc: { receipt?: DetailAllocReceipt } };
+  const step = (r?: DetailAllocReceipt) => { if (r) d.alloc.receipt = r; calls.length = 0; d.advance(); d.present({} as GPUCommandEncoder); return calls.join(","); };
+  assert.equal(step(), "full,fine,present,mesh", "no receipt yet: the full step");
+  for (let k = 1; k < DETAIL_IDLE_CALM; k++) assert.equal(step({ seq: k, candidates: 0, active: 0 }), "full,fine,present,mesh", `${k} quiet receipts`);
+  header[H.LIVE_F] = 3;
+  assert.equal(step({ seq: DETAIL_IDLE_CALM, candidates: 0, active: 0 }), "full,fine,present,mesh", "the fine engine still holds bricks");
+  header[H.LIVE_F] = 0;
+  assert.equal(step({ seq: DETAIL_IDLE_CALM + 1, candidates: 0, active: 0 }), "idle,clear", "idle: the heat alone, the mesh drawn empty once");
+  assert.equal(step(), "idle", "no new receipt: still idle");
+  assert.equal(step({ seq: DETAIL_IDLE_CALM + 2, candidates: 2, active: 0 }), "full,fine,present,mesh", "a candidate: the full step at once");
+  assert.equal(step({ seq: DETAIL_IDLE_CALM + 3, candidates: 0, active: 0 }), "full,fine,present,mesh", "the calm count starts again");
+  for (let k = 4; k < 4 + DETAIL_IDLE_CALM; k++) step({ seq: DETAIL_IDLE_CALM + k, candidates: 0, active: 0 });
+  assert.equal(d.idle, true);
+  let seq = (d as unknown as { seen: number }).seen;
+  assert.equal(step({ seq: ++seq, candidates: 1, active: 0 }), "full,fine,present,mesh");
+  for (let k = 0; k < DETAIL_IDLE_CALM; k++) { seq += 2; step({ seq, candidates: 0, active: 0 }); }
+  assert.equal(d.idle, false, "receipts with gaps between them (a step unread) never count as running calm");
+  for (let k = 0; k < DETAIL_IDLE_CALM; k++) step({ seq: ++seq, candidates: 0, active: 0 });
+  assert.equal(d.idle, true);
+  assert.equal(step({ seq: ++seq, candidates: 0, active: 5 }), "full,fine,present,mesh", "a tile on (frozen past the entry's receipt): the full step");
+});
+
+test("the fine presentation's φ blocks are the fine engine's F pool, never the container's surface estimate", () => {
+  assert.equal(detailPresentBlocks({ f: 1080 }), 1080);
 });

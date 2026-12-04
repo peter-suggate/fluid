@@ -24,8 +24,8 @@ import { fluidLatticeFarPhi } from "../../core/initial-liquid-lattice";
 import { sceneLatticeDimensions } from "../../core/scene-lattice-dimensions";
 import { brickDetailPlan, type DetailPlan } from "./brick-detail-regions";
 import { brickDetailFrame, brickDetailSceneGaps, brickDetailSubScene } from "./brick-detail-scene";
-import { type BrickDetailLayout } from "./brick-detail.wgsl";
-import { DETAIL_ST, brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords } from "./brick-detail-alloc.wgsl";
+import { DETAIL_ST, brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords, brickDetailIdleDispatches } from "./brick-detail-alloc.wgsl";
+import { DETAIL_META, brickDetailSrc, type BrickDetailLayout } from "./brick-detail.wgsl";
 import { BrickEngine, type Vec3 } from "./brick-engine";
 import type { BrickLayout } from "./brick-abi";
 import { BrickPresentation } from "./brick-present";
@@ -36,7 +36,7 @@ import { brickStaticCutBricks } from "./brick-static.wgsl";
 import { solidWorldForFluidLattice } from "../../core/solid-world";
 import { brickSceneSetup, type BrickSceneSetup } from "./brick-scene";
 import { fluidLayout } from "./fluid-grid.wgsl";
-import { BODY_FLAG } from "./brick-abi";
+import { ARGS, BODY_FLAG, H, LIST } from "./brick-abi";
 import type { BrickBodiesBinding, BrickBodiesHeader } from "./bodies-binding.wgsl";
 import { GPU_RIGID_EXCHANGE_BYTES } from "../../core/webgpu-eulerian";
 
@@ -52,6 +52,9 @@ export interface BrickDetailSpec {
   readonly bodies: boolean;
 }
 
+/** Receipts running with no candidate and no tile on before a detail engine idles (BrickDetail.idle). */
+export const DETAIL_IDLE_CALM = 4;
+
 /** The ring's slots a budget: an active tile's inactive neighbours, a sheet's two sides and its rim. */
 export const DETAIL_RING = 2;
 
@@ -66,6 +69,9 @@ export function brickDetailPools(layout: Pick<BrickDetailLayout, "factor" | "bud
   const c = Math.min(f, Math.max(128, Math.ceil(2 * layout.budget * Math.min(1, 64 / perPage))));
   return { f, c, b: 16, k: Math.min(k, f), particles: Math.max(4096, 400 * f), t: Math.min(512 * c, Math.max(4 * f, 8192)) };
 }
+
+/** The fine presentation's φ block pool: the fine engine's F pool (BrickDetail.create). */
+export const detailPresentBlocks = (pools: { readonly f: number }) => pools.f;
 
 /**
  * The scene's detail engine (one or none); an explicit refusal (throws) when the scene asks for detail the engine
@@ -94,10 +100,25 @@ export function brickDetailSpecs(scene: SceneDescription, _setup: BrickSceneSetu
   return [{ plan, setup, layout, low_m: brickDetailFrame(scene).low_m, farPhi_m: fluidLatticeFarPhi(sub), bodies }];
 }
 
+/** The allocator's lagged receipt: the step's candidates and active tiles (BrickDetail's idle test). */
+export interface DetailAllocReceipt { readonly seq: number; readonly candidates: number; readonly active: number }
+/** Receipt buffers in flight. */
+const ALLOC_RECEIPTS = 4;
+const ALLOC_RECEIPT_WORDS = 2;
+const FULL_ORDER = ["dtlClear", "dtlHeat", "dtlThreshold", "dtlMark", "dtlRing", "dtlNodes"] as const;
+const IDLE_ORDER = ["dtlIdle", "dtlHeat"] as const;
+
 /** The allocator: the mask, the slots and the parent's nodes, a pass after every parent step. */
 export class BrickDetailAlloc {
   private group?: GPUBindGroup;
-  private constructor(private readonly device: GPUDevice, private readonly parent: BrickEngine, private readonly pipelines: readonly [GPUComputePipeline, [number, number, number]][], private readonly bindLayout: GPUBindGroupLayout, readonly state: GPUBuffer, private readonly forced: Uint32Array, private readonly forcedAt: number) {}
+  private src?: GPUBuffer;
+  private seq = 0;
+  private readonly receipts: { buffer: GPUBuffer; busy: boolean }[] = [];
+  /** The newest receipt read back (non-blocking, a step or two late). */
+  receipt?: DetailAllocReceipt;
+  private constructor(private readonly device: GPUDevice, private readonly parent: BrickEngine, private readonly pipelines: ReadonlyMap<string, [GPUComputePipeline, [number, number, number]]>, private readonly bindLayout: GPUBindGroupLayout, readonly state: GPUBuffer, private readonly forced: Uint32Array, private readonly forcedAt: number, private readonly metaAt: number) {
+    for (let i = 0; i < ALLOC_RECEIPTS; i++) this.receipts.push({ buffer: device.createBuffer({ label: `nb-brick.detailAlloc.receipt${i}`, size: 4 * ALLOC_RECEIPT_WORDS, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false });
+  }
 
   static async create(device: GPUDevice, parent: BrickEngine, spec: Pick<BrickDetailSpec, "plan" | "layout">): Promise<BrickDetailAlloc> {
     const forced = spec.plan.forced, o = { dt_s: parent.options.dt_s, h_m: parent.options.h_m, forced: forced.length, runAt: fluidLayout(parent.layout).fcell.RUN };
@@ -111,17 +132,18 @@ export class BrickDetailAlloc {
       ...[4, 5, 6].map(binding => ({ binding, visibility: C, buffer: { type: "storage" as const } })),
       ...[7, 8].map(binding => ({ binding, visibility: C, buffer: { type: "read-only-storage" as const } }))] });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const dispatches = brickDetailAllocDispatches(parent.layout, spec.layout, forced.length);
-    const pipelines = await Promise.all(Object.entries(dispatches).map(async ([entryPoint, groups]) =>
-      [await device.createComputePipelineAsync({ label: `${label}.${entryPoint}`, layout: pipelineLayout, compute: { module, entryPoint } }), groups] as [GPUComputePipeline, [number, number, number]]));
+    const dispatches = { ...brickDetailAllocDispatches(parent.layout, spec.layout, forced.length), ...brickDetailIdleDispatches(parent.layout) };
+    const pipelines = new Map(await Promise.all(Object.entries(dispatches).map(async ([entryPoint, groups]) =>
+      [entryPoint, [await device.createComputePipelineAsync({ label: `${label}.${entryPoint}`, layout: pipelineLayout, compute: { module, entryPoint } }), groups]] as [string, [GPUComputePipeline, [number, number, number]]])));
     const words = brickDetailAllocWords(spec.layout, parent.layout, forced.length);
     const state = device.createBuffer({ label: `${label}.state`, size: 4 * words.words, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-    return new BrickDetailAlloc(device, parent, pipelines, layout, state, forced, words.forced);
+    return new BrickDetailAlloc(device, parent, pipelines, layout, state, forced, words.forced, brickDetailSrc(spec.layout).meta);
   }
 
   /** Bind the fine engine's `src` and `dir` (once, before the first encode), and write the authored tiles. */
   bind(src: GPUBuffer, dir: GPUBuffer, fine: BrickLayout) {
     const p = this.parent;
+    this.src = src;
     this.group = this.device.createBindGroup({ label: "nb-brick.detailAlloc", layout: this.bindLayout, entries: [
       { binding: 0, resource: { buffer: p.buffer("set") } }, { binding: 1, resource: { buffer: p.buffer("dir") } },
       { binding: 2, resource: { buffer: p.buffer("phi") } }, { binding: 3, resource: { buffer: p.buffer("vel") } },
@@ -131,21 +153,39 @@ export class BrickDetailAlloc {
     if (this.forced.length) this.device.queue.writeBuffer(this.state, 4 * this.forcedAt, new Uint32Array(this.forced));
   }
 
-  encode(encoder: GPUCommandEncoder) {
+  /** The full step (the six dispatches), or the idle step (dtlIdle and dtlHeat: the candidates counted, nothing marked). */
+  encode(encoder: GPUCommandEncoder, idle = false) {
     if (!this.group) throw new Error("NB-FLIP detail allocator: encoded before bind");
-    const pass = encoder.beginComputePass({ label: "nb-brick.detailAlloc" });
+    const pass = encoder.beginComputePass({ label: idle ? "nb-brick.detailAlloc.idle" : "nb-brick.detailAlloc" });
     pass.setBindGroup(0, this.group);
-    for (const [pipeline, groups] of this.pipelines) { pass.setPipeline(pipeline); pass.dispatchWorkgroups(...groups); }
+    // dtlHeat over the parent's F list (its G1 arguments, as the live edit's restamp between steps), not its pool.
+    const args = this.parent.buffer("args"), heatAt = 4 * (ARGS.PER_LIST * LIST.F_ALL + ARGS.G1);
+    for (const name of idle ? IDLE_ORDER : FULL_ORDER) {
+      const [pipeline, groups] = this.pipelines.get(name)!; pass.setPipeline(pipeline);
+      if (name === "dtlHeat") pass.dispatchWorkgroupsIndirect(args, heatAt); else pass.dispatchWorkgroups(...groups);
+    }
     pass.end();
   }
 
-  /** Encode and submit alone. */
-  submit() {
+  /** Encode and submit alone, with a receipt when a buffer is free (read back without a fence). */
+  submit(idle = false) {
     const enc = this.device.createCommandEncoder({ label: "nb-brick.detailAlloc" });
-    this.encode(enc); this.device.queue.submit([enc.finish()]);
+    this.encode(enc, idle);
+    const seq = ++this.seq, r = this.receipts.find(x => !x.busy);
+    if (r) {
+      r.busy = true;
+      enc.copyBufferToBuffer(this.state, 4 * DETAIL_ST.CAND, r.buffer, 0, 4);
+      enc.copyBufferToBuffer(this.src!, 4 * (this.metaAt + DETAIL_META.ACTIVE), r.buffer, 4, 4);
+    }
+    this.device.queue.submit([enc.finish()]);
+    if (r) r.buffer.mapAsync(GPUMapMode.READ).then(() => {
+      const w = new Uint32Array(r.buffer.getMappedRange().slice(0));
+      r.buffer.unmap(); r.busy = false;
+      if (!this.receipt || this.receipt.seq < seq) this.receipt = { seq, candidates: w[0]!, active: w[1]! };
+    }, () => { r.busy = false; });
   }
 
-  destroy() { this.state.destroy(); }
+  destroy() { this.state.destroy(); for (const r of this.receipts) r.buffer.destroy(); }
 }
 
 /** What a detail engine shares with its parent's build. Not the stages: the fine engine runs all-h (fluidStages), as
@@ -206,17 +246,54 @@ export class BrickDetail {
       detail: spec.layout,
       primeDetail: (buffer, layout) => { alloc.bind(buffer("src"), buffer("dir"), layout); alloc.submit(); },
     });
-    const presentation = await BrickPresentation.create(engine, spec.farPhi_m, s.presentCells);
+    // The presentation's φ blocks (the presented bricks at the surface, and the coarse bricks about them) are the fine
+    // engine's bricks: its F pool, never the container's surface estimate (brickPresentBlocks: 131072 blocks, 270 MB,
+    // for a ×4 128³ dam, whose fine presentation peaked at 75 blocks with 464 F bricks). Past it, FAIL.PRESENT.
+    const presentation = await BrickPresentation.create(engine, spec.farPhi_m, s.presentCells, undefined, undefined, undefined, detailPresentBlocks(s.capacities));
     const cells = (s.presentCells ?? s.lattice) as unknown as [number, number, number], d = spec.layout;
     const surface = await BrickDetailSurface.create(device, presentation, {
       cells, bricks: s.lattice.map(n => n >> 3) as unknown as [number, number, number], h_m: s.h_m, origin_m: spec.low_m, far_m: spec.farPhi_m,
       mask: { tiles: d.tiles, unit: 4 * d.factor, word: engine.layout.dir.dtl, budget: d.budget },
-    }, engine.buffer("dir"));
+      active: { count: brickDetailSrc(d).meta + DETAIL_META.ACTIVE, keys: brickDetailSrc(d).keys },
+    }, engine.buffer("dir"), engine.buffer("src"));
     return new BrickDetail(spec, engine, alloc, presentation, surface, bodies);
   }
 
-  /** The step after the parent's: the mask and the parent's new state, then the fine step (one queue, in order). */
-  advance() { this.alloc.submit(); this.engine.advance(1); }
+  /** Idle: no tile on, no candidate and the fine engine empty in DETAIL_IDLE_CALM receipts running; the fine step,
+   * its presentation and its mesh are skipped, the allocator measures the heat alone (BrickDetailAlloc.encode idle). */
+  idle = false;
+  private calm = 0;
+  private seen = 0;
+  private meshCleared = false;
+
+  /** The step after the parent's: the mask and the parent's new state, then the fine step (one queue, in order); idle,
+   * the heat alone. */
+  advance() {
+    this.watch();
+    if (this.idle) { this.alloc.submit(true); return; }
+    this.alloc.submit(); this.engine.advance(1);
+  }
+
+  /**
+   * The idle test on the newest receipts (non-blocking, a step or two late). Enter: DETAIL_IDLE_CALM receipts running
+   * with no candidate and no tile on, and the fine engine's newest receipt holding no F brick (its tiles' liquid
+   * retired). Leave: the first receipt with a candidate (or a tile on), so the full step runs a step or two after the
+   * heat appears and the tiles turn on then, fresh from the parent's state. Idle, the allocator leaves the mask and the
+   * slot map as the last full step left them, the state the fine engine last read: the two never disagree. A tile the
+   * full steps turned on after the entry's receipt (heat in the receipt's lag) holds frozen, undrawn, until the next
+   * receipt shows it on and the full step resumes.
+   */
+  private watch() {
+    const r = this.alloc.receipt;
+    if (!r || r.seq === this.seen) return;
+    const gap = r.seq - this.seen > 1; this.seen = r.seq;
+    const quiet = r.candidates === 0 && r.active === 0;
+    if (!quiet) { this.calm = 0; this.idle = false; return; }
+    // Running receipts only: a step whose receipt was not taken (every buffer in flight) may have held a candidate.
+    this.calm = gap ? 1 : this.calm + 1;
+    const fine = this.engine.receipt;
+    if (!this.idle && this.calm >= DETAIL_IDLE_CALM && fine && fine.header[H.LIVE_F] === 0) this.idle = true;
+  }
 
   /** The live voxel edit's preflight on this engine (its own mask, the scene's patches refined): throws, changing nothing. */
   validateSolids(scene: SceneDescription) {
@@ -240,8 +317,12 @@ export class BrickDetail {
     if (ranges && hi[0] > lo[0]) this.engine.restampStatics(mask.words, ranges, lo, hi);
   }
 
-  /** The presentation's copy, then its mesh. */
-  present(encoder: GPUCommandEncoder) { this.presentation.encode(encoder); this.surface.encode(encoder); }
+  /** The presentation's copy, then its mesh; idle, none (the mesh drawn empty once: nothing is on). */
+  present(encoder: GPUCommandEncoder) {
+    if (this.idle) { if (!this.meshCleared) { this.surface.clear(encoder); this.meshCleared = true; } return; }
+    this.meshCleared = false;
+    this.presentation.encode(encoder); this.surface.encode(encoder);
+  }
 
   destroy() { this.surface.destroy(); this.presentation.destroy(); this.engine.destroy(); this.alloc.destroy(); this.bodies?.destroy(); }
 }
