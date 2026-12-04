@@ -36,6 +36,7 @@ const surfaceAdvectionValues=(value:unknown)=>{const a=narrowBandSurfaceAdvectio
 export const narrowBandFlipValues=(values:MethodParamValues={})=>({
  ...resolveUniformGeometricValues({...narrowBandAdaptiveDetail,...values}),...narrowBandControlValues(values),...fixed,
  engine:nbEngine(values.engine),
+ tierCensus:values.tierCensus==="default"||values.tierCensus==="splash"||values.tierCensus==="splashFast"?values.tierCensus:"scene",
  fineGridPadding:Math.max(0,Math.min(4,Number.isFinite(Number(values.fineGridPadding))?Number(values.fineGridPadding):0)),
  particleTransfer:values.particleTransfer==="apic"?"apic":"flip",
  adaptiveSurface:"on",
