@@ -24,7 +24,7 @@ import { fluidLatticeFarPhi } from "../../core/initial-liquid-lattice";
 import { sceneLatticeDimensions } from "../../core/scene-lattice-dimensions";
 import { brickDetailPlan, type DetailPlan } from "./brick-detail-regions";
 import { brickDetailFrame, brickDetailSceneGaps, brickDetailSubScene } from "./brick-detail-scene";
-import { DETAIL_ST, brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords, brickDetailIdleDispatches } from "./brick-detail-alloc.wgsl";
+import { DETAIL_ST, detailClaims, brickDetailAllocDispatches, brickDetailAllocWGSL, brickDetailAllocWords, brickDetailIdleDispatches } from "./brick-detail-alloc.wgsl";
 import { DETAIL_META, brickDetailSrc, type BrickDetailLayout } from "./brick-detail.wgsl";
 import { BrickEngine, type Vec3 } from "./brick-engine";
 import type { BrickLayout } from "./brick-abi";
@@ -35,7 +35,6 @@ import { fluidStages } from "./brick-fluid-stages";
 import { brickStaticCutBricks } from "./brick-static.wgsl";
 import { solidWorldForFluidLattice } from "../../core/solid-world";
 import { brickSceneSetup, type BrickSceneSetup } from "./brick-scene";
-import { fluidLayout } from "./fluid-grid.wgsl";
 import { ARGS, BODY_FLAG, H, LIST } from "./brick-abi";
 import type { BrickBodiesBinding, BrickBodiesHeader } from "./bodies-binding.wgsl";
 import { GPU_RIGID_EXCHANGE_BYTES } from "../../core/webgpu-eulerian";
@@ -55,16 +54,23 @@ export interface BrickDetailSpec {
 /** Receipts running with no candidate and no tile on before a detail engine idles (BrickDetail.idle). */
 export const DETAIL_IDLE_CALM = 4;
 
-/** The ring's slots a budget: an active tile's inactive neighbours, a sheet's two sides and its rim. */
-export const DETAIL_RING = 2;
+/** The node slots: the active tiles' and their ring's (the inactive neighbours of a whole claim's block, (s + 2)³ − s³,
+ * and of a lone authored tile, 26), the claims' bound (dtlMark never cuts a claim, dtlRing never overflows). */
+export function detailSlots(budget: number, forced: number) {
+  const { side, claims } = detailClaims(budget, forced);
+  return budget + claims * ((side + 2) ** 3 - side ** 3) + Math.min(forced, budget) * 26;
+}
 
 /** The fine engine's pools from the budget: its storage follows the on tiles, never the container. */
-export function brickDetailPools(layout: Pick<BrickDetailLayout, "factor" | "budget">, k: number) {
-  const perPage = (32 / (4 * layout.factor)) ** 3;
-  // F: the bound on what the mask keeps (nbDtlBrickKeep), a lone tile's bricks and the layer past its + sides (its
-  // upper faces and vertices), ((factor / 2) + 1)³ a tile, and a quarter more for the tiles the mask turns in a step
-  // (a leaving slot is free only after the step's claims).
-  const f = Math.max(128, Math.ceil(1.25 * layout.budget * (layout.factor / 2 + 1) ** 3));
+export function brickDetailPools(layout: Pick<BrickDetailLayout, "factor" | "budget">, k: number, forced = 0) {
+  const perPage = (32 / (4 * layout.factor)) ** 3, { side, claims, turn } = detailClaims(layout.budget, forced);
+  // F: the bound on what the mask keeps (nbDtlBrickKeep: an on block of s tiles keeps its bricks and the layer past its
+  // + sides, (s · factor / 2 + 1)³), over the claims' whole blocks (dtlMark never cuts one) and the claims a step adds
+  // while the dropped ones' bricks are still held (the turn: a leaving slot is free only after the step's claims), and
+  // over the authored tiles, a lone tile's each; and a quarter more for a fresh tile's reach (resDetail grows its block
+  // by the parent's flow: at budget 32 x4 on the dam the peak was 675 of the claims' and the turn's 625, 2026-12-04).
+  const block = (n: number) => (n * layout.factor / 2 + 1) ** 3;
+  const f = Math.max(128, Math.ceil(1.25 * ((claims + turn) * block(side) + Math.min(forced, layout.budget) * block(1))));
   // C: a page each of the on tiles' 3³ blocks it meets (a block straddles up to eight pages) and of their ring.
   const c = Math.min(f, Math.max(128, Math.ceil(2 * layout.budget * Math.min(1, 64 / perPage))));
   return { f, c, b: 16, k: Math.min(k, f), particles: Math.max(4096, 400 * f), t: Math.min(512 * c, Math.max(4 * f, 8192)) };
@@ -85,17 +91,17 @@ export function brickDetailSpecs(scene: SceneDescription, _setup: BrickSceneSetu
   if (gaps.length) throw new Error(`NB-FLIP brick engine cannot run scene "${scene.sceneId ?? "(unnamed)"}"'s detail: ${gaps.join("; ")}`);
   const budget = plan.budget + plan.forced.length;
   if (budget < 1) throw new Error("NB-FLIP detail engine: a budget of no tiles");
-  const layout: BrickDetailLayout = { factor: plan.factor, tiles: plan.tiles, budget, slots: budget * (1 + DETAIL_RING) };
+  const layout: BrickDetailLayout = { factor: plan.factor, tiles: plan.tiles, budget, slots: detailSlots(budget, plan.forced.length) };
   // The sub-scene's pools are the budget's (it boots empty, so its own rule would size them from no liquid): its K rule
   // (brickSceneSetup: the bricks the statics cut and the edit slack, at most F) then caps at the budget's F.
   const base = brickDetailSubScene(scene, plan.factor);
-  const sub: SceneDescription = { ...base, fluid: { ...base.fluid, brickPools: brickDetailPools(layout, 0) } };
+  const sub: SceneDescription = { ...base, fluid: { ...base.fluid, brickPools: brickDetailPools(layout, 0, plan.forced.length) } };
   const fine = brickSceneSetup(sub, values);
   if (!fine.setup || fine.gaps.length) throw new Error(`NB-FLIP detail engine: ${fine.gaps.join("; ")}`);
   // The parent's bodies are the fine engine's solids (BrickDetailBodies): a K slot a body brick, as the parent's rule
   // gives a scene with bodies and no authored K (brickSceneSetup's bodyK), so the budget's F.
   const bodies = (scene.rigidBodies?.length ?? 0) > 0;
-  const pools = brickDetailPools(layout, fine.setup.capacities.k);
+  const pools = brickDetailPools(layout, fine.setup.capacities.k, plan.forced.length);
   const setup: BrickSceneSetup = { ...fine.setup, capacities: bodies ? { ...pools, k: pools.f } : pools };
   return [{ plan, setup, layout, low_m: brickDetailFrame(scene).low_m, farPhi_m: fluidLatticeFarPhi(sub), bodies }];
 }
@@ -105,7 +111,7 @@ export interface DetailAllocReceipt { readonly seq: number; readonly candidates:
 /** Receipt buffers in flight. */
 const ALLOC_RECEIPTS = 4;
 const ALLOC_RECEIPT_WORDS = 2;
-const FULL_ORDER = ["dtlClear", "dtlHeat", "dtlThreshold", "dtlMark", "dtlRing", "dtlNodes"] as const;
+const FULL_ORDER = ["dtlClear", "dtlReset", "dtlHeat", "dtlThreshold", "dtlMark", "dtlRing", "dtlNodes"] as const;
 const IDLE_ORDER = ["dtlIdle", "dtlHeat"] as const;
 
 /** The allocator: the mask, the slots and the parent's nodes, a pass after every parent step. */
@@ -121,7 +127,7 @@ export class BrickDetailAlloc {
   }
 
   static async create(device: GPUDevice, parent: BrickEngine, spec: Pick<BrickDetailSpec, "plan" | "layout">): Promise<BrickDetailAlloc> {
-    const forced = spec.plan.forced, o = { dt_s: parent.options.dt_s, h_m: parent.options.h_m, forced: forced.length, runAt: fluidLayout(parent.layout).fcell.RUN };
+    const forced = spec.plan.forced, o = { dt_s: parent.options.dt_s, h_m: parent.options.h_m, forced: forced.length };
     const code = brickDetailAllocWGSL(parent.layout, spec.layout, o), label = "nb-brick.detailAlloc";
     const module = device.createShaderModule({ label, code });
     const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === "error");
@@ -148,7 +154,7 @@ export class BrickDetailAlloc {
       { binding: 0, resource: { buffer: p.buffer("set") } }, { binding: 1, resource: { buffer: p.buffer("dir") } },
       { binding: 2, resource: { buffer: p.buffer("phi") } }, { binding: 3, resource: { buffer: p.buffer("vel") } },
       { binding: 4, resource: { buffer: src } }, { binding: 5, resource: { buffer: dir } }, { binding: 6, resource: { buffer: this.state } },
-      { binding: 7, resource: { buffer: p.buffer("pres") } }, { binding: 8, resource: { buffer: p.buffer("fcell") } }] });
+      { binding: 7, resource: { buffer: p.buffer("pres") } }, { binding: 8, resource: { buffer: p.buffer("census") } }] });
     this.device.queue.writeBuffer(this.state, 4 * DETAIL_ST.DTL, new Uint32Array([fine.dir.dtl]));
     if (this.forced.length) this.device.queue.writeBuffer(this.state, 4 * this.forcedAt, new Uint32Array(this.forced));
   }
