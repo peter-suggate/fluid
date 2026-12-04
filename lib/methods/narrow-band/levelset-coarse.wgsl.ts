@@ -117,7 +117,7 @@
  *    within 0.15 cells to step 90) and stays 4h.
  *
  * Unknown features fail: a lattice that is not whole pages latches FAIL.UNSUPPORTED (0x4c430001; brick-scene refuses
- * it), BULK16 state in lcAdvect latches FAIL.UNSUPPORTED (0x4c430003, deviation 2), and a trace over 128 cells
+ * it), BULK16 state in lcAdvect latches FAIL.UNSUPPORTED (0x4c430003, deviation 2), and a trace longer than the container's largest extent (NB_TRACE_CELLS h, a quarter of it in 4h cells)
  * latches FAIL.SEGMENTS (0x4c430002, nbfSurfaceTrace's fatal). lcRetire's list over its 512 words a C slot latches
  * FAIL.UNSUPPORTED (0x4c430004; a vertex is listed at most once a step, so a guard).
  *
@@ -309,6 +309,8 @@ const LC_ADVECT_WGSL = /* wgsl */`
 fn nbxTraceVelocity(x:vec3f)->vec3f{return fgSampleVel(x,0u,3u);}
 fn nbxPointFrom(q:vec3f,x:vec3f)->vec3f{return lcHeld(x);}
 fn nbxTraceFatal(){nbFail(NB_FAIL_SEGMENTS,0x4c430002u);}
+// The same distance as lAdvect's limit (the container's largest extent) in this trace's 4h cells.
+fn nbxTraceCells()->u32{return (NB_TRACE_CELLS+3u)/4u;}
 var<private> lcBase:vec3i;
 var<private> lcW:i32;
 // The staged C ring (lane E, 2026-11-16): lcAdvect's workgroup (four z planes of a C page, LC_ADVECT_GROUPS) stages

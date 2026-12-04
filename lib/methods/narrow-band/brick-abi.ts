@@ -44,6 +44,12 @@ export const PHI_AIR = 6;
 export const PHI_AIR_C = 16;
 /** φ (h) where no slot stores a vertex: the old vertex field's empty value, fluidLatticeFarPhi in h (the lattice's largest extent). */
 export const phiFar = (lattice: readonly number[]) => Math.max(...lattice);
+/** The longest surface trace in h cells (levelset-formulas.wgsl.ts nbfSurfaceTrace, NB_TRACE_CELLS): the lattice's
+ * largest extent (lcAdvect's 4h trace takes the same distance, a quarter of it in its cells). A trace is held inside the walls, so it never needs more at any cell size: the same distance for a
+ * 128³ parent (128 h) and its h/4 detail engine (512 cells), where a bare 128 cells tripped at a quarter of the
+ * parent's speed (15 m/s at 1.56 mm on high-resolution-dam-break's impact). Longer is a runaway or non-finite
+ * velocity, fatal (FAIL.SEGMENTS): gravity alone keeps a fall under it in any container over 2g/60² = 5.4 mm. */
+export const traceCells = (lattice: readonly number[]) => Math.max(1, ...lattice);
 /** The reach box's stencil margin in cells (brick-abi.md §5.4): with no travel
  * it gives the design's one-brick ring, and never more than
  * ceil(bound dt / 8h) + 1 bricks. */
@@ -633,6 +639,7 @@ export function brickAbiWGSL(layout: BrickLayout, options: BrickAbiWGSLOptions =
   // φ (h) where nothing is stored: the old vertex field's empty value, fluidLatticeFarPhi (the lattice's largest
   // extent; lib/core/initial-liquid-lattice.ts), in h. Stored air is NB_PHI_AIR on F, NB_PHI_AIR_C on C (setInit).
   lines.push(`const NB_PHI_FAR:f32=${L.farPhi.toFixed(1)};`);
+  lines.push(`const NB_TRACE_CELLS:u32=${traceCells(L.lattice)}u;`);
   lines.push(`const NB_REACH_MARGIN:f32=${REACH_MARGIN.toFixed(1)};`);
   c("NB_KEY_PAGE", KEY_PAGE);
   lines.push(`const NB_WINDOW:vec3u=vec3u(${L.window.map(n => u(n)).join(",")});`);

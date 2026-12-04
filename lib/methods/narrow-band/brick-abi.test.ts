@@ -4,7 +4,7 @@
  * carries the same numbers. */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ARGS, BRICK_STRIDE, BrickLayout, FAIL, FAIL_POOL, H, LIST, LIST_SLOTS, POOLS, POOLS_C, RING_SLOTS, RING_WORDS, brickAbiWGSL, brickKey, brickKeyCoord, foldArgs, neighbourIndex, windowPages } from "./brick-abi";
+import { ARGS, BRICK_STRIDE, BrickLayout, FAIL, FAIL_POOL, H, LIST, LIST_SLOTS, POOLS, POOLS_C, RING_SLOTS, RING_WORDS, brickAbiWGSL, brickKey, brickKeyCoord, foldArgs, neighbourIndex, traceCells, windowPages } from "./brick-abi";
 
 const dam = () => new BrickLayout({ lattice: [128, 128, 128], f: 4608, c: 72, b: 0, k: 0, particles: 1 << 20 });
 
@@ -144,4 +144,13 @@ test("brick ABI: the box hook (M3 padding): walls at the box, an unpadded text u
   assert.match(all, /fn lcTileLive\(t:vec3i\)->bool\{return nbTileInBox\(t\)/);
   assert.match(all, /fn lcClosed\(q:vec3i\)->bool\{for\(var k=0u;k<8u;k\+\+\)\{if\(nbInBox\(/);
   for (const k of lcUnpadded) assert.ok(!k.code.includes("NB_BOX") && !k.code.includes("nbTileInBox"), `${k.label}: unpadded names the box`);
+});
+
+test("brick ABI: the surface trace's limit is the container's largest extent in cells, the same distance at any h", () => {
+  assert.equal(traceCells([128, 128, 128]), 128);
+  // high-resolution-dam-break's h/4 detail engine: 512 cells, the parent's 128 h, not a bare 128 cells (15 m/s).
+  assert.equal(traceCells([512, 512, 512]), 512);
+  assert.equal(traceCells([96, 48, 32]), 96);
+  const wgsl = brickAbiWGSL(new BrickLayout({ lattice: [512, 256, 128], f: 4608, c: 72, b: 0, k: 0, particles: 1 << 20 }));
+  assert.match(wgsl, /const NB_TRACE_CELLS:u32=512u;/);
 });

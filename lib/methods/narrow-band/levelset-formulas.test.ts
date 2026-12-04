@@ -202,6 +202,7 @@ const NEW_ADVECT: ParityKernel = {
 fn nbxTraceVelocity(x:vec3f)->vec3f{return traceVelocity(x);}
 fn nbxPointFrom(q:vec3f,x:vec3f)->vec3f{return pointFrom(q,x);}
 fn nbxTraceFatal(){atomicStore(&nbState[3],1u);}
+fn nbxTraceCells()->u32{return 128u;}
 var<private> tapBase:vec3i;var<private> tapWidth:i32;var<private> tapCorners:array<f32,8>;
 // As umCubicPhi: the inner taps are the cell's corners, the others direct loads.
 fn nbxCubicTap(x:u32,y:u32,z:u32)->f32{

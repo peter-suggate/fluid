@@ -152,6 +152,7 @@ var<workgroup> sFresh:u32;
 fn nbxTraceVelocity(x:vec3f)->vec3f{return fgSampleVel(x,0u,3u);}
 fn nbxPointFrom(q:vec3f,x:vec3f)->vec3f{return fgHeld(x);}
 fn nbxTraceFatal(){nbFail(NB_FAIL_SEGMENTS,0x4c540000u);}
+fn nbxTraceCells()->u32{return NB_TRACE_CELLS;}
 var<private> lBase:vec3i;
 // PHI at vertex v: tiered, uCache's owner-resolved copy (PHIU, this step's opening PHI, which lAdvect reads before
 // any level-set write); a vertex no slot holds, or all h, fgPhi.

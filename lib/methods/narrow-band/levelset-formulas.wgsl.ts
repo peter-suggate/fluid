@@ -43,7 +43,8 @@ export const nbfCubicLimitedWGSL = (name: string, tap: string) => /* wgsl */`fn 
 }
 `;
 
-/** phiAdvect's trace and interpolants; the kernel defines nbxTraceVelocity, nbxPointFrom, nbxTraceFatal and nbxCubicTap. */
+/** phiAdvect's trace and interpolants; the kernel defines nbxTraceVelocity, nbxPointFrom, nbxTraceFatal, nbxTraceCells
+ * (the longest trace in cells: brick-abi.ts NB_TRACE_CELLS) and nbxCubicTap. */
 export const nbfPhiAdvectWGSL = /* wgsl */`
 // ---- phiAdvect: the surface trace's steps (umSurfaceTrace).
 fn nbTraceSteps(speed:vec3f,dt:f32)->u32{return max(1u,u32(ceil(dt*max(abs(speed.x),max(abs(speed.y),abs(speed.z))))));}
@@ -64,10 +65,13 @@ fn nbTraceGradientSteps(k1:vec3f,k2:vec3f,dt:f32,travel:u32)->u32{
 // The surface trace back over dt from p (umSurfaceTrace, UM_SURFACE_ONE_STEP: one RK3 step, or two RK2 steps
 // where nbTraceTwo allows, a 32nd of the travel's cells a step): nbxTraceVelocity(x) the field (m/s),
 // nbxPointFrom(q, x) the walls' hold of a step from q to x (x itself in the open). oneStep: a wall vertex takes one
-// step. A trace of more than 128 cells is fatal (nbxTraceFatal) and returns p.
+// step. A trace longer than nbxTraceCells() cells (the container's largest extent in the trace's cells: walls hold
+// every trace inside it, so a longer one is a non-finite or runaway velocity, at any h) is fatal (nbxTraceFatal) and
+// returns p. Its RK steps are a 32nd of the travel's cells each, three stages a step: the loop's bound.
 fn nbfSurfaceTrace(p:vec3f,dt:f32,h:vec3f,oneStep:bool)->vec3f{
  var q=p;var x=p;var steps=1u;var i=0u;var base=0.0;var stage=0u;var k1=vec3f(0.0);var k2=vec3f(0.0);var two=false;var travel=1u;
- for(var n=0u;n<387u;n++){
+ let longest=nbxTraceCells();
+ for(var n=0u;n<3u*((longest+31u)/32u)+3u;n++){
   let k=nbxTraceVelocity(x)/h;
   if(stage==0u){
    // Exactly stationary in the frozen field: every later stage is at q and samples the same zero.
@@ -76,7 +80,7 @@ fn nbfSurfaceTrace(p:vec3f,dt:f32,h:vec3f,oneStep:bool)->vec3f{
    if(i==0u){
     steps=nbTraceSteps(k1,dt);
     if(oneStep){steps=1u;}
-    if(steps>128u){nbxTraceFatal();return p;}
+    if(steps>longest){nbxTraceFatal();return p;}
     travel=steps;steps=(travel+31u)/32u;
     base=-dt/f32(steps);
    }
