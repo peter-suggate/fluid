@@ -189,10 +189,8 @@ export function UniformTunePanel() {
   const activityValues = narrowBandControlValues(resolved);
   const set: SetParam = (key, value) => simulation.setMethodParam(method.methodId, key, value, session.id);
   const budget = NARROW_BAND_ACTIVITY_CONTROLS[0];
-  // The brick engine implements eight surface samples a cell only (nbfParticleSupported), so 64 is offered
-  // only where the uniform engine runs: the engine the running solver reports, or "brick" when asked for.
-  const ranEngine = session.diagnostics(state => state.gpuInfo?.nbEngine?.ran);
-  const brick = resolved.engine === "brick" || (resolved.engine !== "uniform" && ranEngine === "brick");
+  // The brick engine implements eight surface samples a cell only (nbfParticleSupported). Brick chosen outright cannot run 64 (its kernels implement 8); under Auto, 64 runs the scene on the uniform engine.
+  const brick = resolved.engine === "brick";
   return <>
     <RailReadout label="Dynamic detail" value={fine === undefined ? "—" : `${percent(fine, fine + (coarse ?? 0))} h`}
       hint="Where the solver runs h cells on its 4h base: tiles of 4×4×4 h cells running h in the accepted layout."
@@ -203,7 +201,7 @@ export function UniformTunePanel() {
       onInput={value => set(budget.key, value)} onChange={value => set(budget.key, value)} />
     <RailChoice label="Surface particles" value={String(resolved.surfaceSamples) === "64" ? "64" : "8"}
       options={[{ value: "8", label: "8" }, { value: "64", label: "64", disabled: brick, ...(brick ? { hint: "The brick engine runs eight a cell only." } : {}) }]}
-      hint={`Particles a cell in the top cell and a half, where they define the surface. 64 gives a smoother, less biased surface (nothing finer than a cell) at more particle work; deeper particles are unchanged.${brick ? " The brick engine running this scene implements 8 only." : ""} Restarts the solver.`}
+      hint={`Particles a cell in the top cell and a half, where they define the surface. 64 gives a smoother, less biased surface (nothing finer than a cell) at more particle work; deeper particles are unchanged.${brick ? " The brick engine implements 8 only." : resolved.engine === "uniform" ? "" : " The brick engine implements 8 only, so 64 runs the scene on the old uniform engine (much slower)."} Restarts the solver.`}
       testId="scene-detail-surface-samples" onChange={value => set("surfaceSamples", value)} />
     <RailChoice label="Transfer" value={resolved.particleTransfer === "apic" ? "apic" : "flip"}
       options={[{ value: "flip", label: "FLIP" }, { value: "apic", label: "APIC" }]}

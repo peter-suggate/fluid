@@ -20,6 +20,7 @@ import { sceneFluidBoxScene, sceneFluidBoxShift, sceneFluidLatticeDimensions, sc
 import { uniformFixedStep_s } from "../uniform/uniform-paper";
 import { H, type BrickCapacities } from "./brick-abi";
 import { nbfVelocitySupported } from "./velocity-formulas.wgsl";
+import { nbfParticleSupported } from "./particles-formulas.wgsl";
 import { brickRigidBodyGaps } from "./bodies-host";
 import type { BrickInitialPhi, BrickLiquidBox, Vec3 } from "./brick-engine";
 import type { BrickTierCensus } from "./brick-census.wgsl";
@@ -122,6 +123,9 @@ export function brickSceneSetup(scene: SceneDescription, values: Readonly<Record
   // never selects a scene whose stages would throw at creation.
   try { nbfVelocitySupported({ viscosity: f.dynamicViscosity_Pa_s, surfaceTension: f.surfaceTension_N_m, noSlip: false }); }
   catch (e) { gaps.push(`${(e as Error).message.replace(/^NB-FLIP brick engine: /, "")} (F)`); }
+  // Likewise the particle settings the kernels do not implement (surfaceSamples "64"): "auto" runs those on the uniform engine.
+  try { nbfParticleSupported(values); }
+  catch (e) { gaps.push((e as Error).message.replace(/^NB-FLIP brick engine: /, "")); }
   // Padding (M3): the census and the C level set run whole 32^3 pages (setCensus, levelset-coarse 0x4c430001), so the
   // lattice is the container's cells rounded up to whole pages (the old engine's fluid box), and the box rule closes
   // the cells past the container at the box (brick-abi.md §2), as the old engine's shell does (its padding lies behind
