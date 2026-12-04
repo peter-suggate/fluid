@@ -411,7 +411,8 @@ fn fgTileH(t:vec3i)->bool{return (fgWinTile[fgWinTileStrict(t)]>>31u)!=0u;}`],
   // pagesFirst k (GPU-shape M4, docs/plans/gpu-shape/m4-clist.md): the C pages first, a page over k workgroups (page's
   // third argument the k-th), then the F bricks at nbGroup - k nC; the dispatch is k nC + nF exactly (FCA2_G1, k 2).
   // pageList: the pages-first list (C_ACT; C_LS where the 16h velocity takes the DEEP pages, FCL2_G1).
-  const stagedHead = (page: string, ring?: number, lanes = 256, gate = "", pagesFirst = 0, pageList = "C_ACT") => (pagesFirst ? /* wgsl */`
+  // pre: code before the window (uTransfer's ring-brick exit, so a ring brick stages no window).
+  const stagedHead = (page: string, ring?: number, lanes = 256, gate = "", pagesFirst = 0, pageList = "C_ACT", pre = "") => (pagesFirst ? /* wgsl */`
  if(lid==0u){sSplit=select(0u,${pagesFirst}u*nbListCount(NB_LIST_${pageList}),FG_TIERED);}
  let pages=workgroupUniformLoad(&sSplit);let g0=nbGroup(wid);
  if(g0<pages){${page}(nbListSlot(NB_LIST_${pageList},g0/${pagesFirst}u),lid,g0%${pagesFirst}u);return;}
@@ -420,7 +421,7 @@ fn fgTileH(t:vec3i)->bool{return (fgWinTile[fgWinTileStrict(t)]>>31u)!=0u;}`],
  if(lid==0u){sSplit=nbListCount(NB_LIST_F_ALL);}
  let split=workgroupUniformLoad(&sSplit);let g=nbGroup(wid);
  if(g>=split){${page ? `if(FG_TIERED){if(lid==0u){sSplit=nbListCount(NB_LIST_C_ACT);}if(g-split<workgroupUniformLoad(&sSplit)){${page}(nbListSlot(NB_LIST_C_ACT,g-split),lid);}}` : ""}return;}`) + /* wgsl */`
- let slot=nbListSlot(NB_LIST_F_ALL,g);let o=nbFOrigin(slot);
+ let slot=nbListSlot(NB_LIST_F_ALL,g);let o=nbFOrigin(slot);${pre}
  fgWindowStage(o>>vec3u(3u),lid,${lanes}u);workgroupBarrier();${gate}${ring === undefined ? "" : `
  fgRingStage(o+vec3i(${ring}),lid,${lanes}u);workgroupBarrier();`}`;
 
@@ -765,16 +766,18 @@ fn vOcc(c:vec3i,hy:f32)->f32{
 fn vCoarseMassS(c:vec3i)->bool{return (vSeam(c)&2u)!=0u;}
 var<workgroup> sSplit:u32;
 @compute @workgroup_size(256) fn uTransfer(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
-${stagedHead("vcTransferPage", -1, 256, "", 2, pageList)}
- let live=true;tOrigin=o;tLow=(tOrigin>>vec3u(2u))-vec3i(2);
- // A ring brick only clears its deposit (and stores its FC_LIQ words).
- vRingMark(o,lid,true);workgroupBarrier();
+${stagedHead("vcTransferPage", -1, 256, "", 2, pageList, `
+ // A ring brick only clears its deposit (pDeposit adds to every F slot it reaches) and zeroes its FC_LIQ words, which
+ // no reader takes: each takes a cell of a tile that is not h-owned from the 4h tier (vLiquidOwner's fgCellCoarse,
+ // xLiquidStaged's tile bits). The test reads the directory, before the window, which a ring brick never stages.
+ vRingMarkDir(o,lid,true);workgroupBarrier();
  if(lid==0u){sRing=select(0u,1u,vRingOf(true));}
  if(workgroupUniformLoad(&sRing)!=0u){
-  vCentreStage(tOrigin,lid);workgroupBarrier();vLiquidStore(slot,o,lid);
+  if(lid<16u){fcStore(FC_LIQ+16u*slot+lid,0u);}
   for(var j=lid;j<3072u;j+=256u){_=tDepositWord(6u*512u*slot+j);}
   return;
- }
+ }`)}
+ let live=true;tOrigin=o;tLow=(tOrigin>>vec3u(2u))-vec3i(2);
  if(live){
   vCentreStage(tOrigin,lid);
   if(lid<125u){
