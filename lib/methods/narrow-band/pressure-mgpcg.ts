@@ -126,6 +126,12 @@ export const MG_HEADER = {
    * ghost's complementarity (x + lift >= 0 attached), h wall faces, the same two for native rows. */
   AUDIT: 188,
 } as const;
+/**
+ * A detail engine's encoded slots (PCG iterations at most a step). Its solve meets the parent's prescribed velocity on
+ * the mask edge and fresh tiles every step, and its iterations have a tail the parent's 8 cut below tolerance: dam x4
+ * budget 32, 181 steps, 15 capped at 8 (mean 4.15), 2 at 16 (mean 4.54), the same frame time (empty slots exit).
+ */
+export const MG_DETAIL_SLOTS = 16;
 /** Slots the history words cover (144..186). */
 export const MG_HIST_SLOTS = 42;
 /**
@@ -429,7 +435,7 @@ export const pressureKickScaleGroups = (L: BrickLayout): [number, number, number
 };
 
 export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureSolver & { readonly publish: readonly BrickPlacement[]; readonly live?: MGPCGLive; readonly core: { readonly setup: readonly BrickPlacement[]; readonly finish: readonly BrickPlacement[] } } {
-  const slots = options.slots ?? 8, tol = options.tolerance ?? MG_TOLERANCE, bsb = (options.fineOrder ?? MG_FINE_ORDER) === "BSB";
+  const slots = options.slots ?? (L.detail ? MG_DETAIL_SLOTS : 8), tol = options.tolerance ?? MG_TOLERANCE, bsb = (options.fineOrder ?? MG_FINE_ORDER) === "BSB";
   if (options.fineOrder !== undefined && options.fineOrder !== "BS" && options.fineOrder !== "BSB") throw new Error(`Pool MGPCG: fine order ${String(options.fineOrder)}`);
   // The h rows' pre-smoothed plane: W0 after BSB's last brick pass (pmgPreU), W1 after BS's shifted pass (pmgPreS).
   const PRE = bsb ? "P_W0" : "P_W1";
