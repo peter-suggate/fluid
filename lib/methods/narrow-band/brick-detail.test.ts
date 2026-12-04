@@ -121,9 +121,9 @@ test("the stores follow the budget, never the container", () => {
   // (s factor / 2 + 1)³ bricks), and a lone tile's for each authored tile.
   const p64 = brickDetailPools({ factor: 2, budget: 64 }, 64), p512 = brickDetailPools({ factor: 2, budget: 512 }, 64), q512 = brickDetailPools({ factor: 4, budget: 512 }, 64);
   assert.ok(p64.f < p512.f && p512.f < q512.f);
-  assert.equal(q512.f, Math.ceil(1.25 * (18 + 5) * 7 ** 3), "x4, budget 512: 18 claims of 3³ and a turn of 5, 7³ bricks each");
-  assert.equal(brickDetailPools({ factor: 4, budget: 32 }, 64).f, Math.ceil(1.25 * (4 + 1) * 5 ** 3), "x4, budget 32: 4 claims of 2³ and one turn, 5³ bricks each");
-  assert.equal(brickDetailPools({ factor: 4, budget: 40 }, 64, 8).f, Math.ceil(1.25 * ((4 + 1) * 5 ** 3 + 8 * 3 ** 3)), "8 authored tiles: a lone tile's 3³ bricks each");
+  assert.equal(q512.f, Math.ceil(1.5 * (18 + 5) * 7 ** 3), "x4, budget 512: 18 claims of 3³ and a turn of 5, 7³ bricks each");
+  assert.equal(brickDetailPools({ factor: 4, budget: 32 }, 64).f, Math.ceil(1.5 * (4 + 1) * 5 ** 3), "x4, budget 32: 4 claims of 2³ and one turn, 5³ bricks each");
+  assert.equal(brickDetailPools({ factor: 4, budget: 40 }, 64, 8).f, Math.ceil(1.5 * ((4 + 1) * 5 ** 3 + 8 * 3 ** 3)), "8 authored tiles: a lone tile's 3³ bricks each");
   assert.equal(brickDetailPools({ factor: 4, budget: 2 }, 64).f, 128, "the least pool");
   assert.ok(p512.c <= p512.f && p512.k <= p512.f);
   // K follows the solids the budget's F bricks may cut, not the empty sub-scene's own (liquid-sized) pool: the

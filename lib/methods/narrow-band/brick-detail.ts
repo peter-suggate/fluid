@@ -67,10 +67,11 @@ export function brickDetailPools(layout: Pick<BrickDetailLayout, "factor" | "bud
   // F: the bound on what the mask keeps (nbDtlBrickKeep: an on block of s tiles keeps its bricks and the layer past its
   // + sides, (s · factor / 2 + 1)³), over the claims' whole blocks (dtlMark never cuts one) and the claims a step adds
   // while the dropped ones' bricks are still held (the turn: a leaving slot is free only after the step's claims), and
-  // over the authored tiles, a lone tile's each; and a quarter more for a fresh tile's reach (resDetail grows its block
-  // by the parent's flow: at budget 32 x4 on the dam the peak was 675 of the claims' and the turn's 625, 2026-12-04).
+  // over the authored tiles, a lone tile's each; and half more for a fresh tile's reach (resDetail grows its block by
+  // the parent's flow): at budget 32 x4 of the claims' and the turn's 625 the measured peak was 675-705 on the dam
+  // and 780 on the seep (2026-12-04).
   const block = (n: number) => (n * layout.factor / 2 + 1) ** 3;
-  const f = Math.max(128, Math.ceil(1.25 * ((claims + turn) * block(side) + Math.min(forced, layout.budget) * block(1))));
+  const f = Math.max(128, Math.ceil(1.5 * ((claims + turn) * block(side) + Math.min(forced, layout.budget) * block(1))));
   // C: a page each of the on tiles' 3³ blocks it meets (a block straddles up to eight pages) and of their ring.
   const c = Math.min(f, Math.max(128, Math.ceil(2 * layout.budget * Math.min(1, 64 / perPage))));
   return { f, c, b: 16, k: Math.min(k, f), particles: Math.max(4096, 400 * f), t: Math.min(512 * c, Math.max(4 * f, 8192)) };
