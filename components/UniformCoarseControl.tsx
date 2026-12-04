@@ -205,6 +205,10 @@ export function UniformTunePanel() {
       options={[{ value: "flip", label: "FLIP" }, { value: "apic", label: "APIC" }]}
       hint="How particles and grid exchange velocity. FLIP (95%) carries the particles' residual velocity; APIC (experimental) replaces it with quadratic affine transfers (Sato 2018). Restarts the solver."
       testId="scene-detail-particle-transfer" onChange={value => set("particleTransfer", value)} />
+    <RailChoice label="Tier census" value={String(resolved.tierCensus ?? "scene")}
+      options={[{ value: "scene", label: "Scene" }, { value: "default", label: "Default" }, { value: "splashFast", label: "Splash fast" }, { value: "splash", label: "Splash" }]}
+      hint="Which tiles the brick engine runs at h. Default: every tile its particles reach (finest late ripples and spray, slowest). Splash: only thin or tightly curved surface (fastest, smoother elsewhere). Splash fast: also fast-moving tiles, so the impact looks like Default. Scene: the scene's own choice. Restarts the solver."
+      testId="scene-detail-tier-census" onChange={value => set("tierCensus", value)} />
     <SurfaceTensionTune scene={scene} />
     <RailRule />
     <AutomaticDetailTune scene={scene} />

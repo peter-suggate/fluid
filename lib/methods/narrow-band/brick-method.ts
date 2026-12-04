@@ -71,9 +71,16 @@ export const nbEngineStatusText = (s: NBEngineStatus) =>
   s.ran === "brick" ? `Brick${s.requested === "auto" ? " (auto)" : ""}`
     : `Uniform${s.requested === "auto" ? ` (auto: ${s.gap}${(s.gaps ?? 1) > 1 ? `; ${s.gaps! - 1} more` : ""})` : ""}`;
 
+/** The method's Tier census choice over the scene's fluid.brickTiers.census; "scene" (or absent) keeps the scene's. */
+export function withTierCensus(scene: SceneDescription, choice: unknown): SceneDescription {
+  if (choice !== "default" && choice !== "splash" && choice !== "splashFast") return scene;
+  return { ...scene, fluid: { ...scene.fluid, brickTiers: { ...scene.fluid.brickTiers, census: choice } } };
+}
+
 /** The app's brick solver for a scene, or the explicit refusal. */
 /** `test` is test and diagnostic only (BrickSolverOptions.censusHold); no scene passes it. */
-export async function createBrickSolver(device: GPUDevice, scene: SceneDescription, values: Readonly<Record<string, unknown>>, quality: GPUQuality, test: { readonly censusHold?: BrickCensusHold } = {}): Promise<BrickNBFlipSolver> {
+export async function createBrickSolver(device: GPUDevice, authored: SceneDescription, values: Readonly<Record<string, unknown>>, quality: GPUQuality, test: { readonly censusHold?: BrickCensusHold } = {}): Promise<BrickNBFlipSolver> {
+  const scene = withTierCensus(authored, values.tierCensus);
   const { setup, gaps } = brickSceneSetup(scene, values), lanes = brickEngineLanes();
   if (!setup || gaps.length || lanes.length || !brickFluidStages || !brickPressureSolver) throw new Error(`NB-FLIP brick engine cannot run scene "${scene.sceneId ?? "(unnamed)"}": ${[...gaps, ...lanes].join("; ")}. Run it with engine "uniform".`);
   const stages = brickFluidStages, solver = brickPressureSolver;
