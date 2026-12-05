@@ -129,7 +129,7 @@ test("brick ABI: the box hook (M3 padding): walls at the box, an unpadded text u
   // (the whole-pages latch, the page lookups) stays at the lattice.
   const { levelSetCoarseKernels } = await import("./levelset-coarse.wgsl");
   const lc = Object.values(levelSetCoarseKernels(P)), lcUnpadded = Object.values(levelSetCoarseKernels(L));
-  assert.equal(lc.length, 10);
+  assert.equal(lc.length, 11);
   // lcRetireArgs and lcScanArgs (lcRetireLong's and lcScan's arguments) hold no C module.
   for (const k of lc.filter(k => k.label !== "lcRetireArgs" && k.label !== "lcScanArgs")) {
     assert.ok(!k.code.includes(BOX_TOKEN) && !k.code.includes("InWallBox("), `${k.label}: token unresolved`);

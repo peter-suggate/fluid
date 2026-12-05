@@ -87,11 +87,11 @@ test("lDilateC: each round's runs after its sources' writers and before the roun
       if (!tiered) { assert.equal(at("lDilateC"), -1, `${name}: all h runs no lDilateC`); continue; }
       // levelset-coarse deviation 10 (lcNearKnown): lcCouple reads the last step's crossing flags (the dilation its
       // FT_DIST and FC_NEAR came from), so before round 1; lcRetire (and lcRetireLong, its listed vertices' build) and
-      // lcPublish's module this step's, after round 2 (lcScan and lcScanFin, lcRetireLong's deferred scans, carry the
+      // lcPublish's module this step's, after round 2 (lcProj, lcScan and lcScanFin, lcRetireLong's deferred work, carry the
       // module). The boot runs neither lcCouple nor lcRetire.
-      const coarse = ["lcCouple", "lcRetire", "lcRetireLong", "lcScan", "lcScanFin", "lcPublish"].filter(l => at(l) >= 0);
-      assert.deepEqual([...new Set(readers)], ["lcCouple", "lDilateC", "lDilate", "lcRetire", "lcRetireLong", "lcScan", "lcScanFin", "lcPublish"].filter(l => l.startsWith("lD") || coarse.includes(l)), `${name}: DIL4's writer and readers`);
-      if (name === "levelSet") assert.equal(coarse.length, 6, "levelSet runs lcCouple, lcRetire, lcRetireLong, lcScan, lcScanFin and lcPublish");
+      const coarse = ["lcCouple", "lcRetire", "lcRetireLong", "lcProj", "lcScan", "lcScanFin", "lcPublish"].filter(l => at(l) >= 0);
+      assert.deepEqual([...new Set(readers)], ["lcCouple", "lDilateC", "lDilate", "lcRetire", "lcRetireLong", "lcProj", "lcScan", "lcScanFin", "lcPublish"].filter(l => l.startsWith("lD") || coarse.includes(l)), `${name}: DIL4's writer and readers`);
+      if (name === "levelSet") assert.equal(coarse.length, 7, "levelSet runs lcCouple, lcRetire, lcRetireLong, lcProj, lcScan, lcScanFin and lcPublish");
       const c1 = at("lDilateC", 0, 1), c2 = at("lDilateC", 0, 2);
       if (at("lcCouple") >= 0) assert.ok(at("lcCouple") < c1, `${name}: lcCouple before round 1`);
       for (const l of ["lcRetire", "lcRetireLong", "lcPublish"]) if (at(l) >= 0) assert.ok(at(l) > at("lDilate", 2, 2), `${name}: ${l} after round 2`);

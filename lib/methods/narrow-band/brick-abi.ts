@@ -66,8 +66,8 @@ export const PSUPPORT_WORDS = 8;
  * residency grows each side of a source box by its own side's bound (the old localSpeed's signed per-axis reach,
  * umSignedFaceExtent; seep's per-axis CFL band, S2j). */
 export const BOUND_WORDS = 6;
-/** lcScan's entries a C slot (levelset-coarse.wgsl.ts): lcRetireLong defers a crossing scan to lcScan while one is
- * free, and runs it in place past them. */
+/** lcRetireLong's deferred entries a C slot (levelset-coarse.wgsl.ts): a vertex's projections and crossing scan go to
+ * lcProj and lcScan while one is free, and run in place past them. */
 export const LC_SCAN_PER_C = 64;
 /** censusDecide's candidate mask words a C slot (216 bits, the 6^3 bricks about a page). */
 export const CAND_MASK_WORDS = 8;
@@ -464,8 +464,8 @@ export class BrickLayout {
     /** lcRetire's listed vertices (levelset-coarse.wgsl.ts lcRetireLong): 512 words a C slot, an entry a C vertex
      * (C slot << 10 | vertex << 1 | coarse), lcRetire's appends in any order. */
     readonly lcLong: number;
-    /** lcScan's entries (levelset-coarse.wgsl.ts): 2 words each (lcRetireLong's list word, the scan's distance as
-     * f32 bits under atomicMin), LC_SCAN_PER_C a C slot. */
+    /** lcRetireLong's deferred entries (levelset-coarse.wgsl.ts lcProj, lcScan): 4 words each (the list word, the
+     * start flags, the projections' and the scan's distances as f32 bits under atomicMin), LC_SCAN_PER_C a C slot. */
     readonly lcScan: number;
     /** The calm records (brick-calm.wgsl.ts CALM): CALM_WORDS a C slot, on a layout with `calm` (else none). */
     readonly calm: number;
@@ -536,7 +536,7 @@ export class BrickLayout {
     const candMask = take(CAND_MASK_WORDS * c);
     const act = take(f);
     const lcLong = take(512 * c);
-    const lcScan = take(2 * LC_SCAN_PER_C * c);
+    const lcScan = take(4 * LC_SCAN_PER_C * c);
     const calm = take(this.calm ? CALM_WORDS * c : 0);
     const col = take(this.column ? COL_WORDS * c : 0), colGlobal = take(this.column ? COL_GLOBAL_WORDS : 0), colMg = take(this.column ? colMgWords(this.box) : 0);
     const reachMark = take(3 * c);

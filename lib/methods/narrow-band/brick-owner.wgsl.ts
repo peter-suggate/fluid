@@ -91,7 +91,7 @@ export const resolvedOwnerReads = (label: string, code: string): string => {
   return out + "\n" + RESOLVED_WORD + (held ? resolvedHeld(held) : "");
 };
 /** The kernels that opt in (fluid-staging.test.ts asserts each reads resolved φ in the engine's schedule). */
-export const RESOLVED_OWNER_KERNELS: readonly string[] = ["censusFine", "censusCoarse", "censusImportance", "certCoarse", "certFine", "certError", "lcRetire", "lcRetireLong", "lcScan"];
+export const RESOLVED_OWNER_KERNELS: readonly string[] = ["censusFine", "censusCoarse", "censusImportance", "certCoarse", "certFine", "certError", "lcRetire", "lcRetireLong", "lcProj", "lcScan"];
 /** The kernel with resolvedOwnerReads on its text. */
 export const resolvedOwnerKernel = <K extends { readonly label: string; readonly code: string }>(k: K): K => ({ ...k, code: resolvedOwnerReads(k.label, k.code) });
 
