@@ -149,6 +149,20 @@
   gameplay shift from the walls.
 - **Mistake, caught:** one unit run inherited `WEBGPU_NODE_MODULE` and ran GPU tests outside the runner. I stopped it;
   `log show` found no Metal aborts. Unit runs now use `env -u WEBGPU_NODE_MODULE`.
+- **5. Galleon water optics: exact early-out landed.** The composite's water-optics pass (`fragmentMain`) cost 5.44 ms on
+  Broadside against 1.05 ms with the galleons hidden. Nearly all of that is `nearestRigidBefore` on the camera ray: the
+  sampled-volume march through each galleon's keel-to-masthead grid box.
+  - The fix, in `webgpu-water-pipeline.ts`: return the dry pixel before the march when the dry depth is in front of the
+    water by more than the contact refine can move `frontDepth` (it stays within 1.35 cells). Both later branches then
+    return the same `finish(scene.rgb,ndc)`, so the image cannot change.
+  - Gate: same state drawn with the old and new composite (`fluid-scratch/games/broadside/frame-split/gate.sh`,
+    `optics-gate.mts`, snapshot repo10). Broadside ticks 60/150/240/330 (hulls through the surface, galleons seen
+    through the water) and Dam tick 120 (Bub and sandbags): 0 differing pixels in each. The double-draw self-check
+    also gives 0.
+  - Broadside optics, back to back on sub-seamed snapshots: 5.24 ms before, 4.33 ms after (about 0.9 ms).
+  - Not taken: a 3-cell camera-ray window gives 3.74 ms. It is not provably exact (the dry raster's ray differs from
+    the composite's at silhouettes), so it was skipped. The refracted ray's geometric bound (water exit, container)
+    does not cut the galleon boxes, and that call costs about 1 ms. The remaining cost is rays near the waterline.
 
 ## Galleon as a sampled-volume rigid shape (CPU side, 2026-12-05)
 

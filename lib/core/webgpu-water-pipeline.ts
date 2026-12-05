@@ -2936,6 +2936,10 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
     return vec4f(simpleWaterOver(dry.rgb,travel,normal,rd,${SIMPLE_WATER_MURK_LENGTH_FRACTION}*sqrt(u.container.x*u.container.z)),1.0);
   }
   let frontNormalSample=safeInterfaceSample(frontNormal,textureUV);let filmDensity=recoveredWallFilm(front,frontNormalSample);var n=normalize(frontNormalSample.xyz);let contactBand=${CONTACT_RESOLVE_BAND_CELLS.toFixed(1)}*cellSize;
+  // The dry scene already holds this pixel when its depth lies in front of the water by more than the contact refine can
+  // move frontDepth (refineContactSurface stays within 1.35 cells of it): both returns below then give finish(scene.rgb,ndc),
+  // so skip the rigid march that only decides between them.
+  if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth-1.4*cellSize){return finish(scene.rgb,ndc);}
   // The body along the camera ray matters only within the contact band of the
   // water front, so it is traced no further than that.
   var rigidFront=RigidHit(1e20,vec3f(0,1,0));if(u.gridInfo.w>.5){rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}
