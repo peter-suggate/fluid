@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ARGS, BrickLayout } from "./brick-abi";
 import { compositeMGPCG } from "./brick-pressure-solver";
-import { MG_GATE } from "./pressure-mgpcg";
+import { MB_JW, MG_GATE, mgpcgBodyWordsAt } from "./pressure-mgpcg";
 import type { BrickPlacement } from "./brick-kernel";
 
 function placements(bodies: boolean, monolithic = true, density?: number): { all: BrickPlacement[]; buffers: Record<string, number> } {
@@ -94,4 +94,20 @@ test("monolithic coupling: a motor-attached body's faces are its implicit parent
   assert.ok(j.includes("if(mbOwner(i)<MB_N){dyn|=1u<<i;}") && j.includes("let o=mbOwner(i);"), "J tags the rows with the owner");
   assert.ok(j.includes("((o+1u)<<12u)") && j.includes("let hg=mbHinge(o);"), "the word and V* are the owner's");
   assert.ok(!of(free, "pmgBodyJ").code.includes("bodyMotors"), "no motor read without the density");
+});
+
+test("monolithic coupling: a cell's row holds MB_JW (4) bodies; only a fifth distinct owner latches 0xb4", () => {
+  // Dam Keeper (2026-12-05): a flooded sandbag pile with sub-cell gaps put three or four bags on one cell's faces, and
+  // the old two-word row latched UNSUPPORTED 0xb4 mid-round (pmgBodyJ). Verified on the GPU with that pile
+  // (3bf60976^'s layout): 0xb4 with two words, a clean round with four.
+  assert.equal(MB_JW, 4);
+  const { all, buffers } = placements(true);
+  const j = all.find(p => p.kernel.label.split(" / ").pop()!.split(":").pop() === "pmgBodyJ")!.kernel.code;
+  assert.ok(j.includes("var w=array<u32,MB_JW>();") && j.includes("if(n<MB_JW){w[n]="), "J fills MB_JW words a cell");
+  assert.ok(j.includes("else{nbFail(NB_FAIL_UNSUPPORTED,0xb4000000u|"), "and latches only past them");
+  assert.ok(j.includes("for(var t=0u;t<n;t++){") && j.includes("if(((w[t]>>12u)&31u)!=o+1u){continue;}"), "a body merges into its owner's word, wherever it is");
+  const code = all.map(p => p.kernel.code).join("\n");
+  assert.ok(!code.includes("2u*(512u*k+"), "no reader keeps the two-word stride");
+  const kcap = (buffers.pmgB! - mgpcgBodyWordsAt(0)) / (145 + 512 * MB_JW);
+  assert.ok(Number.isInteger(kcap) && kcap > 0, `pmgB sized for MB_JW words a cell (K ${kcap})`);
 });

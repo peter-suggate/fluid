@@ -101,6 +101,16 @@ import { GPU_RIGID_BODY_CAPACITY } from "../../core/rigid-capacity";
 
 const P_WALL0 = P_FLAG.WALL0, WALL_F = P_WALL_C.F.toFixed(1), WALL_C = P_WALL_C.C.toFixed(1);
 
+/** A cell's body words in pmgB's MB_J (pmgBodyJ). A cell beside a pile of boxes with sub-cell gaps touches up to four
+ *  (a 2x2 pile's shared corner); a fifth distinct owner at one cell latches UNSUPPORTED 0xb4. */
+export const MB_JW = 4;
+/** pmgB's MB_J offset (u32 words) for a K pool of kcap slots: K slot k, cell l, word t at MB_J + MB_JW (512 k + l) + t,
+ *  each word 0 (none) or a body's quarter face areas with body + 1 in bits 12..16. */
+export function mgpcgBodyWordsAt(kcap: number): number {
+  const NB = GPU_RIGID_BODY_CAPACITY;
+  return 4 * NB + 18 * NB + kcap + 6 * NB * kcap;
+}
+
 export const MG_GATE = { F: ARGS.LANE_P, C: ARGS.LANE_P + 3, ONE: ARGS.LANE_P + 6, WF: ARGS.LANE_P + 9, WC: ARGS.LANE_P + 12, S: ARGS.LANE_P + 15, FC: ARGS.LANE_P + 18,
   /** The live lists' indirect arguments (pmgListArgs, from pressureRowsList's counts): HB, HP, ZL (pmgF HBL, HPL, ZLL). */
   HB: ARGS.LANE_P + 21, HP: ARGS.LANE_P + 24, ZL: ARGS.LANE_P + 27,
@@ -859,18 +869,18 @@ fn pTileZero(lid:u32){for(var t=lid;t<1000u;t+=512u){tp[t]=0.0;}workgroupBarrier
   // pmgB (u32 words, floats as bits): MB_Q a body's arm origin Q (pbWorldCell(c) - X = h c + Q, couple's arm); MB_W its
   // W = M~ J^T y vectors (Wz this slot's z, Wx the iterate x, Wd the direction d; linear then angular); MB_MK a K slot's
   // marker (step + 1 when its brick holds a dynamic body's rows this step: pmgBodyJ's); MB_P a K slot's J^T z partials
-  // (6 a body); MB_J a K slot's cells, 2 words a cell, each a body's face areas a_c / h^2 in quarters (pbBodyFaceFraction
+  // (6 a body); MB_J a K slot's cells, MB_JW words a cell, each a body's face areas a_c / h^2 in quarters (pbBodyFaceFraction
   // is a multiple of 0.25, so the word is exact) and body + 1 (0 none). The words a_c, Q and M~ are fixed in a step, so
   // B = (1/h) J M~ J^T is one symmetric operator for every product the solve takes.
   const NB = GPU_RIGID_BODY_CAPACITY, KCAP = L.cap.k;
-  const MB_W = 4 * NB, MB_MK = MB_W + 18 * NB, MB_P = MB_MK + KCAP, MB_J = MB_P + 6 * NB * KCAP, MB_WORDS = MB_J + 1024 * KCAP;
+  const MB_W = 4 * NB, MB_MK = MB_W + 18 * NB, MB_P = MB_MK + KCAP, MB_J = mgpcgBodyWordsAt(KCAP), MB_WORDS = MB_J + 512 * MB_JW * KCAP;
   const bRW: BrickBinding = { name: "pmgB", kind: "rw", type: "array<u32>" };
   const cutRO: BrickBinding = { name: "cut", kind: "ro", type: "array<f32>" };
   const MB_B = bodies ? [bRW] : [];
   // A Z bearing's constraint needs the motor records and the density the rigid records are scaled by.
   const hinges = bodies?.density_kg_m3 !== undefined, MB_M = hinges ? [BODY_MOTORS_RO] : [];
   const MB = bodies ? /* wgsl */`
-const MB_N:u32=${u(NB)};const MB_Q:u32=0u;const MB_W:u32=${u(MB_W)};const MB_MK:u32=${u(MB_MK)};const MB_P:u32=${u(MB_P)};const MB_J:u32=${u(MB_J)};
+const MB_N:u32=${u(NB)};const MB_JW:u32=${u(MB_JW)};const MB_Q:u32=0u;const MB_W:u32=${u(MB_W)};const MB_MK:u32=${u(MB_MK)};const MB_P:u32=${u(MB_P)};const MB_J:u32=${u(MB_J)};
 const MB_WZ:u32=0u;const MB_WX:u32=6u;const MB_WD:u32=12u;
 fn mbF(i:u32)->f32{return bitcast<f32>(pmgB[i]);}
 fn mbV(i:u32)->vec3f{return vec3f(mbF(i),mbF(i+1u),mbF(i+2u));}
@@ -880,12 +890,12 @@ fn mbBrick(slot:u32)->u32{
   return select(NB_NONE,k,pmgB[MB_MK+k]==nbRing(cfg.x,NB_RING_STEP)+1u);
 }
 fn mbArea(w:u32)->vec3f{return vec3f(f32(i32(w&15u)-4),f32(i32((w>>4u)&15u)-4),f32(i32((w>>8u)&15u)-4))*0.25;}
-fn mbWord(k:u32,l:u32,t:u32)->u32{return pmgB[MB_J+2u*(512u*k+l)+t];}
+fn mbWord(k:u32,l:u32,t:u32)->u32{return pmgB[MB_J+MB_JW*(512u*k+l)+t];}
 // (B y)_c: (1/h) sum over cell (k, l)'s bodies of j_c . (W_o + alpha W_o2) (o2 = o: W_o alone); 0 off the body rows.
 fn mbApply(k:u32,l:u32,c:vec3i,o:u32,alpha:f32,o2:u32)->f32{
   if(k==NB_NONE){return 0.0;}
   let h=nbRingF(cfg.x,NB_RING_H);var s=0.0;
-  for(var t=0u;t<2u;t++){
+  for(var t=0u;t<MB_JW;t++){
     let w=mbWord(k,l,t);let ib=(w>>12u)&31u;if(ib==0u){continue;}
     let i=ib-1u;let a=mbArea(w)*(h*h);let arm=h*vec3f(c)+mbV(MB_Q+4u*i);let base=MB_W+18u*i;
     var lin=mbV(base+o);var ang=mbV(base+o+3u);
@@ -965,7 +975,7 @@ var<workgroup> mbHead:vec4u;var<workgroup> mbAny:atomic<u32>;
   let head=workgroupUniformLoad(&mbHead);
   if(head.x==0u){return;}
   let s=head.y;let k=head.z;let c=nbFOrigin(s)+nbLocalCoord(lid);let at=NB_STRIDE*s+lid;
-  var w0=0u;var w1=0u;var n=0u;var dRhs=0.0;
+  var w=array<u32,MB_JW>();var n=0u;var dRhs=0.0;
   if(head.w!=0u&&pres[NB_PRES_F_DIAG+at]>0.0&&cut[NB_CUT_FRAC+NB_STRIDE*k+lid]>1e-5){
     let h=nbRingF(cfg.x,NB_RING_H);let dt=nbRingF(cfg.x,NB_RING_DT);
     let g=vec3f(nbRingF(cfg.x,NB_RING_GRAVITY),nbRingF(cfg.x,NB_RING_GRAVITY+1u),nbRingF(cfg.x,NB_RING_GRAVITY+2u));
@@ -977,21 +987,25 @@ var<workgroup> mbHead:vec4u;var<workgroup> mbAny:atomic<u32>;
       if(all(q==vec3i(0))){continue;}
       // The row is the owner's: a motor-attached body's faces are its parent's (arms about the parent's centre).
       let o=mbOwner(i);
+      // Merge into the owner's word (motor children share their parent's), else take the next free word.
       var merged=false;
-      if(n>=1u&&((w0>>12u)&31u)==o+1u){let m=vec3i(i32(w0&15u),i32((w0>>4u)&15u),i32((w0>>8u)&15u))-4+q;
-        if(all(m>=vec3i(-4))&&all(m<=vec3i(11))){w0=u32(m.x+4)|(u32(m.y+4)<<4u)|(u32(m.z+4)<<8u)|((o+1u)<<12u);merged=true;}}
+      for(var t=0u;t<n;t++){
+        if(((w[t]>>12u)&31u)!=o+1u){continue;}
+        let m=vec3i(i32(w[t]&15u),i32((w[t]>>4u)&15u),i32((w[t]>>8u)&15u))-4+q;
+        if(all(m>=vec3i(-4))&&all(m<=vec3i(11))){w[t]=u32(m.x+4)|(u32(m.y+4)<<4u)|(u32(m.z+4)<<8u)|((o+1u)<<12u);merged=true;}
+        break;
+      }
       if(!merged){
-        let word=u32(q.x+4)|(u32(q.y+4)<<4u)|(u32(q.z+4)<<8u)|((o+1u)<<12u);
-        if(n==0u){w0=word;}else if(n==1u){w1=word;}else{nbFail(NB_FAIL_UNSUPPORTED,0xb4000000u|nbFRec(s,NB_REC_KEY));}
-        n+=1u;
+        if(n<MB_JW){w[n]=u32(q.x+4)|(u32(q.y+4)<<4u)|(u32(q.z+4)<<8u)|((o+1u)<<12u);n+=1u;}
+        else{nbFail(NB_FAIL_UNSUPPORTED,0xb4000000u|nbFRec(s,NB_REC_KEY));}
       }
       let hg=mbHinge(o);
       if(hg.on){let a=0.25*vec3f(q)*(h*h);let z=vec3f(0.0,0.0,1.0);dRhs-=hg.dw*(dot(a,cross(z,hg.arm))+cross(pbWorldCell(c)-pbBodyPositionOf(o),a).z)/h;}
       else{dRhs-=dt*h*dot(0.25*vec3f(q),g);}
     }
   }
-  pmgB[MB_J+2u*(512u*k+lid)]=w0;pmgB[MB_J+2u*(512u*k+lid)+1u]=w1;
-  if(w0!=0u){atomicOr(&mbAny,1u);}
+  for(var t=0u;t<MB_JW;t++){pmgB[MB_J+MB_JW*(512u*k+lid)+t]=w[t];}
+  if(w[0]!=0u){atomicOr(&mbAny,1u);}
   if(dRhs!=0.0){pres[NB_PRES_F_RHS+at]+=dRhs;}
   workgroupBarrier();
   if(lid==0u){pmgB[MB_MK+k]=select(0u,nbRing(cfg.x,NB_RING_STEP)+1u,atomicLoad(&mbAny)!=0u);}
@@ -1010,12 +1024,11 @@ var<workgroup> mbHead2:vec2u;var<workgroup> mbMaskA:atomic<u32>;var<workgroup> m
   let hd=workgroupUniformLoad(&mbHead2);let k=hd.x;
   if(k==NB_NONE){return;}
   let s=hd.y;let c=nbFOrigin(s)+nbLocalCoord(lid);let y=pres[NB_PRES_F_Z+NB_STRIDE*s+lid];let h=nbRingF(cfg.x,NB_RING_H);
-  let w0=mbWord(k,lid,0u);let w1=mbWord(k,lid,1u);let i0=(w0>>12u)&31u;let i1=(w1>>12u)&31u;
-  if(i0!=0u){atomicOr(&mbMaskA,1u<<(i0-1u));}
-  if(i1!=0u){atomicOr(&mbMaskA,1u<<(i1-1u));}
-  let a0=mbArea(w0)*(h*h*y);let a1=mbArea(w1)*(h*h*y);
-  let t0=select(vec3f(0.0),cross(h*vec3f(c)+mbV(MB_Q+4u*(max(i0,1u)-1u)),a0),i0!=0u);
-  let t1=select(vec3f(0.0),cross(h*vec3f(c)+mbV(MB_Q+4u*(max(i1,1u)-1u)),a1),i1!=0u);
+  var ib=array<u32,MB_JW>();var a=array<vec3f,MB_JW>();var tq=array<vec3f,MB_JW>();
+  for(var t=0u;t<MB_JW;t++){
+    let wt=mbWord(k,lid,t);ib[t]=(wt>>12u)&31u;
+    if(ib[t]!=0u){atomicOr(&mbMaskA,1u<<(ib[t]-1u));a[t]=mbArea(wt)*(h*h*y);tq[t]=cross(h*vec3f(c)+mbV(MB_Q+4u*(ib[t]-1u)),a[t]);}
+  }
   workgroupBarrier();
   if(lid==0u){mbMask=atomicLoad(&mbMaskA);mbCount=min(nbRing(cfg.x,NB_RING_BODY_COUNT),MB_N);}
   let mask=workgroupUniformLoad(&mbMask);
@@ -1024,8 +1037,7 @@ var<workgroup> mbHead2:vec2u;var<workgroup> mbMaskA:atomic<u32>;var<workgroup> m
     let base=MB_P+6u*(MB_N*k+i);
     if(((mask>>i)&1u)==0u){if(lid<6u){pmgB[base+lid]=0u;}continue;}
     var lin=vec3f(0.0);var ang=vec3f(0.0);
-    if(i0==i+1u){lin+=a0;ang+=t0;}
-    if(i1==i+1u){lin+=a1;ang+=t1;}
+    for(var t=0u;t<MB_JW;t++){if(ib[t]==i+1u){lin+=a[t];ang+=tq[t];}}
     let v=mbSum6(lid,lin,ang);
     if(lid<6u){pmgB[base+lid]=bitcast<u32>(v);}
   }
@@ -2737,7 +2749,7 @@ fn mbStage(lid:u32,alpha:f32){
 fn mbApplyW(k:u32,l:u32,c:vec3i)->f32{
   if(k==NB_NONE){return 0.0;}
   let h=nbRingF(cfg.x,NB_RING_H);var s=0.0;
-  for(var t=0u;t<2u;t++){
+  for(var t=0u;t<MB_JW;t++){
     let w=mbWord(k,l,t);let ib=(w>>12u)&31u;if(ib==0u){continue;}
     let i=ib-1u;let a=mbArea(w)*(h*h);let q=${6 * NB}u+4u*i;let arm=h*vec3f(c)+vec3f(wMB[q],wMB[q+1u],wMB[q+2u]);
     let lin=vec3f(wMB[6u*i],wMB[6u*i+1u],wMB[6u*i+2u]);let ang=vec3f(wMB[6u*i+3u],wMB[6u*i+4u],wMB[6u*i+5u]);
