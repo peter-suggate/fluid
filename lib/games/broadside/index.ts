@@ -14,6 +14,7 @@ import { BROADSIDE_KEYS, GALLEON, cannonBehavior, cannonRuntime, galleonHeading,
 
 export * from "./ship";
 export { ARENA } from "./arena";
+export * from "./sails";
 export { applyBroadsideLook, broadsidePresentation } from "./look";
 
 export const BROADSIDE_SCENE_ID = "broadside";
@@ -58,6 +59,10 @@ export function createBroadsideScene(): SceneDescription {
     durationS: 0, target: 0, win: "score", won: "Victory!", lost: "",
   });
   scene.interaction = gameDocument([round, ...ships], ports);
+  // The sails are not attached yet: each galleon's courses are one cloth document (sails.ts) costing about 8 ms a step
+  // today (2026-12-06: the played round's step p50 28.3 ms against 12.1 without them; lane N's fused round, a no-go in
+  // 38a5399a, was to cut it). Once a one-patch document costs a few ms, wire them with this one line:
+  //   scene.cloth = broadsideSailDocuments(scene);
   return scene;
 }
 

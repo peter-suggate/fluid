@@ -17,7 +17,9 @@ import { interactionScene } from "../../../interaction/adapters/scene";
 import { bodyCutCommand } from "../../../interaction/runtime/capabilities";
 import { GAME_BUNDLES } from "../../registry";
 import { ViewportInputRouter } from "../../../features/interactive/input-router";
-import { ARENA, BROADSIDE_KEYS, BROADSIDE_SCENE_ID, broadside, broadsideBundle, cannonRuntime, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
+import { clothCouplingTerms, sceneClothCoupled } from "../../../cloth/coupling";
+import { validateClothDocument } from "../../../cloth/topology";
+import { ARENA, BROADSIDE_KEYS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
 
 const turn = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
 /** The galleon's geometry, loaded from the published bake as the app's loader would (sampled-body-loader.ts). */
@@ -134,6 +136,43 @@ test("keys reach the ships: the router's samples hoist the sail a level per pres
   const fired = both(press(BROADSIDE_KEYS[1].fire, true)).cannon;
   assert.equal(fired.filter(c => c.kind === "host" && c.command === "shot").length, GALLEON.guns_z_m.length, "Space fires Jackdaw's broadside");
   assert.equal(both([]).cannon.length, 0, "holding fire does not refire");
+});
+
+test("sails: each galleon's two courses are one cloth patch held by its own yards and sheets, clear of its masts", () => {
+  const scene = createBroadsideScene(), g = galleon();
+  assert.equal(scene.cloth, undefined, "not attached until a document costs a few ms a step (index.ts)");
+  scene.cloth = broadsideSailDocuments(scene);
+  assert.ok(sceneClothCoupled(scene), "the sails run coupled to the world");
+  assert.deepEqual(scene.cloth!.map(d => d.id), ["jackdaw-sails", "kestrel-sails"]);
+  const { columns, rows } = SAIL_GRID, perSail = columns * rows;
+  for (const doc of scene.cloth!) {
+    assert.deepEqual(validateClothDocument(doc), [], doc.id);
+    const data = doc.geometry.kind === "inline" ? doc.geometry.data : assert.fail("inline");
+    const n = data.restPositions_m.length / 3;
+    assert.ok(n <= 256, `${doc.id}: one PCG patch (${n} vertices)`);
+    const ship = scene.interaction!.entities.find(e => `${e.id}-sails` === doc.id)!, pose = ship.transform;
+    assert.ok(doc.attachments!.every(a => a.body === `interactive:${ship.id}`), "held by its own ship only");
+    const terms = clothCouplingTerms(doc, scene, new Array(n).fill(0));
+    assert.deepEqual(terms.bodies, [`interactive:${ship.id}`]);
+    // Held: each sail's yard row and its two sheet corners, nothing else.
+    const held = terms.vertices.flatMap((t, v) => t?.frame !== undefined ? [v] : []);
+    const want = GALLEON_SAILS.flatMap((_, s) => [...Array.from({ length: columns }, (_, i) => s * perSail + i), s * perSail + (rows - 1) * columns, s * perSail + perSail - 1]);
+    assert.deepEqual(held, want);
+    // The canvas stands clear of the ship's oak (a document never contacts its own body, so it must not start inside it).
+    for (let v = 0; v < n; v++) {
+      const w = { x: data.restPositions_m[3 * v]! - pose.position_m.x, y: data.restPositions_m[3 * v + 1]! - pose.position_m.y, z: data.restPositions_m[3 * v + 2]! - pose.position_m.z };
+      const local = quaternionInverseRotate(pose.orientation, w);
+      assert.ok(g.surfaceDistance(local) > 0.01, `${doc.id} vertex ${v} at ${JSON.stringify(local)} is ${g.surfaceDistance(local)} m from the oak`);
+    }
+    // The cloth's solid field covers the container lattice and a vertex outside it fails the step (solidBounds), so the
+    // whole rig starts inside the domain with room above it for the canvas to lift.
+    const c = scene.container;
+    for (let v = 0; v < n; v++) {
+      const [x, y, z] = [0, 1, 2].map(a => data.restPositions_m[3 * v + a]!);
+      assert.ok(Math.abs(x!) < c.width_m / 2 - .5 && Math.abs(z!) < c.depth_m / 2 - .5 && y! > 0 && y! < c.height_m - .3,
+        `${doc.id} vertex ${v} at ${x!.toFixed(2)}, ${y!.toFixed(2)}, ${z!.toFixed(2)} lies inside the ${c.width_m} x ${c.height_m} x ${c.depth_m} m domain`);
+    }
+  }
 });
 
 test("cannons: a broadside leaves the side facing the enemy; founder rules", () => {
