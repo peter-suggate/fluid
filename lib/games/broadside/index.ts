@@ -7,6 +7,7 @@ import type { GameBundle } from "../kit";
 import { GAMES_SHELF, gameDocument, gameEntity, roundKind, gameKitBundle } from "../kit";
 import { createEmptyScene } from "../../core/empty-scene";
 import type { SceneDescription } from "../../core/model";
+import { solidVoxelEditsForScene, solidVoxelShellForScene } from "../../core/scene-lattice";
 import { ARENA } from "./arena";
 import { applyBroadsideLook, broadsidePresentation } from "./look";
 import { BROADSIDE_KEYS, GALLEON, cannonBehavior, cannonRuntime, galleonHeading, helmBehavior, helmRuntime, hullBehavior, hullRuntime, shipKind } from "./ship";
@@ -31,7 +32,12 @@ const ports = (type: string) => {
 export function createBroadsideScene(): SceneDescription {
   const scene = createEmptyScene({ sceneId: BROADSIDE_SCENE_ID, extents_m: { x: ARENA.width_m, y: ARENA.height_m, z: ARENA.depth_m }, finestCellSize_m: ARENA.cell_m, environment: broadsidePresentation.environment });
   scene.systems = { ...scene.systems, fluid: true };
+  // The empty scene authors its one-voxel shell for a closed top. Opening the top must take the lid away with it: left
+  // behind, the lid sits at the arena's rim, below the galleons' mastheads, and the native world (whose static solid is
+  // this shell) starts both ships wedged in it and pushes them out over the side walls.
+  const edits = solidVoxelEditsForScene(scene);
   scene.container = { ...scene.container, fillFraction: ARENA.waterline_m / scene.container.height_m, top: "open", fluidWallMode: "free-slip" };
+  scene.solidVoxels = [...solidVoxelShellForScene(scene), ...edits];
   scene.numerics.fixedDt_s = scene.numerics.maxDt_s = 1 / 60;
   scene.fluid = { ...scene.fluid, initialCondition: "tank-fill", density_kg_m3: 1000, dynamicViscosity_Pa_s: 0, surfaceTension_N_m: 0,
     initialVelocity_m_s: { x: 0, y: 0, z: 0 }, gravity_m_s2: { x: 0, y: -9.81, z: 0 } };

@@ -198,3 +198,33 @@ test("body-cut: a shot opens a body-local cut in the galleon it lands on, keeps 
     assert.ok(Math.abs(splash.point_m.y - ARENA.waterline_m) < 1e-9);
   } finally { world.destroy(); }
 });
+
+test("arena shell: the open top takes the lid away, so the native world neither wedges the galleons nor lets them leave", async () => {
+  const { Box3DWorld } = await import("../../../interaction/adapters/box3d/world");
+  const { sceneLatticeDimensions, solidVoxelShellForScene } = await import("../../../core/scene-lattice");
+  galleon();
+  const scene = createBroadsideScene(), ny = sceneLatticeDimensions(scene)[1];
+  // The shell is the open-topped one, exactly: nothing solid at or above the rim, where the mastheads stand.
+  assert.deepEqual(scene.solidVoxels, [...solidVoxelShellForScene(scene)]);
+  assert.ok(scene.solidVoxels.every(p => p.minimum[1] < ny), "no lid over an open top");
+  scene.systems = { ...scene.systems, fluid: false };
+  const plan = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities);
+  const ships = plan.document.entities.filter(e => e.kind === "broadside.ship").map(entity => ({ entity, recipe: helmRuntime.body!(entity) }));
+  const world = await Box3DWorld.create(scene, ships, 1);
+  try {
+    // With no sea, a galleon falls to the floor (a lid left at the rim held it up by its masts at y ~1.1), and driven
+    // at 3 m/s into the +x wall it stops there, its stem against the wall at 6 m.
+    const jackdaw = world.bodies.get("jackdaw")!.native, start = jackdaw.getPosition().y;
+    let reach = -Infinity;
+    for (let i = 0; i < 240; i++) {
+      const v = jackdaw.getLinearVelocity();
+      jackdaw.setLinearVelocity({ x: 3, y: v.y, z: v.z });
+      world.step(1 / 60);
+      reach = Math.max(reach, jackdaw.getPosition().x);
+    }
+    assert.ok(jackdaw.getPosition().y < start - .5, `the galleon reaches the floor (y ${jackdaw.getPosition().y.toFixed(3)} from ${start.toFixed(3)})`);
+    // Jackdaw's bow is its body +z, turned onto world +x: the colliders' forward reach puts its stem against the wall.
+    const bow = Math.max(...ships[0]!.recipe.colliders!.map(c => c.offset_m.z + .5 * c.dimensions_m.z)), stem = reach + bow;
+    assert.ok(stem <= .5 * ARENA.width_m + .02 && stem > .5 * ARENA.width_m - .15, `the wall stops it: stem at x ${stem.toFixed(3)} (wall 6)`);
+  } finally { world.destroy(); }
+});
