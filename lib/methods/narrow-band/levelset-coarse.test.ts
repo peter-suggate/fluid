@@ -17,7 +17,7 @@ import { snapshot } from "./brick-readback";
 import { bringUpStages } from "./brick-stages";
 import { brickTransferKernels } from "./brick-transfer.wgsl";
 import { FT, FTF, fluidLayout } from "./fluid-grid.wgsl";
-import { LC_ADVECT_GROUPS, LC_GROUPS, LC_RETIRE_ARGS, levelSetCoarseKernels } from "./levelset-coarse.wgsl";
+import { LC_ADVECT_GROUPS, LC_GROUPS, LC_RETIRE_ARGS, LC_SCAN_ARGS, LC_SCAN_FIN_ARGS, levelSetCoarseKernels } from "./levelset-coarse.wgsl";
 import { levelSetKernels } from "./levelset-kernels.wgsl";
 import { FH, velocityKernels } from "./velocity-kernels.wgsl";
 
@@ -820,10 +820,12 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
       const before = new Uint32Array(await e.read("phi")), setBefore = new Uint32Array(await e.read("set"));
       W.phi = new Float32Array(before.slice().buffer); W.set = setBefore;
       const tally: Tally = {}, setWant = new Map<number, number>(), want = oracle(W, tally, setWant);
-      // lcRetire with its split: lcRetireArgs, then lcRetireLong over the vertices lcRetire listed.
+      // lcRetire with its split: lcRetireArgs, then lcRetireLong over the vertices lcRetire listed, then its deferred
+      // crossing scans (lcScanArgs, lcScan, lcScanFin), against the oracle's serial scan.
       const split = name === "lcRetire";
       await e.run([{ kernel: kernels[name], dispatch: name === "lcAdvect" ? LC_ADVECT_GROUPS : LC_GROUPS[name] === "X8" ? listX8 : listC },
-        ...(split ? [{ kernel: kernels.lcRetireArgs, dispatch: { direct: [1, 1, 1] } as const }, { kernel: kernels.lcRetireLong, dispatch: { indirect: LC_RETIRE_ARGS } }] : [])]);
+        ...(split ? [{ kernel: kernels.lcRetireArgs, dispatch: { direct: [1, 1, 1] } as const }, { kernel: kernels.lcRetireLong, dispatch: { indirect: LC_RETIRE_ARGS } },
+          { kernel: kernels.lcScanArgs, dispatch: { direct: [1, 1, 1] } as const }, { kernel: kernels.lcScan, dispatch: { indirect: LC_SCAN_ARGS } }, { kernel: kernels.lcScanFin, dispatch: { indirect: LC_SCAN_FIN_ARGS } }] : [])]);
       const after = await e.read("phi"), af = new Float32Array(after.buffer), setAfter = new Uint32Array(await e.read("set"));
       assert.equal(setAfter[H.FAIL], 0, `${name}: FAIL ${setAfter[H.FAIL]} info ${setAfter[H.FAIL_INFO]}`);
       // The split's own set words: its list (an entry a listed vertex, once each, of the fixture's pages) and the count
@@ -837,6 +839,20 @@ async function runFixture(device: GPUDevice, fx: Fixture) {
         assert.equal(listed.size, n, "each listed vertex once");
         console.log(`${name}: ${n} vertices listed for lcRetireLong`);
         setBefore[FH.LC_LONG_RUN] = n; for (let i = 0; i < n; i++) setBefore[L.set.lcLong + i] = setAfter[L.set.lcLong + i]!;
+        // The deferred scans: an entry a scanning vertex, each a listed one, its minimum at most the reach (5).
+        const m = setAfter[FH.LC_SCAN_RUN]!;
+        assert.equal(setAfter[FH.LC_SCAN], 0, "lcScanArgs zeroes the scans' counter");
+        const long = new Set(Array.from({ length: n }, (_, i) => setAfter[L.set.lcLong + i]!));
+        for (let i = 0; i < m; i++) {
+          assert.ok(long.has(setAfter[L.set.lcScan + 2 * i]!), `scan ${i}: a listed vertex`);
+          assert.ok(new Float32Array(new Uint32Array([setAfter[L.set.lcScan + 2 * i + 1]!]).buffer)[0]! <= 5, `scan ${i}: within the reach`);
+        }
+        console.log(`${name}: ${m} crossing scans deferred to lcScan (oracle: ${(tally["scan found"] ?? 0) + (tally["scan none"] ?? 0)})`);
+        // Whether a vertex scans turns on its projections' convergence, f32 against the oracle's f64 (the values' own
+        // tolerance below): a scan for each of the oracle's, give or take a percent.
+        const o = (tally["scan found"] ?? 0) + (tally["scan none"] ?? 0);
+        assert.ok(m > 0 === o > 0 && Math.abs(m - o) <= Math.ceil(0.01 * o), `${m} deferred scans for the oracle's ${o}`);
+        setBefore[FH.LC_SCAN_RUN] = m; for (let i = 0; i < 2 * m; i++) setBefore[L.set.lcScan + i] = setAfter[L.set.lcScan + i]!;
       }
       let setBad = 0, gateBits = 0; const setReport: string[] = [];
       for (let i = 0; i < setAfter.length; i++) {

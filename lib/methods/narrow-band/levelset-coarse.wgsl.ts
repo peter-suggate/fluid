@@ -677,6 +677,9 @@ fn lcNearestCrossing(v:vec3i,reach:f32)->f32{
  }}
  return best;
 }
+// lcBuildDistance's deferred scan: its lcScan entry, else NB_NONE. The scan's reach is the fallback where it runs.
+var<private> lcScanEntry:u32=NB_NONE;
+const LC_SCAN_REACH:f32=5.0;
 // nbBuildDistance at C vertex v of cell c (bank A's value, h units); n: φ at v and its C neighbours (lcRetireLongAt).
 fn lcBuildDistance(v:vec3i,c:vec3i,n:array<f32,7>)->f32{
  let initial=n[0];var value=initial;
@@ -716,7 +719,13 @@ ${walls ? `   // A shut descent cell: each open incident cell's projection (lcPr
      distance=min(distance,lcProject(v,lcCellOf(v-vec3i(side)-k)));
     }
    }
-   if(!named&&distance>=fallback){distance=lcNearestCrossing(v,fallback);}
+   // The scan (fallback is LC_SCAN_REACH here: |value| < 4.5) is lcScan's, a workgroup a tile and a lane a cell, while
+   // an entry is free; run in place, its lane's serial chain (to 64 tiles and their cells' owner walks) held a wave of
+   // lcRetireLong (Dam Keeper's frozen river: 16 scans of 2434 listed vertices, 60% of the kernel's 1.5-3.7 ms).
+   if(!named&&distance>=fallback){
+    let j=atomicAdd(&nbSet[NB_H_LANE_F+${FH.LC_SCAN - H.LANE_F}u],1u);
+    if(j<NB_LC_SCAN_CAP){lcScanEntry=j;}else{distance=lcNearestCrossing(v,fallback);}
+   }
   }
   value=sign(initial)*max(distance,1e-8);
  }
@@ -785,6 +794,39 @@ fn lcRetireLongAt(i:u32){
  var n:array<f32,7>;n[0]=lcSample(0u,vec3f(v));
  for(var a=1u;a<7u;a++){var q=v;q[(a-1u)>>1u]+=select(4,-4,((a-1u)&1u)!=0u);n[a]=lcSample(0u,vec3f(q));}
  lcSetC(NB_PHI_C_PHI1,slot,l,lcBoundMetric(v,lcBuildDistance(v,lcCellOf(v),n),(w&1u)!=0u,n));
+ // A deferred scan: PHI1 holds the build without it (the fallback's distance); lcScanFin takes the scan's in.
+ if(lcScanEntry!=NB_NONE){
+  atomicStore(&nbSet[NB_S_LC_SCAN+2u*lcScanEntry],w);atomicStore(&nbSet[NB_S_LC_SCAN+2u*lcScanEntry+1u],bitcast<u32>(LC_SCAN_REACH));
+ }
+}
+// lcScan: lcNearestCrossing for entry e, its tile k (of the 64 about v) a workgroup and the tile's cell lid a lane (a 4h
+// tile: lane 0), each crossing cell's distance into the entry's minimum (non-negative f32 bits order as u32). The same
+// cells as the serial scan's: a cell it skipped (its box at or past the best so far) holds no nearer zero.
+fn lcScanTile(e:u32,k:u32,lid:u32){
+ if(e>=min(nbSetWord(NB_H_LANE_F+${FH.LC_SCAN_RUN - H.LANE_F}u),NB_LC_SCAN_CAP)){return;}
+ let w=nbSetWord(NB_S_LC_SCAN+2u*e);let v=nbCOrigin(w>>10u)+4*nbLocalCoord((w>>1u)&511u);let p=vec3f(v);
+ let t=(v>>vec3u(2u))-vec3i(2)+vec3i(i32(k&3u),i32((k>>2u)&3u),i32(k>>4u));let o=4*t;
+ if(!nbInWallC(o)||lcBoxDistance(p,vec3f(o),vec3f(o+vec3i(4)))>=LC_SCAN_REACH||nbCSlotOfPage(t>>vec3u(3u))==NB_NONE){return;}
+ let at=NB_S_LC_SCAN+2u*e+1u;var cv:array<f32,8>;
+ if(lcWidthAt(o)==4){
+  if(lid!=0u){return;}
+  for(var j=0u;j<8u;j++){cv[j]=nbCVertex(t+lcCorner(j));}
+  let d=nbfCellDistance((p-vec3f(o))*0.25,cv);if(d>=0.0){atomicMin(&nbSet[at],bitcast<u32>(4.0*d));}
+  return;
+ }
+ let c=o+vec3i(i32(lid&3u),i32((lid>>2u)&3u),i32(lid>>4u));
+ if(lcBoxDistance(p,vec3f(c),vec3f(c+vec3i(1)))>=bitcast<f32>(nbSetWord(at))){return;}
+ for(var j=0u;j<8u;j++){cv[j]=nbVertexPhi(c+lcCorner(j));}
+ let d=nbfCellDistance(p-vec3f(c),cv);if(d>=0.0){atomicMin(&nbSet[at],bitcast<u32>(d));}
+}
+// lcScanFin: entry e's vertex takes the scan's distance where nearer. lcRetireLongAt's build is
+// sign * min(max(min(fallback, scan), 1e-8), B) (lcBoundMetric's bound B does not depend on |d|), and PHI1 holds it with
+// the fallback alone: min(|PHI1|, max(scan, 1e-8)), the scan's minimum starting at the fallback, is the same value.
+fn lcScanFinAt(e:u32){
+ if(e>=min(nbSetWord(NB_H_LANE_F+${FH.LC_SCAN_RUN - H.LANE_F}u),NB_LC_SCAN_CAP)){return;}
+ let w=nbSetWord(NB_S_LC_SCAN+2u*e);let slot=w>>10u;let l=(w>>1u)&511u;
+ let x=lcPhiC(NB_PHI_C_PHI1,slot,l);let m=min(abs(x),max(bitcast<f32>(nbSetWord(NB_S_LC_SCAN+2u*e+1u)),1e-8));
+ lcSetC(NB_PHI_C_PHI1,slot,l,select(-m,m,x>=0.0));
 }
 fn lcPublishPage(slot:u32,live:bool,lid:u32){
  lcCheckLattice(lid);
@@ -819,6 +861,8 @@ export const LC_ADVECT_GROUPS = { indirect: ARGS.C_LS2_G1 } as const;
 export const LC_GROUPS = { lcAdvect: LC_ADVECT_GROUPS, lcCouple: "X8", lcRetire: "X8", lcClear: "G1", lcPublish: "G1" } as const;
 /** lcRetireLong's arguments (lane F's args region), lcRetireArgs's: a 64-lane workgroup a 64 listed vertices. */
 export const LC_RETIRE_ARGS = ARGS.LANE_F + 3;
+/** lcScan's arguments (a workgroup an entry's tile, 64 an entry) and lcScanFin's (a lane an entry), lcScanArgs's. */
+export const LC_SCAN_ARGS = ARGS.LANE_F + 6, LC_SCAN_FIN_ARGS = ARGS.LANE_F + 9;
 
 export interface LevelSetCoarseKernels {
   readonly lcAdvect: BrickKernel; readonly lcCouple: BrickKernel; readonly lcClear: BrickKernel;
@@ -826,6 +870,9 @@ export interface LevelSetCoarseKernels {
   /** lcRetire's split: lcRetireArgs (a direct one-lane dispatch after lcRetire) takes the listed count (FH.LC_LONG)
    * into LC_RETIRE_ARGS, and lcRetireLong (from them) builds the listed vertices. */
   readonly lcRetireArgs: BrickKernel; readonly lcRetireLong: BrickKernel;
+  /** lcRetireLong's deferred crossing scans: lcScanArgs (direct, one lane) takes their count (FH.LC_SCAN) into
+   * LC_SCAN_ARGS and LC_SCAN_FIN_ARGS; lcScan runs them a workgroup a tile; lcScanFin folds each into its vertex. */
+  readonly lcScanArgs: BrickKernel; readonly lcScan: BrickKernel; readonly lcScanFin: BrickKernel;
 }
 
 /** The standalone kernels on list C_LS (C_ACT less the DEEP pages, whose φ holds) at LC_GROUPS: X8 with workgroup 64 (lcCouple, lcRetire), G1 with workgroup
@@ -870,5 +917,21 @@ export function levelSetCoarseKernels(L: BrickLayout, F: FluidLayout = fluidLayo
  lcRetireLongAt(64u*nbGroup(wid)+lid);
 }`].join("\n")),
     lcPublish: k("lcPublish", levelSetCoarseWGSL.retire(L), "lcPublishPage"),
+    lcScanArgs: fluidKernel(L, F, "lcScanArgs", [CFG, FB.set, FB.dir, { name: "args", kind: "rw", type: "array<u32>" }], /* wgsl */`
+@compute @workgroup_size(1) fn lcScanArgs(){
+ let at=NB_H_LANE_F+${FH.LC_SCAN - H.LANE_F}u;let n=min(atomicLoad(&nbSet[at]),NB_LC_SCAN_CAP);
+ atomicStore(&nbSet[at],0u);atomicStore(&nbSet[NB_H_LANE_F+${FH.LC_SCAN_RUN - H.LANE_F}u],n);
+ let g=64u*n;let f=(n+63u)/64u;
+ args[${LC_SCAN_ARGS}u]=min(g,NB_FOLD);args[${LC_SCAN_ARGS + 1}u]=max((g+NB_FOLD-1u)/NB_FOLD,1u);args[${LC_SCAN_ARGS + 2}u]=1u;
+ args[${LC_SCAN_FIN_ARGS}u]=min(f,NB_FOLD);args[${LC_SCAN_FIN_ARGS + 1}u]=max((f+NB_FOLD-1u)/NB_FOLD,1u);args[${LC_SCAN_FIN_ARGS + 2}u]=1u;
+}`),
+    lcScan: fluidKernel(L, F, "lcScan", bindings, [levelSetCoarseWGSL.common(L), levelSetCoarseWGSL.retire(L), /* wgsl */`
+@compute @workgroup_size(64) fn lcScan(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+ let g=nbGroup(wid);lcScanTile(g>>6u,g&63u,lid);
+}`].join("\n")),
+    lcScanFin: fluidKernel(L, F, "lcScanFin", bindings, [levelSetCoarseWGSL.common(L), levelSetCoarseWGSL.retire(L), /* wgsl */`
+@compute @workgroup_size(64) fn lcScanFin(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+ lcScanFinAt(64u*nbGroup(wid)+lid);
+}`].join("\n")),
   };
 }

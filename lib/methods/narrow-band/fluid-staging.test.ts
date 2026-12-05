@@ -135,7 +135,7 @@ test("FC_UNIT: every reader runs after uCache, with no US writer between", () =>
  * the engine's own schedule: the boot, then the step's part 1 and part 2 twice (the head reads the last step's words).
  * Every writer of F PHI, C PHI or the directory is classified here, so a new one fails until it is. */
 type SK = { label: string; code: string };
-const C_PHI = new Set(["lcCouple", "lcClear", "lcPublish"]), C_PHI1 = new Set(["lcAdvect", "lcRetire", "lcRetireLong"]);
+const C_PHI = new Set(["lcCouple", "lcClear", "lcPublish"]), C_PHI1 = new Set(["lcAdvect", "lcRetire", "lcRetireLong", "lcScan", "lcScanFin"]);
 const SET_UPDATE = new Set(["setClaimPages", "setClaimBricks", "setLeave", "setLeavePages", "setInit", "setTransferCells", "setCommitMask", "bootPhi"]);
 // F PHI writers of owned vertices only (lSetPhi's rule; lUnion's own guard): a resolved word stays its owner's.
 const OWNED_F = new Set(["lUnion"]);

@@ -66,6 +66,9 @@ export const PSUPPORT_WORDS = 8;
  * residency grows each side of a source box by its own side's bound (the old localSpeed's signed per-axis reach,
  * umSignedFaceExtent; seep's per-axis CFL band, S2j). */
 export const BOUND_WORDS = 6;
+/** lcScan's entries a C slot (levelset-coarse.wgsl.ts): lcRetireLong defers a crossing scan to lcScan while one is
+ * free, and runs it in place past them. */
+export const LC_SCAN_PER_C = 64;
 /** censusDecide's candidate mask words a C slot (216 bits, the 6^3 bricks about a page). */
 export const CAND_MASK_WORDS = 8;
 
@@ -461,6 +464,9 @@ export class BrickLayout {
     /** lcRetire's listed vertices (levelset-coarse.wgsl.ts lcRetireLong): 512 words a C slot, an entry a C vertex
      * (C slot << 10 | vertex << 1 | coarse), lcRetire's appends in any order. */
     readonly lcLong: number;
+    /** lcScan's entries (levelset-coarse.wgsl.ts): 2 words each (lcRetireLong's list word, the scan's distance as
+     * f32 bits under atomicMin), LC_SCAN_PER_C a C slot. */
+    readonly lcScan: number;
     /** The calm records (brick-calm.wgsl.ts CALM): CALM_WORDS a C slot, on a layout with `calm` (else none). */
     readonly calm: number;
     /** The column records (COL): COL_WORDS a C slot, on a layout with `column` (else none). */
@@ -530,10 +536,11 @@ export class BrickLayout {
     const candMask = take(CAND_MASK_WORDS * c);
     const act = take(f);
     const lcLong = take(512 * c);
+    const lcScan = take(2 * LC_SCAN_PER_C * c);
     const calm = take(this.calm ? CALM_WORDS * c : 0);
     const col = take(this.column ? COL_WORDS * c : 0), colGlobal = take(this.column ? COL_GLOBAL_WORDS : 0), colMg = take(this.column ? colMgWords(this.box) : 0);
     const reachMark = take(3 * c);
-    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, calm, col, colGlobal, colMg, reachMark, words: at };
+    this.set = { ring, freeF, freeC, freeB, freeK, markF, markC, cand, boundF, boundC, binStart, binCount, binCursor, pLiquid, want, tileOcc, trig, tlist, lists, listCap, airGate, reach0, reach1, reachStep, wallTile, psupport, candMask, act, lcLong, lcScan, calm, col, colGlobal, colMg, reachMark, words: at };
     const pageWords = this.window[0] * this.window[1] * this.window[2];
     let d = 0;
     const dtake = (n: number) => { const o = d; d += align64(n); return o; };
@@ -666,6 +673,7 @@ export function brickAbiWGSL(layout: BrickLayout, options: BrickAbiWGSLOptions =
   c("NB_S_REACH0", s.reach0); c("NB_S_REACH1", s.reach1); c("NB_S_REACH_STEP", s.reachStep); c("NB_S_WALL_TILE", s.wallTile);
   c("NB_S_PSUPPORT", s.psupport); c("NB_S_CAND_MASK", s.candMask); c("NB_CAND_MASK_WORDS", CAND_MASK_WORDS); c("NB_PSUPPORT_WORDS", PSUPPORT_WORDS); c("NB_KEY_CLAIMED", KEY_CLAIMED);
   c("NB_S_LC_LONG", s.lcLong); c("NB_LC_LONG_CAP", 512 * L.cap.c);
+  c("NB_S_LC_SCAN", s.lcScan); c("NB_LC_SCAN_CAP", LC_SCAN_PER_C * L.cap.c);
   if (L.calm) { c("NB_S_CALM", s.calm); c("NB_CALM_WORDS", CALM_WORDS); }
   if (L.column) { c("NB_S_COL", s.col); c("NB_COL_WORDS", COL_WORDS); for (const [name, v] of Object.entries(COL)) c(`NB_COL_${name}`, v); c("NB_COL_COEF_WORDS", COL_COEF_WORDS); c("NB_S_COL_GLOBAL", s.colGlobal); c("NB_S_COL_MG", s.colMg); }
   c("NB_S_REACH_MARK", s.reachMark);
