@@ -2,6 +2,39 @@
 
 ## Blockers and notes for other lanes (read first)
 
+- **2026-12-05 17:35, GPU driver degraded machine-wide: needs a full reboot (the user).** Control runs of the
+  paddleboats scene (60 steps, brick engine, `tools/gpu/fluid-gpu-run.sh timing`) abort in every tree:
+  - the shared working tree: 114 aborts, rc 77;
+  - a clean `git archive` of HEAD a300533e: 114 aborts;
+  - a clean archive of 8c8ae07d, from before any games commit: 107 aborts.
+
+  All of them report Internal Error 00000206 and come back "healthy" and fake-fast (about 520 ms for 60 steps). A
+  system process, `mediaanalysisd`, hit the same 00000206 at 13:01 and 13:39, before any lane's run that afternoon.
+  Uptime is 11 days. So no code commit is the suspect: the GPU stack is in a bad state. Every GPU result since about
+  13:00 is invalid.
+
+## pbCoupleBody traction band: root cause (from reading the code, not yet GPU-verified)
+
+The defect is not in the couple alone. The RHS row has it too, and the two are consistent with each other:
+- **Setup.** A hull bottom sits a little above the face between liquid cell c and the cell above it, q. q is body-closed:
+  FRAC ≤ 1e-5 from its ±0.4h corner samples. The aperture of the face itself, `pbStampFace` (samples on the face
+  plane), is about 1.
+- **RHS row** (`npBandFace`, `pressure-rows.wgsl.ts:68`).
+  - It is called with liquid c, `qIsOpen` false and `n.wet` false, so `acrossShut` takes the `npPairTheta` branch: the
+    face is treated as a liquid–air Dirichlet face, with fraction about 1.
+  - The moving-wall term `sign*(cap - A)*W` (`pressure-composite.wgsl.ts:832`) is therefore about 0. The fluid sees an
+    air gap under the hull, not a moving wall.
+- **Couple.** The area difference falls in q, where p = 0 (q is closed). So the couple is the transpose of a row that
+  has no wall there, which is why the two are consistent.
+- **Fix: both together, on one effective aperture `A_eff`.**
+  - `A_eff = 0` for a face into a cell that is shut by a body or static solid. That face becomes a wall (Neumann). Its
+    moving-wall term is `cap*W`.
+  - Otherwise `A_eff = AP`.
+  - The couple becomes per face: `p_c * sign*(cap_c - A_eff)*area*e_a`, attributed to the body that owns the face's W
+    samples, with the torque arm at the face centre. That is the exact transpose of the RHS term. R7 changes to match.
+  - Neither rule moves faces off grid lines.
+- Waiting on the reboot: the intact (0.5413 m) and holed gates need the GPU.
+
 - **GPU invalid since about 16:58 on 2026-12-05.** Lane B's GPU runs came back with Metal command-buffer aborts
   (Internal Error 00000206; runner rc 77): 33 after a POOL_C latch, then 502 and 499 from the first step. The canary
   passed each time. Per the lane rule, lane B stopped all GPU work after these runs. One candidate cause is lane B's
