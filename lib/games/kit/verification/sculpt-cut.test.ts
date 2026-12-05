@@ -4,9 +4,6 @@
  * and props (field-program nodes), the same
  * clear must open the drawn surface and the collision voxels together, keep the scenery and every untouched surface,
  * and survive save/load and undo (AGENTS.md scene authoring contract). A fill shows where it was built.
- *
- * The rays sit a little off the cell planes: a ray lying exactly in a cell-face plane misses the voxel surface
- * (visibleToolSurface, a shared editor defect reported in docs/plans/games/progress-lane-g.md).
  */
 import assert from "node:assert/strict";
 import test from "node:test";

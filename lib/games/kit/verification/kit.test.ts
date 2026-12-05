@@ -8,6 +8,7 @@ import { interactionCatalog } from '../../../interaction/installed';
 import { fluidSourceCommand, fluidVolumeCommand, sceneCommand, solidEditCommand } from '../../../interaction/runtime/capabilities';
 import { interactionCapabilityBindings, solidEditPatches } from '../../../core/simulation/interaction-capabilities';
 import { gameDocument, gameEntity, gameHudState, roundKind, volumeSensorKind, parseControls } from '..';
+import { roundRuntime } from '../round';
 import { GAME_BUNDLES, gameScenes } from '../../registry';
 
 const ports = (type: string) => {
@@ -85,6 +86,26 @@ test('a timed round is lost when the goal is not met, and a missing measurement 
     await h.setFluidDriver({ isReady: () => true, step: async () => [] });
     await assert.rejects(h.advance(1 / 60), /did not measure fluid-volume probe/);
   } finally { await h.dispose(); }
+});
+
+test('an objective is done when its behavior says so, not when its rounded value meets the target', () => {
+  // Canal Digger 1 (GPU, 2026-12-05): a bed at 29.6 of 30 L reported value 30, and the round ended won before the
+  // sensor's score arrived at the raw 30 L, so the bed's points were dropped. A sent `done` is authoritative.
+  const round = roundRuntime.create({ id: 'round' } as never, { id: 'round', type: 'game.round', version: 1, config: { title: 'T', intro: '', controls: '', durationS: 60, target: 0,
+    win: 'objectives', next: '', won: 'W', lost: 'L' } } as never);
+  const emitted: { port: string; value: any }[] = [];
+  const tick = (events: { port: string; value: unknown }[]) => round.tick('after-physics' as never, { dt_s: 1 / 60, events: events.map(e => ({ target: { port: e.port }, value: e.value })),
+    input: { actions: [] }, entity: { id: 'round' }, behavior: { id: 'round' }, enqueue: () => undefined,
+    emit: (port: string, value: any) => emitted.push({ port, value }), publish: (port: string, value: any) => emitted.push({ port, value }) } as never);
+  const status = () => emitted.filter(e => e.port === 'hud').at(-1)?.value.status;
+  tick([]);
+  tick([{ port: 'objective', value: { id: 'bed', label: 'Bed', value: 30, target: 30, unit: 'L', done: false } }]);
+  assert.equal(status(), 'play', 'a rounded 30 of 30 that its sensor has not held is not done');
+  tick([{ port: 'score', value: 100 }, { port: 'objective', value: { id: 'bed', label: 'Bed', value: 30, target: 30, unit: 'L', done: true } }]);
+  assert.equal(status(), 'won');
+  assert.equal(emitted.filter(e => e.port === 'hud').at(-1)!.value.score, 100, 'the score that comes with the objective counts');
+  tick([{ port: 'objective', value: { id: 'x', label: 'X', value: 2, target: 2 } }]);
+  assert.equal(status(), 'won', 'an objective without done still counts by value');
 });
 
 test('the pointer channel validates samples', async () => {

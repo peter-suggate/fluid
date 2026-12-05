@@ -55,9 +55,10 @@ export const volumeSensorRuntime: PhysicsBehaviorFactory = { type: VOLUME_SENSOR
     ctx.emit("volume", volume);
     if (role === "goal") {
       if (!reached && volume >= target) { reached = true; ctx.emit("score", points); }
-      // Progress in hundredths of the target: the HUD moves when the water does, not on every last millilitre.
+      // Progress in hundredths of the target: the HUD moves when the water does, not on every last millilitre. The
+      // litres are floored, so the HUD never shows the target before it is held (and scored).
       const step = Math.min(100, Math.floor(100 * volume / target));
-      if (step !== reported) { reported = step; ctx.emit("objective", { id: entity.id, label, value: Math.round(volume * 1000), target: Math.round(target * 1000), unit: "L", done: volume >= target }); }
+      if (step !== reported) { reported = step; ctx.emit("objective", { id: entity.id, label, value: Math.floor(volume * 1000), target: Math.round(target * 1000), unit: "L", done: volume >= target }); }
     } else if (role === "penalty") {
       const lost = Math.floor(volume / target);
       if (lost > charged) { ctx.emit("score", -points * (lost - charged)); charged = lost; }

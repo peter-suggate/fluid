@@ -74,7 +74,7 @@ export const roundRuntime: PhysicsBehaviorFactory = { type: ROUND_BEHAVIOR, crea
       else if (event.target.port === "objective" && isObject(event.value) && typeof event.value.id === "string" && typeof event.value.label === "string"
         && typeof event.value.value === "number" && typeof event.value.target === "number") {
         const o = event.value;
-        objectives.set(o.id as string, { id: o.id as string, label: o.label as string, value: o.value as number, target: o.target as number, done: o.done === true || (o.value as number) >= (o.target as number), ...(typeof o.unit === "string" ? { unit: o.unit } : {}) });
+        objectives.set(o.id as string, { id: o.id as string, label: o.label as string, value: o.value as number, target: o.target as number, done: typeof o.done === "boolean" ? o.done : (o.value as number) >= (o.target as number), ...(typeof o.unit === "string" ? { unit: o.unit } : {}) });
       } else if (event.target.port === "outcome" && isObject(event.value) && (event.value.result === "won" || event.value.result === "lost")) {
         end(event.value.result, typeof event.value.message === "string" ? event.value.message : str(config, event.value.result));
       }
