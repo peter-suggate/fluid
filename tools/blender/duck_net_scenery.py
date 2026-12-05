@@ -14,7 +14,7 @@ from pathlib import Path
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 from math import cos, sin, tau
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,7 @@ LEVELS = GAME['levels']
 CREEK = LEVELS[0]['markers']['creek']
 CELL = GAME['cell_m']
 HX, _, HZ = (n / 2 for n in GAME['extents_m'])
-SUN = [-.54, .74, -.40]
+SUN = [-.49, .68, .52]
 rng = random.Random(5169)
 assets = {}
 bake_inputs = {}
@@ -73,7 +73,25 @@ def material(name, dark, light, rough, relief, seed, grain=False):
         medium = .35 * medium + .9 * np.sin(tau * yy / 11 + large * 2 + np.sin(tau * xx / 256))
     pattern = np.clip(.52 + large * .18 + medium * .13 + grit * .075, 0, 1)
     tint = np.array(dark) + (np.array(light) - dark) * pattern[:, :, None]
-    bump = (medium * .45 + grit * .22 + large) * relief
+    # Broad material families have different finishes. A wet rock, a bent
+    # leaf and dry moss should not all carry the same mottled normal field.
+    if name in ('Banded schist','Blue slate','Silver slate','Ochre flint'):
+        yy,xx=np.indices(large.shape)
+        cleavage=np.clip((np.sin(tau*(yy+xx*.14)/64+.55*large)-.82)*4,0,1)
+        tone=.49+.07*large+.045*medium+.085*cleavage
+        tint=np.array(dark)+(np.array(light)-dark)*tone[:,:,None]
+        rough_map=rough+.022*medium-.014*cleavage
+        bump=(.18*medium+.16*cleavage)*relief
+    elif name in ('Moss and leaf mould','Bentgrass','Dry grass straw','Fern green','Sedge tips'):
+        # Read the growth through its silhouette. Fine matte variation stays
+        # below the contrast of a real bevel or an overlap between leaves.
+        tone=np.clip(.49+.13*large+.045*medium,0,1)
+        tint=np.array(dark)+(np.array(light)-dark)*tone[:,:,None]
+        rough_map=rough+.018*medium
+        bump=.16*medium*relief
+    else:
+        rough_map=rough+.055*large+.022*grit
+        bump=(medium*.37+grit*.14+large*.62)*relief
     nx = np.roll(bump, 1, axis=1) - np.roll(bump, -1, axis=1)
     ny = np.roll(bump, 1, axis=0) - np.roll(bump, -1, axis=0)
     normal = np.stack([nx, ny, np.ones_like(nx)], axis=-1)
@@ -84,7 +102,7 @@ def material(name, dark, light, rough, relief, seed, grain=False):
     bs = tree.nodes.get('Principled BSDF')
     bs.inputs['Roughness'].default_value = rough
     for label, pixels, socket in [('Pigment', tint, 'Base Color'),
-                                  ('Surface', np.clip(rough + .09 * large + .045 * grit, .05, 1)[:, :, None], 'Roughness'),
+                                  ('Surface', np.clip(rough_map, .05, 1)[:, :, None], 'Roughness'),
                                   ('Relief', normal * .5 + .5, 'Normal')]:
         tex = tree.nodes.new('ShaderNodeTexImage')
         tex.image = image(name + ' ' + label, pixels, socket == 'Base Color')
@@ -236,8 +254,8 @@ LAYOUT_CAMERA = dict(azimuth_rad=.61, elevation_rad=.72, distance_m=3.24, tanHal
               target_m=dict(x=.055, y=.71, z=.065))
 
 
-CAMERA = dict(azimuth_rad=.41, elevation_rad=.62, distance_m=3.70, tanHalfFov=.187,
-              target_m=dict(x=.09,y=.78,z=-.078))
+CAMERA = dict(azimuth_rad=.73, elevation_rad=.658, roll_rad=.228, distance_m=3.948, tanHalfFov=.1734,
+              target_m=dict(x=.1697,y=.735,z=-.0428))
 
 
 def landmark(u, v, height, camera=LAYOUT_CAMERA):
@@ -245,6 +263,8 @@ def landmark(u, v, height, camera=LAYOUT_CAMERA):
     back = Vector((sin(a)*cos(e),sin(e),cos(a)*cos(e)))
     right = Vector((cos(a),0,-sin(a)))
     up = back.cross(right)
+    roll = camera.get('roll_rad', 0)
+    right, up = right*cos(roll)-up*sin(roll), up*cos(roll)+right*sin(roll)
     eye = Vector(tuple(camera['target_m'][k] for k in 'xyz')) + back*d
     f = camera['tanHalfFov']
     ray = right*((u-.5)*2*f*16/9) - up*((v-.5)*2*f) - back
@@ -279,10 +299,118 @@ def creek_height(x,z):
     bed = CREEK['bed']+.08*ease((x-(lip-2*CELL)+.006)/.013)
     detail = .003*cos(9*x-5*z)+.002*sin(28*x+11*z)
     upper = bed*(1-cut) + dry_height(min(x,lip),z)*cut
+    # Along the free bank the escarpment fans out into sloping rock shelves.
+    # Keep the narrow sill inside the wetted domain at its gameplay position.
+    # Course joints recess behind the exposed faces of the wet stone by a
+    # centimetre. The stones still follow the collision sill through the water.
+    lip -= .013*ease((abs(z)-w)/.035)
+    outside = max(0, abs(z)-HZ)
+    if outside > 0 and x > lip-.04:
+        width = .019+.60*ease(outside/.42)
+        across_lip = ease((x-lip+.009)/width)
+        upper_bank = dry_height(lip,z)
+        beach = dry_height(max(x,lip+.023),z)
+        return upper_bank*(1-across_lip)+beach*across_lip+detail
     waterfall = ease((x-lip+.009)/.019)
     if x>lip+.011:
         return dry_height(x,z)+detail
     return upper*(1-waterfall) + (dry_height(lip+.022,z)+detail)*waterfall + detail*(1-waterfall)
+
+
+# The banks share one grass map and a matching set of grounded blade clusters.
+# x, z, and the two radii are in play-space metres.
+TURF_PATCHES = [
+    (-.57,.95,.24,.135),(-.34,1.12,.29,.15),(.16,.875,.20,.095),
+    (.345,.60,.115,.072),(.085,.39,.13,.067),(.59,.69,.16,.088),
+    (-1.48,-.74,.23,.14),(-.89,-.74,.27,.13),(-.22,-1.13,.26,.18),
+    (.56,-1.18,.27,.16),(.58,-.63,.14,.095),
+]
+
+
+def paint_banks(earth):
+    # A metre-registered map distinguishes churned leaf mould, sun-baked loam,
+    # silt, and living turf. It bakes into the same editable field as the banks.
+    size=1024
+    v,u=np.mgrid[0:size,0:size]/(size-1)
+    x,z=(u-.5)*8,(.5-v)*8
+    broad,clods,grain=periodic_noise(47,size)
+    warp,stems,sand=periodic_noise(514,size)
+    path=np.where(z>0,.57+.12*np.sin(3.3*x)+.08*np.cos(4*x),
+                      -.85+.20*np.sin(2.8*x)-.075*np.cos(6*x))
+    breadth=np.where(z>0,.31,.23)
+    margin=np.clip((np.abs(z-path)-breadth+.065*broad+.04*clods)/.21,0,1)
+    grass=margin*margin*(3-2*margin)
+    for px,pz,rx,rz in TURF_PATCHES:
+        footprint=((x-px)/rx)**2+((z-pz)/rz)**2
+        grass=np.maximum(grass,np.clip(1.12-footprint+.15*clods+.065*grain,0,1))
+    compact=np.clip(.54+.083*broad+.077*clods+.033*grain,0,1)
+    dry=np.clip(.42+.094*warp+.15*clods-.067*stems,0,1)
+    loam=np.array((.525,.29,.17))+compact[...,None]*np.array((.30,.235,.17))
+    loam+=dry[...,None]*np.array((.076,.051,.021))
+    mulch=np.clip(.25*stems+.12*broad-.075*grain-.35,0,.45)
+    loam+=mulch[...,None]*np.array((-.23,-.16,-.065))
+    thatch=np.clip(.49+.15*warp+.19*stems+.08*grain,0,1)
+    turf=np.array((.27,.34,.105))+thatch[...,None]*np.array((.36,.29,.13))
+    tint=loam*(1-grass[...,None])+turf*grass[...,None]
+    relief=.050*clods+.040*grain+.027*stems
+    rough=.84+.055*grass+.018*stems-.023*compact
+
+    # Stamp small lenses of pale sand, dark humus and streaks of dead grass
+    # into local texel windows. Albedo, relief and roughness share the pattern.
+    scatter=np.random.default_rng(16031)
+    for group in range(530):
+        px,pz=scatter.uniform(-3.6,3.6,2)
+        for _ in range(scatter.integers(3,8)):
+            cx=int((.5+(px+scatter.normal(0,.060))/8)*(size-1))
+            cy=int((.5-(pz+scatter.normal(0,.044))/8)*(size-1))
+            if not (0<=cx<size and 0<=cy<size):continue
+            is_turf=grass[cy,cx]>.44
+            length=scatter.uniform(2.8,9.4) if is_turf else scatter.uniform(1.7,5.2)
+            width=scatter.uniform(.85,1.7) if is_turf else scatter.uniform(1.2,3.4)
+            angle=.5+.45*warp[cy,cx]+scatter.uniform(-.8,.8) if is_turf else scatter.uniform(0,tau)
+            radius=math.ceil(max(length,width)+2)
+            box=np.s_[max(0,cy-radius):min(size,cy+radius+1),max(0,cx-radius):min(size,cx+radius+1)]
+            yy,xx=np.mgrid[box];dx,dy=xx-cx,yy-cy
+            ax=(dx*cos(angle)+dy*sin(angle))/length
+            ay=(-dx*sin(angle)+dy*cos(angle))/width
+            field=np.clip((1-ax*ax-ay*ay+.09*sand[box])*2,0,1)
+            pale=scatter.random()<(.64 if is_turf else .41)
+            pigment=((.70,.64,.29) if pale else (.29,.32,.10)) if is_turf else (
+                     (.84,.645,.415) if pale else (.44,.26,.15))
+            opacity=field*scatter.uniform(.29,.64)
+            tint[box]=tint[box]*(1-opacity[...,None])+np.array(pigment)*opacity[...,None]
+            relief[box]+=field*(.14 if pale else -.092)
+            rough[box]+=field*(-.07 if pale else .05)
+
+    normal=np.stack((np.roll(relief,1,1)-np.roll(relief,-1,1),
+                     np.roll(relief,1,0)-np.roll(relief,-1,0),np.ones_like(relief)),axis=2)
+    normal/=np.linalg.norm(normal,axis=2,keepdims=True)
+    maps={'Pigment':(tint,True),'Surface':(np.clip(rough,.53,.98)[...,None],False),
+          'Relief':(normal*.5+.5,False)}
+    for node in earth.node_tree.nodes:
+        if node.type=='TEX_IMAGE':
+            label=node.image.name.split()[-1]
+            pixels,color=maps[label]
+            node.image=image('Alder clearing '+label,pixels,color)
+
+
+def short_grass(side):
+    parts=[]
+    stream=random.Random(18491 if side=='near' else 65228)
+    for px,pz,rx,rz in TURF_PATCHES:
+        if (pz>0)!=(side=='near'):continue
+        lean=stream.uniform(0,tau)
+        for _ in range(stream.randint(5,10)):
+            a=stream.uniform(0,tau);dist=stream.random()**.65
+            x=px+rx*cos(a)*dist;z=pz+rz*sin(a)*dist
+            root=Vector((x,creek_height(x,z)-.005,z))
+            height=stream.uniform(.027,.066)*(1.12-.35*dist)
+            for _ in range(stream.randint(4,7)):
+                bearing=lean+stream.uniform(-2.2,2.2)
+                mat=stream.choices(['Bentgrass','Dry grass straw','Fern green'],weights=(.58,.16,.26))[0]
+                parts.append(blade(root,bearing,height*stream.uniform(.45,1.12),
+                                   height*stream.uniform(.74,1.18),stream.uniform(.005,.010),mat,.34))
+    return parts
 
 
 def ground():
@@ -305,6 +433,8 @@ def ground():
             h=sum(heights)/4
             m=0 if h<.57 else 1 if min(heights)<.678 else 2
             if (xs[i]>.73 and h>.162) or (abs(zs[j])>HZ+.085 and h>.55): m=2
+            if max(heights)-min(heights)>.065:
+                m=1
             faces.append(face);ids.append(m)
     rim=[*range(nx),*[j*nx+nx-1 for j in range(1,nz)],*range(nx*nz-2,nx*(nz-1)-1,-1),
          *[j*nx for j in range(nz-2,0,-1)]]
@@ -314,8 +444,15 @@ def ground():
         n=(j+1)%len(rim)
         faces.append((k,rim[n],start+n,start+j));ids.append(1)
     faces.append(tuple(reversed(range(start,len(verts)))));ids.append(1)
-    return mesh('Continuous eroded streambed and garden earth',verts,faces,
+    result=mesh('Continuous eroded streambed and garden earth',verts,faces,
                 ['River gravel','Banded schist','Ochre earth'],ids,texel=.53)
+    uv=result.data.uv_layers.active
+    for face in result.data.polygons:
+        if face.material_index==2:
+            for loop in face.loop_indices:
+                pos=result.data.vertices[result.data.loops[loop].vertex_index].co
+                uv.data[loop].uv=(pos.x/8+.5,pos.y/8+.5)
+    return result
 
 
 def slab(name,p,rx,rz,h,a,colour,roundness=.70):
@@ -325,7 +462,12 @@ def slab(name,p,rx,rz,h,a,colour,roundness=.70):
     uneven=[rng.uniform(.88,1.09) for _ in angles]
     dz=[rng.uniform(-.075,.075)*h for _ in angles]
     rows=[]
-    for y,scale,shear in [(-.60,.72,-.09),(-.42,1,-.06),(.12,1,.025),(.39,.93,.08),(.51,.72,.10)]:
+    # Close rings near the shoulders keep the broad faces planar while
+    # rounding the chipped edges that catch the low sun.
+    profile = [(-.60,.72,-.09),(-.54,.87,-.08),(-.43,.975,-.06),
+               (-.34,1,-.04),(.12,1,.025),(.32,.96,.066),
+               (.43,.89,.085),(.484,.79,.096),(.51,.69,.10)]
+    for y,scale,shear in profile:
         row=[]
         for j,b in enumerate(angles):
             xx=rx*(scale*uneven[j]*math.copysign(abs(cos(b))**roundness,cos(b))+shear)
@@ -333,7 +475,8 @@ def slab(name,p,rx,rz,h,a,colour,roundness=.70):
             row.append((p[0]+xx*cos(a)-zz*sin(a),p[1]+h*y+dz[j],p[2]+xx*sin(a)+zz*cos(a)))
         rows.append(row)
     obj=rings(name,rows,[colour],texel=.56)
-    for f in obj.data.polygons:f.use_smooth=False
+    for face in obj.data.polygons:
+        face.use_smooth = len(face.vertices) == 4
     return obj
 
 
@@ -345,23 +488,27 @@ def cushion(p,rx,rz,h,seed):
         ring=[]
         for j in range(36):
             a=tau*j/36
-            lobes=1+.083*sin(5*a+ph)+.046*sin(9*a-ph)
-            ring.append((p[0]+rx*sc*lobes*cos(a),p[1]+h*(y+.108*sc*sin(5*a+ph)+.07*sc*cos(3*a)),
+            lobes=1+.074*sin(5*a+ph)+.027*sin(9*a-ph)
+            ring.append((p[0]+rx*sc*lobes*cos(a),p[1]+h*(y+.045*sc*sin(5*a+ph)+.033*sc*cos(3*a)),
                          p[2]+rz*sc*lobes*sin(a)))
         rows.append(ring)
     return rings('Pincushion moss',rows,['Moss and leaf mould'],texel=.38)
 
 
 def blade(p,a,length,height,width,mat,hook=.18):
-    # Folded leaf blades curl away from the plant heart. Four vertices per
-    # section give the leaf a solid underside and midrib at every scale.
+    # A shallow arched cross section rounds each leaf shoulder and keeps
+    # the tip and central vein readable at the sampled resolution.
     direction=Vector((cos(a),0,sin(a)));side=Vector((-sin(a),0,cos(a)))
     rows=[]
     for t in np.linspace(0,1,10):
         root=Vector(p)+direction*(length*t**1.25)+Vector((0,height*(1.98*t-(.72+hook)*t*t),0))
         radius=width*(.035+.965*sin(math.pi*(.08+.92*t))**.72)
-        rows.append([root+side*radius,root+Vector((0,.003+.45*radius,0)),
-                     root-side*radius,root-Vector((0,.002+.30*radius,0))])
+        crown=.003+.35*radius
+        belly=.002+.24*radius
+        rows.append([root+side*radius,root+side*(.56*radius)+Vector((0,crown*.8,0)),
+                     root+Vector((0,crown,0)),root-side*(.56*radius)+Vector((0,crown*.8,0)),
+                     root-side*radius,root-side*(.52*radius)-Vector((0,belly*.8,0)),
+                     root-Vector((0,belly,0)),root+side*(.52*radius)-Vector((0,belly*.8,0))])
     return rings('Folded lanceolate leaf',rows,[mat],texel=.17)
 
 
@@ -423,14 +570,14 @@ def branch(name,path,widths,palette='Bark willow'):
 
 
 def alder():
-    base=landmark(.751,.165,.73)
+    base=landmark(.767,.105,.73,CAMERA)
     def pt(x,y,z):
-        xx = base.x+x*1.5
+        xx = base.x+.035+x*1.18
         zz = min(-CREEK['halfWidth']-.025,base.z+z*1.24)
         return Vector((xx,creek_height(xx,zz)+y,zz))
     parts=[branch('Twin alder trunk',[pt(.03,-.08,.0),pt(.025,.20,0),pt(.09,.5,-.055),
                                      pt(.15,.89,-.09),pt(.08,1.28,-.12)],
-                  [.22,.226,.189,.145,.106])]
+                  [.207,.209,.176,.14,.101])]
     for move,rad in [([(-.14,.15,.03),(-.31,.16,.09),(-.46,.095,.29),(-.63,-.01,.40)],.127),
                      ([(-.085,.18,.12),(-.23,.19,.29),(-.26,.105,.50),(-.44,-.025,.63)],.125),
                      ([(.065,.17,.14),(.015,.155,.35),(-.049,.142,.55),(.045,-.02,.78)],.130),
@@ -470,18 +617,33 @@ def alder():
 def canopy():
     # Screen-space guide points set the bough's arc, with real spatial depth
     # for the leaves to overlap and cast patterned shadows onto the bank.
-    pts=[landmark(u,v,h) for u,v,h in [(-.07,.53,1.05),(-.009,.34,1.12),(.062,.201,1.18),
-                                       (.14,.112,1.21),(.177,-.025,1.28)]]
+    pts=[landmark(u,v,h,CAMERA) for u,v,h in [(-.07,.48,1.05),(-.009,.32,1.12),(.062,.201,1.18),
+                                       (.14,.112,1.21),(.215,-.025,1.28)]]
     parts=[branch('Upstream framing bough',pts,[.069,.064,.047,.032,.017])]
-    for u,v in [(.00,.04),(.055,-.011),(.125,.028),(.20,-.018),(.24,-.025),(.9,-.022),(.99,.017)]:
-        tip=landmark(u,v,1.24+rng.uniform(-.05,.06))
+    for i,(u,v) in enumerate([(-.012,.115),(.032,.055),(.085,-.011),(.135,.042),(.20,.01),(.235,-.018)]):
+        tip=landmark(u,v,1.24+rng.uniform(-.025,.03),CAMERA)
+        stem=pts[min(2+i//2,4)]
+        parts.append(branch('Forked canopy twig',[stem,(stem+tip)*.5+Vector((0,.026,0)),tip],
+                            [.015,.012,.0065]))
         for j in range(7):
             a=rng.random()*tau
-            b=tip+Vector((.083*cos(a),rng.uniform(-.018,.024),.056*sin(a)))
-            parts.append(blade(b,a,.093+rng.random()*.047,-.06,.048,'Fern green' if j%3 else 'Sedge tips'))
+            b=tip+Vector((.076*cos(a),rng.uniform(-.018,.024),.064*sin(a)))
+            parts.append(tube('Leaf petiole',[tip,b],[.0065,.005],'Bark willow',sides=6))
+            parts.append(blade(b,a,.10+rng.random()*.058,-.085,.055,'Fern green' if j%3 else 'Sedge tips'))
+    # Backlit alder leaves have rounded serrated shoulders; their warm tips
+    # form a single canopy mass above the upstream end of the race.
+    for i, (u,v) in enumerate([(.013,.024),(.06,.005),(.108,.021),(.163,-.009),(.207,-.018)]):
+        tip = landmark(u,v,1.31,CAMERA)
+        stem = pts[min(2+i//2,4)]
+        parts.append(branch('Alder canopy leader',[stem,(stem+tip)*.5,tip],[.017,.011,.006]))
+        for j in range(5):
+            a=tau*(j+.37*i)/5
+            leafbase=tip+Vector((.04*cos(a),.012,.04*sin(a)))
+            parts.append(tube('Alder leaf petiole',[tip,leafbase],[.005,.0035],'Bark willow',sides=6))
+            parts.append(blade(leafbase,a,.14+.018*sin(i+j),-.105,.067,'Sedge tips' if (i+j)%3 else 'Fern green'))
     # The same upstream tree shades the collecting bank. This crown sits
     # above the play frame and casts leaf-sized patches of direct light.
-    twig=[(-1.60,1.70,-.34),(-1.40,1.70,-.24),(-1.20,1.72,-.12),(-.98,1.72,-.06)]
+    twig=[(-2.15,1.69,1.02),(-1.78,1.72,1.08),(-1.42,1.74,1.06),(-1.12,1.71,1.19)]
     parts.append(branch('Overhead limb',twig,[.039,.033,.027,.012]))
     for n in range(9):
         t=n/8;p=Vector(twig[0]).lerp(Vector(twig[-1]),t)
@@ -503,8 +665,8 @@ def collecting_basket(diameter,height,slug):
         rows=[]
         for j in range(180):
             a=tau*j/180;k=outline(t)+r*.028*cos(10*a+i*math.pi)
-            rows.append([((k+r*.024*cos(b))*cos(a),height*(.044+.45*t+.034*sin(b)),
-                          (k+r*.024*cos(b))*sin(a)) for b in [tau*l/8 for l in range(8)]])
+            rows.append([((k+r*.039*cos(b))*cos(a),height*(.044+.45*t+.038*sin(b)),
+                          (k+r*.039*cos(b))*sin(a)) for b in [tau*l/8 for l in range(8)]])
         parts.append(rings('Wide willow weaver',rows,['Warm willow' if i%3==1 else 'Honey willow'],cyclic=True))
     for j in range(20):
         a=tau*j/20
@@ -519,7 +681,7 @@ def collecting_basket(diameter,height,slug):
         for j in range(210):
             a=tau*j/210;twist=phase+26*a;k=outline(1)+.031*r*cos(twist)
             path.append((k*cos(a),height*.508+.031*r*sin(twist),k*sin(a)))
-        parts.append(tube('Braided lip',path,[.038*r]*len(path),'Honey willow',True,8))
+        parts.append(tube('Braided lip',path,[.049*r]*len(path),'Honey willow',True,8))
     # An arched bow lies in the vertical X/Y plane, broadside to the camera.
     path=[];a=-.64
     for t in np.linspace(0,math.pi,75):
@@ -541,23 +703,27 @@ def collecting_basket(diameter,height,slug):
 
 def build():
     palette=[
-        ('River gravel',(.22,.50,.45),(.31,.56,.49),.64,.035,3),
-        ('Banded schist',(.295,.34,.39),(.47,.50,.54),.70,.045,4),
-        ('Blue slate',(.29,.35,.41),(.45,.48,.55),.67,.046,18),
-        ('Silver slate',(.40,.43,.46),(.53,.54,.56),.63,.038,19),
-        ('Moss and leaf mould',(.41,.49,.09),(.64,.67,.15),.86,.075,5),
-        ('Ochre earth',(.59,.355,.195),(.72,.46,.26),.84,.035,27),
-        ('Warm willow',(.58,.34,.15),(.73,.46,.23),.55,.04,31),
+        ('River gravel',(.13,.40,.36),(.32,.62,.50),.64,.055,3),
+        ('Banded schist',(.335,.347,.37),(.50,.49,.49),.75,.026,4),
+        ('Blue slate',(.32,.35,.395),(.47,.48,.52),.72,.030,18),
+        ('Silver slate',(.44,.44,.44),(.57,.55,.53),.69,.027,19),
+        ('Moss and leaf mould',(.305,.405,.135),(.48,.558,.20),.94,.032,5),
+        ('Ochre earth',(.50,.25,.11),(.80,.48,.25),.84,.075,27),
+        ('Warm willow',(.56,.285,.103),(.83,.49,.19),.55,.04,31),
+        ('Ochre flint',(.50,.36,.235),(.73,.62,.43),.83,.024,215),
         ('Copper leaf',(.69,.305,.08),(.91,.53,.18),.71,.045,28),
-        ('Honey willow',(.62,.36,.15),(.82,.54,.24),.56,.04,7,True),
-        ('Bark willow',(.43,.235,.12),(.67,.40,.20),.76,.033,8,True),
-        ('Fern green',(.24,.395,.10),(.43,.56,.17),.70,.04,9),
-        ('Sedge tips',(.47,.565,.13),(.68,.72,.24),.67,.045,10),
+        ('Honey willow',(.67,.355,.112),(.91,.59,.25),.56,.04,7,True),
+        ('Bark willow',(.46,.265,.145),(.66,.405,.235),.81,.020,8,True),
+        ('Bentgrass',(.30,.42,.135),(.56,.65,.255),.84,.025,213),
+        ('Dry grass straw',(.48,.36,.165),(.79,.68,.345),.91,.02,293),
+        ('Fern green',(.24,.39,.13),(.44,.55,.21),.84,.04,9),
+        ('Sedge tips',(.40,.52,.165),(.59,.68,.26),.82,.045,10),
         ('Ramson ivory',(.82,.80,.66),(.98,.94,.81),.53,.04,11),
         ('Butter yellow',(.95,.71,.055),(1,.86,.13),.32,.025,12),
         ('Tangerine',(.81,.22,.025),(.97,.42,.07),.36,.025,13),
         ('Wet jet',(.037,.039,.030),(.095,.095,.075),.21,.03,14)]
     for args in palette:material(*args)
+    paint_banks(materials['Ochre earth'])
     place(asset('creek','Alder beck, soil and jade gravel',.030,[ground()],'stone'))
     for level in LEVELS:
         objects=[]
@@ -591,12 +757,29 @@ def build():
             plants.append(cushion((x-.019,y+.076,z),rx*.97,rz*.98,.10,n+4))
             if n%2==0:
                 plants.append(cushion((x+rx*.65,y+.048,z+bank*.045),rx*.59,rz*.82,.085,n+22))
+        # The exposed sill end is broken slate. Its upright courses sit inside
+        # the collision face, with only their weathered noses showing in water.
+        for course in range(4):
+            for j in range(3):
+                z=bank*(.35+j*.145+.009*sin(2*course+j))
+                stones.append(slab('Split face of the weir',(.703,.176+.147*course+.012*sin(j*2+course),z),
+                                   .029,.079,.168,.015*sin(j+course),
+                                   ['Blue slate','Banded schist','Silver slate'][(course+j*2)%3],.48))
+        stones.append(slab('Crest capstone',(.615,.726,bank*.372),.112,.096,.059,
+                           -.045*bank,'Silver slate',.45))
+        for n,(x,dist,rx,rz) in enumerate([(.76,.91,.16,.11),(.95,1.00,.20,.14),
+                                           (1.18,1.09,.18,.14),(1.36,.95,.145,.11)]):
+            z=bank*dist
+            y=creek_height(x,z)
+            stones.append(slab('Riven outer bank',(x,y+.013,z),rx,rz,.13,-.16*bank,'Banded schist',.65))
+            if n in (1,3):
+                plants.append(cushion((x-.015,y+.061,z),rx*.88,rz*.94,.065,n+75))
         place(asset('south-rock' if bank>0 else 'north-rock','Near-bank stone' if bank>0 else 'Far-bank stone',
                     .012,stones,'stone'))
         place(asset('south-moss' if bank>0 else 'north-moss','Near-bank moss' if bank>0 else 'Far-bank moss',
                     .012,plants,'foliage'))
 
-    for side,coords in [('near',[(.47,.925,.17,'bell'),(-.012,.88,.20,'grass'),(.86,1.12,.20,'fern')]),
+    for side,coords in [('near',[(.47,.914,.19,'bell'),(-.012,.88,.20,'grass'),(.86,1.12,.20,'fern')]),
                         ('far',[(.365,.223,.183,'grass'),(.849,.427,.178,'grass'),(.925,.26,.245,'fern'),
                                 (.155,.123,.177,'fern'),(.54,.075,.16,'fern')])]:
         parts=[]
@@ -609,6 +792,7 @@ def build():
             if side=='near':q.z=max(.36,q.z)
             q.y=creek_height(q.x,q.z)-.010
             parts.extend(bracken(q,size,rng.random()*tau) if kind=='fern' else tuft(q,size,rng.random()*tau,kind=='bell'))
+        parts.extend(short_grass(side))
         place(asset(side+'-herbs',side.title()+' bank sedges and bracken',.0045,parts,'foliage'))
 
     place(asset('alder-roots','The divided alder',.012,alder(),'wood'))
@@ -631,12 +815,22 @@ def build():
         a=rng.random()*tau
         litter.append(blade(q,a,.075,.012,.025,'Copper leaf',.65))
         litter.append(tube('Leaf petiole',[q,q+Vector((-.014*cos(a),.006,-.014*sin(a)))],[.0028,.0018],'Warm willow',sides=6))
-    place(asset('copper-leaves','Scattered copper alder leaves',.0045,litter,'organic'))
-    basket=collecting_basket(.42,.34,'race-basket')
+    # Grit and broken bark collect in little fans along worn ground, leaving
+    # undisturbed earth between them. The chips stay below the contact tolerance.
+    gravel=random.Random(148391)
+    for x,z in [(-.54,.725),(-.10,.785),(.105,.676),(.34,.795),(-1.19,-.83),(-.63,-.62)]:
+        for _ in range(gravel.randint(5,10)):
+            xx=x+gravel.gauss(0,.040);zz=z+gravel.gauss(0,.031)
+            rx=gravel.uniform(.009,.023);rz=rx*gravel.uniform(.50,.89)
+            litter.append(slab('Embedded grit',(xx,creek_height(xx,zz)+.002,zz),rx,rz,
+                               gravel.uniform(.008,.013),gravel.uniform(0,tau),
+                               gravel.choice(['Ochre flint','Ochre flint','Silver slate']),.79))
+    place(asset('copper-leaves','Alder litter and woodland grit',.0045,litter,'organic'))
+    basket=collecting_basket(.403,.40,'race-basket')
     collecting_basket(.50,.40,'collecting-basket')
     for lvl in LEVELS:
         b=lvl['markers']['basket'];c=(np.array(b['min'])+b['max'])/2
-        place(basket,[c[0]-.025,b['min'][1]-.002,c[2]+.063],levels=[lvl['number']])
+        place(basket,[c[0]-.015,b['min'][1]-.002,c[2]+.087],levels=[lvl['number']])
     duck(False);duck(True);pole()
     write_json(EXPORT/'manifest.json',dict(collection=dict(id='duck-net',label='Duck Net'),
                                            assets=[v[2] for v in assets.values()]))
@@ -670,7 +864,7 @@ def reference(scene, level):
     scene.render.resolution_x,scene.render.resolution_y = 960,540
     scene.render.resolution_percentage = 100
     lights = bpy.data.lights.new('Late sun','SUN')
-    lights.energy,lights.angle,lights.color = 3.6,.074,(1,.845,.65)
+    lights.energy,lights.angle,lights.color = 4.04,.12,(1,.80,.54)
     sun = bpy.data.objects.new('Late sun',lights)
     scene.collection.objects.link(sun)
     sun.rotation_euler = (-blender(SUN)).to_track_quat('-Z','Y').to_euler()
@@ -686,7 +880,7 @@ def reference(scene, level):
         tree.links.new(sky.outputs[0],tree.nodes['Background'].inputs[0])
     else:
         tree.nodes['Background'].inputs[0].default_value = (.52,.62,.73,1)
-    tree.nodes['Background'].inputs[1].default_value = .62
+    tree.nodes['Background'].inputs[1].default_value = .60
     camera = bpy.data.cameras.new('Play camera')
     cam = bpy.data.objects.new('Play camera',camera)
     scene.collection.objects.link(cam)
@@ -694,7 +888,8 @@ def reference(scene, level):
     target = blender([CAMERA['target_m'][k] for k in 'xyz'])
     az,el,d = CAMERA['azimuth_rad'],CAMERA['elevation_rad'],CAMERA['distance_m']
     cam.location = target + blender([d*cos(el)*sin(az),d*sin(el),d*cos(el)*cos(az)])
-    cam.rotation_euler = (target-cam.location).to_track_quat('-Z','Y').to_euler()
+    cam.rotation_mode = 'QUATERNION'
+    cam.rotation_quaternion = (target-cam.location).to_track_quat('-Z','Y') @ Quaternion((0,0,1),-CAMERA['roll_rad'])
     camera.sensor_fit = 'VERTICAL'
     camera.lens = camera.sensor_height/(2*CAMERA['tanHalfFov'])
     for d in level['markers']['ducks']:
@@ -746,6 +941,20 @@ def main():
                 subprocess.run([bpy.app.binary_path,'--background','--python-exit-code','1',
                                 '--python',str(baker),'--','--collection','duck-net','--asset',key],check=True)
                 history[key] = signature
+                write_json(stamps,history)
+            # Keep the centimetre-scale pigment registered to the bank at close
+            # camera distances. The signed field still owns every hit and cut.
+            mapper=baker.with_name('bake_surface_mapping.py')
+            mapping_digest=hashlib.sha256(mapper.read_bytes()+mapper.with_name('surface_mapping.py').read_bytes()).hexdigest()
+            mapping_key='brook-creek-surface'
+            mapping_signature=[history['brook-creek'],mapping_digest,512]
+            header=json.loads(METADATA.with_name('brook-creek-volume.json').read_text())
+            if (history.get(mapping_key)!=mapping_signature or not header.get('surfaceMapping')
+                    or not (EXPORT/'brook-creek.fvm.gz').is_file()):
+                subprocess.run([bpy.app.binary_path,'--background','--python-exit-code','1',
+                                '--python',str(mapper),'--','--collection','duck-net','--asset','brook-creek',
+                                '--output-dir',str(SCRATCH/'surface-mapping'),'--texture-size','512','--publish'],check=True)
+                history[mapping_key]=mapping_signature
                 write_json(stamps,history)
     for level in (LEVELS[:1] if '--model-only' in args else LEVELS):
         scene = bpy.data.scenes['Brook level '+str(level['number'])]

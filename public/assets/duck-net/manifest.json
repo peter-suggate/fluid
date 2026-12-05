@@ -110,7 +110,7 @@
     },
     {
       "id": "brook-copper-leaves",
-      "name": "Scattered copper alder leaves",
+      "name": "Alder litter and woodland grit",
       "mesh": "brook-copper-leaves.glb",
       "volume": "brook-copper-leaves.fvx.gz",
       "cellSize": 0.0045,
@@ -121,7 +121,7 @@
       "name": "Willow gathering basket race-basket",
       "mesh": "brook-race-basket.glb",
       "volume": "brook-race-basket.fvx.gz",
-      "cellSize": 0.005384615384615384,
+      "cellSize": 0.005166666666666667,
       "bandCells": 2
     },
     {

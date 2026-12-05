@@ -11,15 +11,25 @@
   ],
   "dimensions": [
     112,
-    32,
+    40,
     40
   ],
   "cellSize": 0.0045,
   "bandWidth": 0.009,
-  "brickCount": 171,
+  "brickCount": 179,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
+    {
+      "name": "Leaf dark",
+      "baseColorLinear": [
+        0.09280742704868317,
+        0.1651724874973297,
+        0.0171738862991333
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
     {
       "name": "Rose campion",
       "baseColorLinear": [
@@ -71,11 +81,11 @@
       "metallic": 0.0
     },
     {
-      "name": "Leaf dark",
+      "name": "Ochre leaf",
       "baseColorLinear": [
-        0.09280742704868317,
-        0.1651724874973297,
-        0.0171738862991333
+        0.4918115437030792,
+        0.32746949791908264,
+        0.02343415655195713
       ],
       "roughness": 0.5,
       "metallic": 0.0
@@ -1171,6 +1181,26 @@
       "metallic": 0.0
     },
     {
+      "name": "Leaf dark/11,15,5/r0.857",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.19941489015347055,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf dark/12,14,5/r0.857",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.1719559031258607,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
       "name": "Leaf dark/11,14,4/r0.714",
       "baseColorLinear": [
         0.10338683447877332,
@@ -1281,26 +1311,6 @@
       "metallic": 0.0
     },
     {
-      "name": "Leaf dark/11,15,5/r0.857",
-      "baseColorLinear": [
-        0.10338683447877332,
-        0.19941489015347055,
-        0.02229888300503533
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
-      "name": "Leaf dark/12,14,5/r0.857",
-      "baseColorLinear": [
-        0.1240040094060311,
-        0.1719559031258607,
-        0.02229888300503533
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
       "name": "Rose campion/24,12,12/r0.714",
       "baseColorLinear": [
         0.5610070143871524,
@@ -1381,6 +1391,56 @@
       "metallic": 0.0
     },
     {
+      "name": "Ochre leaf/22,18,5/r0.857",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.29642135334252967,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre leaf/22,19,5/r0.857",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.33381557452228633,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre leaf/23,19,6/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.33381557452228633,
+        0.03113008990948415
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre leaf/23,19,5/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.33381557452228633,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre leaf/22,18,5/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.29642135334252967,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
       "name": "Petal/29,27,23/r0.714",
       "baseColorLinear": [
         0.8594643671088052,
@@ -1451,6 +1511,16 @@
       "metallic": 0.0
     },
     {
+      "name": "Pollen/27,18,4/r0.857",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
       "name": "Petal/30,29,24/r0.857",
       "baseColorLinear": [
         0.928180947914277,
@@ -1458,6 +1528,46 @@
         0.5610070143871524
       ],
       "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre leaf/22,18,4/r0.857",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre leaf/22,19,5/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.33381557452228633,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre leaf/22,18,4/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Pollen/28,20,5/r0.714",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.373826020963952,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
       "metallic": 0.0
     },
     {
@@ -1531,6 +1641,26 @@
       "metallic": 0.0
     },
     {
+      "name": "Ochre leaf/21,18,4/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Pollen/28,20,6/r0.714",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.373826020963952,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
       "name": "Rose campion/24,12,13/r0.857",
       "baseColorLinear": [
         0.5610070143871524,
@@ -1561,11 +1691,11 @@
       "metallic": 0.0
     },
     {
-      "name": "Pollen/28,20,5/r0.714",
+      "name": "Pollen/26,18,4/r0.714",
       "baseColorLinear": [
-        0.7938107350904249,
-        0.373826020963952,
-        0.02229888300503533
+        0.6715302834483289,
+        0.29642135334252967,
+        0.01513350723396306
       ],
       "roughness": 0.7142857142857143,
       "metallic": 0.0
@@ -1574,6 +1704,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 96329,
-  "insideNodes": 6653
+  "uniqueNodes": 100681,
+  "insideNodes": 6749
 }

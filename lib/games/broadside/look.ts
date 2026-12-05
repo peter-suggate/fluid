@@ -33,20 +33,20 @@ export function applyBroadsideLook(scene: SceneDescription): void {
   // The cove is 1.25 m deep. Suspended green sediment keeps the launch
   // shallows legible while the reflected opposite bank falls away into jade.
   scene.fluid = { ...scene.fluid, optics: {
-    indexOfRefraction: 1.333, absorption_mInv: [4.2, 1.35, 1.85], scatter: [.016, .27, .175],
-    roughness: .13, windRippleSlope: .012, causticStrength: .15,
+    indexOfRefraction: 1.333, absorption_mInv: [15.5, 6.6, 7.5], scatter: [.0025, .155, .077],
+    roughness: .12, windRippleSlope: .047, causticStrength: .15,
   } };
   scene.surfaceStyle = "smooth";
   const [x, y, z] = cove.sun;
   scene.lighting = {
-    directional: { direction: [x!, y!, z!], colorLinear: [1, .89, .70], intensity: 3.5 },
-    environment: { skyCapture: "kloofendal", cloudCoverage: .13, aerialPerspective_m: 74, diffuseScale: .79, specularScale: 1,
-      lowerRadianceLinear: [.085, .29, .52], upperRadianceLinear: [.24, .70, 1.26], accentRadianceLinear: [.56, .68, .57] },
-    grade: { toneCurve: "agx", exposure: 1, whiteBalance: [1, 1, 1] },
+    directional: { direction: [x!, y!, z!], colorLinear: [1, .835, .565], intensity: 5.78 },
+    environment: { skyCapture: "kloofendal", cloudCoverage: .12, aerialPerspective_m: 54, diffuseScale: .92, specularScale: .78,
+      lowerRadianceLinear: [.19, .30, .52], upperRadianceLinear: [.17, .64, 1.55], accentRadianceLinear: [.54, .40, .30] },
+    grade: { toneCurve: "aces", exposure: 1.035, whiteBalance: [1.07, 1, .93] },
   };
 }
 
 export const broadsidePresentation = {
   environment: "garden", containerShell: "authored", presentationMode: "full-scene", camera: cove.camera,
-  renderProfile: { edgeAntialiasing: true, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
+  renderProfile: { edgeAntialiasing: true, shadowBiasCells: .10, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
 } satisfies Pick<SceneDefinition, "environment" | "camera" | "renderProfile" | "presentationMode" | "containerShell">;

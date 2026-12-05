@@ -70,11 +70,11 @@
       "bandCells": 2
     },
     {
-      "id": "cove-wind-oak-72",
-      "name": "Wind-pruned coast oak 72%",
-      "mesh": "cove-wind-oak-72.glb",
-      "volume": "cove-wind-oak-72.fvx.gz",
-      "cellSize": 0.061200000000000004,
+      "id": "cove-coastal-pine",
+      "name": "Wind-shaped shore pine",
+      "mesh": "cove-coastal-pine.glb",
+      "volume": "cove-coastal-pine.fvx.gz",
+      "cellSize": 0.09,
       "bandCells": 2
     },
     {
@@ -83,6 +83,14 @@
       "mesh": "cove-wind-oak-135.glb",
       "volume": "cove-wind-oak-135.fvx.gz",
       "cellSize": 0.11475000000000002,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-wind-oak-72",
+      "name": "Wind-pruned coast oak 72%",
+      "mesh": "cove-wind-oak-72.glb",
+      "volume": "cove-wind-oak-72.fvx.gz",
+      "cellSize": 0.061200000000000004,
       "bandCells": 2
     },
     {

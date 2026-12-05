@@ -5,18 +5,18 @@
   "asset": "garden-hedge",
   "source": "garden-hedge.glb",
   "origin": [
-    -0.8400000000000001,
-    -0.42000000000000004,
-    -0.8750000000000001
+    -0.8750000000000001,
+    -0.665,
+    -0.9100000000000001
   ],
   "dimensions": [
     56,
-    32,
+    40,
     56
   ],
   "cellSize": 0.035,
   "bandWidth": 0.07,
-  "brickCount": 137,
+  "brickCount": 162,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -33,27 +33,37 @@
     {
       "name": "leaf shade",
       "baseColorLinear": [
-        0.06480326503515244,
-        0.15292614698410034,
-        0.02518685907125473
+        0.08650045841932297,
+        0.16202937066555023,
+        0.039546236395835876
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
     },
     {
-      "name": "pea",
+      "name": "hedge sage",
       "baseColorLinear": [
-        0.17144110798835754,
-        0.31398871541023254,
-        0.0382043719291687
+        0.18447498977184296,
+        0.26635560393333435,
+        0.06480326503515244
       ],
-      "roughness": 0.8299999833106995,
+      "roughness": 0.9100000262260437,
+      "metallic": 0.0
+    },
+    {
+      "name": "hedge leaf",
+      "baseColorLinear": [
+        0.12477181851863861,
+        0.20863686501979828,
+        0.04970656707882881
+      ],
+      "roughness": 0.9100000262260437,
       "metallic": 0.0
     }
   ],
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 76241,
-  "insideNodes": 13279
+  "uniqueNodes": 89945,
+  "insideNodes": 18751
 }

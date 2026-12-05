@@ -9,7 +9,7 @@ import { type SceneryNode, type SceneryySurface, SCENERY_SURFACE_IDS } from "../
 export const canalPresentation = {
   environment: "garden", containerShell: "authored", presentationMode: "full-scene",
   camera: garden.camera,
-  renderProfile: { edgeAntialiasing: true, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
+  renderProfile: { edgeAntialiasing: true, shadowBiasCells: .12, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
 } satisfies Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode">;
 
 function gardenNode(instance: typeof garden.instances[number], index: number): SceneryNode {
@@ -44,13 +44,15 @@ export function applyCanalLook(scene: SceneDescription, level: number): void {
     ...(fittedTerrain ? { solidBoundarySurface: "scenery" as const } : {}),
     nodes: [{ kind: "terrain-shell", id: "canal/soil", materialModel: "forest-terrain", waterline_m: .1 }, ...nodes] };
   scene.fluid = { ...scene.fluid, optics: {
-    indexOfRefraction: 1.333, absorption_mInv: [2.1,.60,.67], roughness: .058 } };
+    indexOfRefraction: 1.333, absorption_mInv: [7.2,1.35,1.65],
+    scatter: [.009,.17,.14], roughness: .058 } };
   scene.surfaceStyle = "smooth";
   const [x,y,z] = garden.sun;
+  const [r,g,b] = garden.sunColor;
   scene.lighting = {
-    directional: { direction: [x!,y!,z!], colorLinear: [1,.85,.64], intensity: 3.2 },
-    environment: { skyCapture: "kloofendal", diffuseScale: .78, specularScale: 1,
-      lowerRadianceLinear: [.23,.17,.10], upperRadianceLinear: [.50,.66,.80], accentRadianceLinear: [.86,.59,.31] },
-    grade: { toneCurve: "agx", exposure: 1.16, whiteBalance: [1.025,1,.97] },
+    directional: { direction: [x!,y!,z!], colorLinear: [r!,g!,b!], intensity: garden.sunEnergy },
+    environment: { skyCapture: "kloofendal", diffuseScale: .83, specularScale: .90,
+      lowerRadianceLinear: [.30,.225,.165], upperRadianceLinear: [.60,.66,.79], accentRadianceLinear: [.85,.60,.39] },
+    grade: { toneCurve: "aces", exposure: garden.exposure, whiteBalance: [1.055,1,.95] },
   };
 }

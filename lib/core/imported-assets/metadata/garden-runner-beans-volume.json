@@ -5,18 +5,18 @@
   "asset": "garden-runner-beans",
   "source": "garden-runner-beans.glb",
   "origin": [
-    -0.243,
+    -0.27899999999999997,
     -0.026999999999999996,
-    -0.243
+    -0.27899999999999997
   ],
   "dimensions": [
-    56,
+    64,
     96,
-    56
+    64
   ],
   "cellSize": 0.009,
   "bandWidth": 0.018,
-  "brickCount": 276,
+  "brickCount": 315,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -43,9 +43,9 @@
     {
       "name": "young leaf",
       "baseColorLinear": [
-        0.30946892499923706,
-        0.4125426113605499,
-        0.05126945674419403
+        0.34670406579971313,
+        0.4019777774810791,
+        0.07818742096424103
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -53,9 +53,9 @@
     {
       "name": "pea",
       "baseColorLinear": [
-        0.17144110798835754,
-        0.31398871541023254,
-        0.0382043719291687
+        0.20863686501979828,
+        0.30946892499923706,
+        0.061246052384376526
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -84,6 +84,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 152761,
-  "insideNodes": 5837
+  "uniqueNodes": 174033,
+  "insideNodes": 11452
 }

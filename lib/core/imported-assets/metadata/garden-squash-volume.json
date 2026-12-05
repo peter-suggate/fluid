@@ -5,18 +5,18 @@
   "asset": "garden-squash",
   "source": "garden-squash.glb",
   "origin": [
-    -0.1425,
-    -0.015,
-    -0.135
+    -0.195,
+    -0.0225,
+    -0.1725
   ],
   "dimensions": [
-    48,
-    32,
-    48
+    56,
+    40,
+    56
   ],
   "cellSize": 0.0075,
   "bandWidth": 0.015,
-  "brickCount": 99,
+  "brickCount": 145,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -41,11 +41,21 @@
       "metallic": 0.0
     },
     {
+      "name": "squash gold",
+      "baseColorLinear": [
+        0.9301108717918396,
+        0.33716362714767456,
+        0.04373503103852272
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
       "name": "pea",
       "baseColorLinear": [
-        0.17144110798835754,
-        0.31398871541023254,
-        0.0382043719291687
+        0.20863686501979828,
+        0.30946892499923706,
+        0.061246052384376526
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -54,6 +64,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 55617,
-  "insideNodes": 5324
+  "uniqueNodes": 80857,
+  "insideNodes": 15195
 }

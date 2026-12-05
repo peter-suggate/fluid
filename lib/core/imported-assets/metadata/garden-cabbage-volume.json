@@ -5,18 +5,18 @@
   "asset": "garden-cabbage",
   "source": "garden-cabbage.glb",
   "origin": [
-    -0.182,
-    -0.0065,
-    -0.1885
+    -0.221,
+    -0.013,
+    -0.2145
   ],
   "dimensions": [
-    56,
-    40,
-    64
+    72,
+    48,
+    72
   ],
   "cellSize": 0.0065,
   "bandWidth": 0.013,
-  "brickCount": 178,
+  "brickCount": 276,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -54,6 +54,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 98401,
-  "insideNodes": 5894
+  "uniqueNodes": 151617,
+  "insideNodes": 11965
 }

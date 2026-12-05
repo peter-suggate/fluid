@@ -1,0 +1,259 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "cove-coastal-pine",
+  "source": "cove-coastal-pine.glb",
+  "origin": [
+    -1.3499999999999999,
+    -0.36,
+    -1.26
+  ],
+  "dimensions": [
+    56,
+    48,
+    24
+  ],
+  "cellSize": 0.09,
+  "bandWidth": 0.18,
+  "brickCount": 69,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Distant needles",
+      "baseColorLinear": [
+        0.04889732599258423,
+        0.11928018927574158,
+        0.08088690787553787
+      ],
+      "roughness": 0.9399999976158142,
+      "metallic": 0.0
+    },
+    {
+      "name": "Sage needles",
+      "baseColorLinear": [
+        0.10167652368545532,
+        0.1890338510274887,
+        0.08787617832422256
+      ],
+      "roughness": 0.9399999976158142,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark shade.001",
+      "baseColorLinear": [
+        0.08594179153442383,
+        0.039573464542627335,
+        0.015316085889935493
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001",
+      "baseColorLinear": [
+        0.26795923709869385,
+        0.08336485177278519,
+        0.01844043657183647
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001",
+      "baseColorLinear": [
+        0.2574326992034912,
+        0.09727709740400314,
+        0.025785349309444427
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark shade.001/10,7,4/r0.857",
+      "baseColorLinear": [
+        0.0849214566468118,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001/17,11,5/r0.714",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001/16,10,5/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001/17,10,5/r0.714",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark shade.001/11,7,4/r0.857",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/17,10,4/r0.714",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/16,9,4/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.06853841290915133,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/17,9,4/r0.714",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.06853841290915133,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/17,10,5/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/17,10,4/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/18,10,5/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001/17,11,6/r0.714",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.10338683447877332,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001/18,11,6/r0.714",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001/18,11,6/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.03113008990948415
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark gold.001/18,12,6/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.1240040094060311,
+        0.03113008990948415
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/18,11,5/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark shade.001/9,6,4/r0.857",
+      "baseColorLinear": [
+        0.06853841290915133,
+        0.03113008990948415,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark.001/19,11,5/r0.857",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 39553,
+  "insideNodes": 4298
+}

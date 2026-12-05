@@ -12,7 +12,7 @@ export const duckNetPresentation = {
   containerShell: "authored",
   presentationMode: "full-scene",
   camera: woodland.camera,
-  renderProfile: { edgeAntialiasing: true, environmentRefinementDepth: 1, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off" },
+  renderProfile: { edgeAntialiasing: true, shadowBiasCells: .12, environmentRefinementDepth: 1, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off" },
 } satisfies Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode">;
 
 function sceneryNode(instance: typeof woodland.instances[number], index: number): SceneryNode {
@@ -43,14 +43,14 @@ export function applyDuckNetLook(scene: SceneDescription, level: number): void {
   };
   scene.surfaceStyle = "smooth";
   scene.fluid = { ...scene.fluid, optics: {
-    indexOfRefraction: 1.333, absorption_mInv: [6.75, .62, 1.45],
-    scatter: [.016, .25, .175], roughness: .078, windRippleSlope: .009, causticStrength: .30,
+    indexOfRefraction: 1.333, absorption_mInv: [9.4, 1.85, 1.78],
+    scatter: [.012, .185, .15], roughness: .105, windRippleSlope: .015, causticStrength: .36,
   } };
   const [x, y, z] = woodland.sun;
   scene.lighting = {
-    directional: { direction: [x!, y!, z!], colorLinear: [1, .88, .70], intensity: 3.2 },
-    environment: { skyCapture: "kloofendal", cloudCoverage: .27, diffuseScale: .81, specularScale: 1,
-      lowerRadianceLinear: [.20, .16, .09], upperRadianceLinear: [.50, .67, .82], accentRadianceLinear: [.83, .59, .29] },
-    grade: { toneCurve: "agx", exposure: 1, whiteBalance: [1, 1, 1] },
+    directional: { direction: [x!, y!, z!], colorLinear: [1, .80, .54], intensity: 4.04 },
+    environment: { skyCapture: "kloofendal", cloudCoverage: .36, diffuseScale: .80, specularScale: .81,
+      lowerRadianceLinear: [.36, .26, .17], upperRadianceLinear: [.61, .68, .77], accentRadianceLinear: [.90, .65, .36] },
+    grade: { toneCurve: "aces", exposure: 1.085, whiteBalance: [1.068, 1.006, .95] },
   };
 }

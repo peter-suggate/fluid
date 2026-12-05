@@ -1,19 +1,20 @@
 {
   "camera": {
-    "azimuth_rad": 0.41,
-    "elevation_rad": 0.62,
-    "distance_m": 3.7,
-    "tanHalfFov": 0.187,
+    "azimuth_rad": 0.73,
+    "elevation_rad": 0.658,
+    "roll_rad": 0.228,
+    "distance_m": 3.948,
+    "tanHalfFov": 0.1734,
     "target_m": {
-      "x": 0.09,
-      "y": 0.78,
-      "z": -0.078
+      "x": 0.1697,
+      "y": 0.735,
+      "z": -0.0428
     }
   },
   "sun": [
-    -0.54,
-    0.74,
-    -0.4
+    -0.49,
+    0.68,
+    0.52
   ],
   "instances": [
     {
@@ -223,9 +224,9 @@
     {
       "asset": "brook-race-basket",
       "position": [
-        -0.325,
+        -0.315,
         0.718,
-        0.563
+        0.587
       ],
       "yaw": 0,
       "levels": [
@@ -236,9 +237,9 @@
     {
       "asset": "brook-race-basket",
       "position": [
-        -0.325,
+        -0.315,
         0.718,
-        0.563
+        0.587
       ],
       "yaw": 0,
       "levels": [
@@ -249,9 +250,9 @@
     {
       "asset": "brook-race-basket",
       "position": [
-        -0.325,
+        -0.315,
         0.718,
-        0.563
+        0.587
       ],
       "yaw": 0,
       "levels": [

@@ -22,9 +22,37 @@ SOURCE = ROOT / "assets/canal-digger/kitchen-garden.blend"
 LAYOUT = ROOT / "lib/core/imported-assets/metadata/canal-kitchen-garden.json"
 SCRATCH = Path.home() / "code/me/fluid-scratch/games/scenes/canal-digger"
 CAMERA = dict(
-    azimuth_rad=0.88, elevation_rad=0.50, distance_m=5.03, tanHalfFov=0.270, target_m=dict(x=0.28, y=0.75, z=-0.48)
+    azimuth_rad=0.81,
+    elevation_rad=0.425,
+    distance_m=5.51,
+    tanHalfFov=0.248,
+    target_m=dict(x=0.31, y=0.737, z=-0.42),
 )
-SUN = [-0.53, 0.81, 0.32]
+SUN = [0.29, 0.61, 0.74]
+SUN_COLOR = [1, 0.785, 0.56]
+SUN_ENERGY = 3.67
+EXPOSURE = 1.035
+TUSSOCK_CENTRES = [
+    (-1.90, -0.28),
+    (-1.81, -0.49),
+    (-1.65, -0.85),
+    (-1.32, -0.64),
+    (-1.04, 0.91),
+    (-0.88, -0.74),
+    (-0.19, -1.04),
+    (-0.11, -0.72),
+    (0.42, 0.94),
+    (0.56, 0.86),
+    (0.65, -0.85),
+    (1.34, -0.82),
+    (1.49, 0.64),
+    (1.45, 0.94),
+    (1.38, 1.1),
+    (-1.70, 1.14),
+    (-1.94, 1.05),
+    (-1.11, 1.34),
+    (-1.18, 1.25),
+]
 rng = random.Random(43157)
 materials, assets, instances = {}, {}, []
 
@@ -54,10 +82,15 @@ def paint(name, rgb, rough=0.83, texture=False):
         fleck = np.fft.ifft2(spectrum * np.exp(-power / 170)).real
         broad += 0.27 * np.tanh(fleck / fleck.std() * 2.6)
         flecks = band(19 * x + 2 * band(8 * y)) * band(17 * y - x)
-        value = 1 + 0.085 * broad + 0.014 * flecks
+        if name == "ashlar":
+            value = 1 + 0.036 * broad + 0.008 * flecks
+            grain_roughness = rough + 0.018 * broad + 0.009 * flecks
+        else:
+            value = 1 + 0.085 * broad + 0.014 * flecks
+            grain_roughness = rough + 0.05 * broad + 0.02 * flecks
         for channel, src in [
             ("Base Color", np.clip(color * value[:, :, None], 0, 1)),
-            ("Roughness", np.repeat(np.clip(rough + 0.05 * broad + 0.02 * flecks, 0, 1)[:, :, None], 3, axis=2)),
+            ("Roughness", np.repeat(np.clip(grain_roughness, 0, 1)[:, :, None], 3, axis=2)),
         ]:
             tex = m.node_tree.nodes.new("ShaderNodeTexImage")
             tex.image = bpy.data.images.new(name + " " + channel, size, size, alpha=False)
@@ -74,12 +107,12 @@ def palette():
     for name, col in {
         "loam": (179, 108, 55),
         "sod": (149, 128, 66),
-        "silt": (106, 85, 60),
-        "ashlar": (149, 136, 106),
-        "honey stone": (171, 151, 116),
-        "wet stone": (116, 112, 91),
-        "moss": (125, 142, 45),
-        "moss light": (152, 157, 52),
+        "silt": (106, 74, 43),
+        "ashlar": (158, 139, 114),
+        "honey stone": (179, 153, 124),
+        "wet stone": (123, 112, 99),
+        "moss": (134, 143, 63),
+        "moss light": (159, 161, 73),
         "hazel": (118, 76, 43),
         "peeled hazel": (174, 121, 69),
         "chestnut": (132, 80, 38),
@@ -88,11 +121,11 @@ def palette():
         "sage": (102, 151, 119),
         "jade": (81, 133, 106),
         "lavender": (156, 129, 159),
-        "pea": (115, 152, 55),
-        "young leaf": (151, 172, 64),
-        "leaf shade": (72, 109, 44),
-        "flower": (235, 126, 151),
-        "rose": (206, 79, 101),
+        "pea": (126, 151, 70),
+        "young leaf": (159, 170, 79),
+        "leaf shade": (83, 112, 56),
+        "flower": (235, 141, 160),
+        "rose": (210, 101, 119),
         "pollen": (241, 181, 74),
         "squash": (229, 136, 47),
         "squash gold": (247, 157, 59),
@@ -174,7 +207,38 @@ def cobble(name, p, d, material="ashlar", roundness=0.20, variation=rng):
         ]
         for level, s in [(-0.5, 0.94), (-0.36, 1), (0.32, 1), (0.5, 1 - roundness)]
     ]
-    return skin(name, sections, [material])
+    if material not in ("ashlar", "honey stone", "wet stone"):
+        return skin(name, sections, [material])
+
+    # Dressed limestone loses its sharp arris. Each bevel follows an arc
+    # with an extra ring at its shoulder, while the stone's bed stays level.
+    def between(first, second, lateral, vertical):
+        return [
+            (a[0] + lateral * (b[0] - a[0]), a[1] + vertical * (b[1] - a[1]), a[2] + lateral * (b[2] - a[2]))
+            for a, b in zip(first, second)
+        ]
+
+    lower, foot, shoulder, crown = sections
+    rings = [lower, between(lower, foot, 0.73, 0.30), foot, shoulder, between(shoulder, crown, 0.26, 0.72), crown]
+    rounded = []
+    for ring in rings:
+        corners = []
+        for index, point in enumerate(ring):
+            for neighbour in (ring[index - 1], ring[(index + 1) % len(ring)]):
+                corners.append(tuple(0.88 * p + 0.12 * q for p, q in zip(point, neighbour)))
+        rounded.append(corners)
+    return skin(name, rounded, [material], smooth=True)
+
+
+def leaf_sheet(name, rows, material):
+    blade = skin(name, rows, [material], smooth=True)
+    # Smooth within each leaf face. The rim is a crease: averaging normals
+    # across it makes an opaque blade shade as if it rolled into its underside.
+    for edge in blade.data.edges:
+        first, second = edge.vertices
+        if first % 4 == second % 4 and first % 4 in (0, 2):
+            edge.use_edge_sharp = True
+    return blade
 
 
 def leaf(name, base, az, reach, lift, width, material, arch=0.035, ruffle=0.10, thickness=0.22):
@@ -196,7 +260,7 @@ def leaf(name, base, az, reach, lift, width, material, arch=0.035, ruffle=0.10, 
                 mid - up * max(0.004, w * thickness),
             ]
         )
-    return skin(name, rows, [material], smooth=True)
+    return leaf_sheet(name, rows, material)
 
 
 def bulb(name, p, r, material, lobes=0):
@@ -322,10 +386,23 @@ def field(name, xs, zs, height, material, opening=None):
     return mesh(name, points, faces, ["loam", "sod", "silt", "ashlar", "stream gravel"], ids)
 
 
+def soil_marks(x, z, period_x, period_z, seed, density):
+    """A field of offset, broken elliptical clods or fragments in garden metres."""
+    u = x / period_x + 0.22 * np.sin(3.1 * z + x)
+    v = z / period_z + 0.30 * np.sin(4.3 * x - z)
+    ix, iz = np.floor(u).astype(int), np.floor(v).astype(int)
+    forms = np.random.default_rng(seed).uniform(size=(4096, 5))
+    jx, jz, stretch, prominence, occupied = forms[(ix * 67 + iz * 103) % len(forms)].transpose(2, 0, 1)
+    dx = u - ix - (0.27 + 0.46 * jx)
+    dz = v - iz - (0.27 + 0.46 * jz)
+    distance = (dx / (0.13 + 0.12 * stretch)) ** 2 + ((dz + 0.26 * dx) / (0.09 + 0.11 * prominence)) ** 2
+    return np.clip((1 - distance) * 1.4, 0, 1) * (0.48 + 0.52 * prominence) * (occupied < density)
+
+
 def colour_earth(obj, level):
     """One metre-registered soil atlas. Warm paths fade into the deeper, recently
     worked soil of the beds. Pigment belongs to the original terrain triangles."""
-    size = 512
+    size = 768
     zz, xx = np.mgrid[0:size, 0:size]
     x = (xx + 0.5) * 11 / size - 6
     z = 4 - (zz + 0.5) * 9.5 / size
@@ -337,48 +414,139 @@ def colour_earth(obj, level):
         a = np.fft.ifft2(raw * np.exp(-(freq[None, :] ** 2 + freq[:, None] ** 2) / band**2)).real
         return np.tanh(a / a.std() * 0.87)
 
-    broad, grit = noise(35), noise(128)
-    earth = np.zeros((size, size, 3)) + [169, 108, 61]
-    # A footpath keeps to the near side, bending away from the wet wheel pit.
-    path = np.exp(-(((z - (0.34 + 0.17 * np.cos(x * 2.4)) + 0.028 * broad) / 0.32) ** 4))
-    earth += path[:, :, None] * [22, 15, 7]
+    clumps, broad, grit = noise(10), noise(35), noise(128)
+    clods = soil_marks(x, z, 0.28, 0.21, 275, 0.87)
+    chips = soil_marks(x + 0.18 * z, z - 0.12 * x, 0.19, 0.12, 8947, 0.57)
+    clod_banks = soil_marks(x - 0.013, z + 0.018, 0.28, 0.21, 275, 0.87)
+    grass_strokes = soil_marks(0.83 * x + 0.56 * z, -0.56 * x + 0.83 * z, 0.39, 0.145, 416, 0.91)
+    earth = np.zeros((size, size, 3)) + [177, 116, 73]
+    # Buff clay shows through on the worn path. Lusher ground follows the
+    # stone margins, while more broken patches creep between the planted beds.
+    path = np.exp(-(((z - (0.38 + 0.17 * np.cos(x * 2.4)) + 0.062 * broad) / 0.32) ** 4))
+    earth += path[:, :, None] * [25, 18, 11]
+    cultivated = 0.60 * np.exp(-(((x + 1.22) / 0.68) ** 4 + ((z + 0.51) / 0.34) ** 4))
+    cultivated = np.maximum(cultivated, 0.89 * np.exp(-(((x - 0.09) / 0.51) ** 4 + ((z + 0.49) / 0.31) ** 4)))
     for bed in level["markers"].get("beds", []):
         midx = (bed["min"][0] + bed["max"][0]) / 2
         midz = (bed["min"][2] + bed["max"][2]) / 2
         bedshape = np.exp(-(((x - midx) / 0.36) ** 4 + ((z - midz) / 0.33) ** 4))
+        cultivated = np.maximum(cultivated, np.exp(-(((x - midx) / 0.53) ** 4 + ((z - midz) / 0.48) ** 4)))
         earth += bedshape[:, :, None] * [-29, -23, -12]
     edge = np.minimum.reduce([abs(x - a) for a in (-0.8, 0.60, 1.55)])
-    muted = (
-        np.exp(-(((edge + 0.025 * broad) / 0.11) ** 2)) * (0.52 + 0.35 * broad) * np.clip(0.5 - z * 0.4, 0.20, 0.85)
-    )
-    earth += muted[:, :, None] * [-22, 11, -8]
+    margin = np.exp(-((edge / 0.25) ** 2))
+    fringe = np.clip((abs(z + 0.06) - 0.46) * 1.5, 0, 1)
+    patch = 0.42 * margin + 0.29 * fringe + 0.28 * clumps + 0.19 * broad + 0.09 * grit
+    turf = np.clip((patch - 0.40) * 3.4, 0, 0.85) * (1 - 0.85 * path)
+    # The wide strip between the bean canes and the planted shelf is hoed
+    # earth. Keep its wavy margins and let turf grow back at the actual roots.
+    centre = -1.40 - 0.255 * x + 0.068 * np.sin(4.1 * x + 0.4)
+    width = 0.29 + 0.065 * np.cos(3.3 * x - 0.9)
+    rear_bed = np.exp(-(((z - centre + 0.035 * broad) / width) ** 4))
+    rear_bed *= np.clip((x + 0.70) / 0.25, 0, 1) * np.clip((2.64 - x) / 0.38, 0, 1)
+    turf *= 1 - 0.97 * rear_bed
+    cultivated = np.maximum(cultivated, 0.82 * rear_bed)
+    earth += rear_bed[:, :, None] * [-9, -8, -5]
+    for i, (cx, cz) in enumerate(TUSSOCK_CENTRES):
+        radius = np.hypot((x - cx) / (0.23 + 0.08 * sin(i * 2.7)), (z - cz) / (0.19 + 0.045 * cos(i)))
+        skirt = np.clip((1.13 - radius + 0.21 * broad + 0.10 * grit) * 1.55, 0, 1)
+        turf = np.maximum(turf, 0.90 * skirt)
+    for i, (cx, cz) in enumerate([(-0.83, -1.11), (-0.33, -1.49), (0.24, -1.83), (0.71, -2.02)]):
+        radius = np.hypot((x - cx) / (0.19 + 0.02 * cos(i)), (z - cz) / 0.15)
+        turf = np.maximum(turf, 0.67 * np.clip((1.14 - radius + 0.26 * broad) * 1.28, 0, 1))
+    grass = np.array([126, 140, 64]) + clumps[:, :, None] * [20, 15, 6]
+    grass += (17 * chips - 11 * clods)[:, :, None]
+    grass += grass_strokes[:, :, None] * [32, 30, 11]
+    earth = earth * (1 - turf[:, :, None]) + grass * turf[:, :, None]
+    # A narrow worked border follows the curved garden shelf beyond the game beds.
+    shelf_centre = -1.41 + 0.095 * np.sin(3.6 * x - 3.2)
+    shelf = np.exp(-(((z - shelf_centre + 0.024 * broad) / 0.12) ** 4))
+    shelf *= np.clip((x - 0.85) / 0.44, 0, 1) * np.clip((2.65 - x) / 0.40, 0, 1)
+    earth += shelf[:, :, None] * [-28, -24, -15]
+    cultivated = np.maximum(cultivated, shelf)
+    # Broken hoe marks catch sunlight on the worked earth. The path keeps its
+    # smoother, packed finish and its lighter mineral chips.
+    worked = cultivated * (1 - 0.78 * turf) * (0.74 + 0.26 * broad)
+    groove = (
+        0.5 + 0.5 * np.cos(tau * (z + 0.16 * x + 0.041 * np.sin(7 * x + z) + 0.017 * broad) / 0.17)
+    ) ** 3 * worked
+    earth += groove[:, :, None] * [-31, -24, -16]
+    loose = (0.65 + 0.62 * worked - 0.35 * path) * (1 - 0.66 * turf)
+    earth += (clods * loose)[:, :, None] * [36, 23, 12]
+    earth -= (np.maximum(0, clod_banks - 0.58 * clods) * loose)[:, :, None] * [36, 27, 18]
+    earth += chips[:, :, None] * (0.32 + 0.60 * path)[:, :, None] * [33, 29, 20]
+    # Feather a dark, slightly glossier rim into every authored channel and bed;
+    # its rectangular core continues to follow the exact exposed gameplay soil.
+    wet = np.zeros_like(x)
+    for operation in level.get("terrain", []):
+        if operation["op"] != "clear":
+            continue
+        lo, hi = operation["min"], operation["max"]
+        distance = np.maximum.reduce([lo[0] - x, x - hi[0], lo[2] - z, z - hi[2]])
+        wet = np.maximum(wet, np.clip((0.080 + 0.027 * broad - distance) / 0.105, 0, 1))
+    damp_soil = np.array([116, 86, 61]) + (3 * broad + 2 * clumps + 14 * clods)[:, :, None]
+    earth = earth * (1 - 0.80 * wet[:, :, None]) + damp_soil * 0.80 * wet[:, :, None]
     # Silty gravel stays in the incised stream and blends to earth on its banks.
     stream = (
         np.clip((x - 1.50) / 0.09, 0, 1) * np.clip((2.20 - x) / 0.17, 0, 1) * np.clip((1.50 - abs(z)) / 0.46, 0, 1)
     )
-    damp_gravel = np.array([121, 125, 101]) + (broad * 7 + grit * 3)[:, :, None]
+    damp_gravel = np.array([115, 98, 78]) + (clumps * 3 + broad * 3)[:, :, None]
+    damp_gravel += chips[:, :, None] * [27, 28, 23]
     earth = earth * (1 - stream[:, :, None]) + damp_gravel * stream[:, :, None]
-    rgb = np.clip((earth + (broad * 4 + grit * 2)[:, :, None]) / 255, 0, 1)
+    rgb = np.clip((earth + (clumps * 2 + broad * 2 + grit * 0.5)[:, :, None]) / 255, 0, 1)
     mat = materials["loam"].copy()
     mat.name = "Earth and path " + str(level["number"])
     nodes = mat.node_tree.nodes
     bs = nodes["Principled BSDF"]
-    tex = bs.inputs["Base Color"].links[0].from_node
-    im = bpy.data.images.new(mat.name + " pigment", size, size, alpha=False)
-    im.colorspace_settings.name = "sRGB"
-    rgba = np.ones((size, size, 4), dtype="float32")
-    rgba[:, :, :3] = rgb
-    im.pixels.foreach_set(rgba.ravel())
-    im.pack()
-    tex.image = im
+
+    def image_node(label, values, colour_space):
+        node = nodes.new("ShaderNodeTexImage")
+        im = bpy.data.images.new(mat.name + " " + label, size, size, alpha=False)
+        im.colorspace_settings.name = colour_space
+        rgba = np.ones((size, size, 4), dtype="float32")
+        rgba[:, :, :3] = values
+        im.pixels.foreach_set(rgba.ravel())
+        im.pack()
+        node.image = im
+        return node
+
+    links = mat.node_tree.links
+    for input_name in ("Base Color", "Roughness"):
+        nodes.remove(bs.inputs[input_name].links[0].from_node)
+    links.new(image_node("pigment", rgb, "sRGB").outputs["Color"], bs.inputs["Base Color"])
+    rough = np.clip(0.86 + 0.06 * worked + 0.018 * clods - 0.13 * path - 0.32 * wet - 0.21 * stream, 0.46, 0.98)
+    links.new(image_node("dampness", rough[:, :, None], "Non-Color").outputs["Color"], bs.inputs["Roughness"])
+    # Keep the normal map tied to discrete physical features. Broad colour
+    # variation in all three material channels exaggerates ashy shadows.
+    relief = 0.0051 * clods * loose + 0.0020 * chips - 0.0042 * groove
+    relief += 0.0025 * grass_strokes * turf
+    dy, dx = np.gradient(relief, 9.5 / size, 11 / size)
+    normal = np.stack([-dx, -dy, np.ones_like(dx)], axis=-1)
+    normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+    bump = nodes.new("ShaderNodeNormalMap")
+    links.new(image_node("granular relief", 0.5 + normal * 0.5, "Non-Color").outputs["Color"], bump.inputs["Color"])
+    links.new(bump.outputs["Normal"], bs.inputs["Normal"])
     obj.data.materials[0] = mat
     uv = obj.data.uv_layers.active
+    ground_vertices = set()
     for face in obj.data.polygons:
+        if face.material_index == 2 and face.normal.z > 0.65:
+            face.material_index = 0
         if face.material_index != 0:
             continue
+        if face.normal.z > 0.65:
+            ground_vertices.update(face.vertices)
         for loop in face.loop_indices:
             co = obj.data.vertices[obj.data.loops[loop].vertex_index].co
             uv.data[loop].uv = ((co.x + 6) / 11, (co.y + 4) / 9.5)
+    # The longest relief wavelengths shape the actual closed earth mesh. The
+    # full-resolution baked normals retain the finer clods and individual stems.
+    surface_relief = np.clip(0.0009 * clumps - 0.0037 * groove + 0.0036 * clods, -0.0044, 0.0044)
+    for index in ground_vertices:
+        co = obj.data.vertices[index].co
+        ix = min(size - 1, max(0, int((co.x + 6) / 11 * size)))
+        iz = min(size - 1, max(0, int((co.y + 4) / 9.5 * size)))
+        co.z += surface_relief[iz, ix]
+    obj.data.update()
 
 
 def terrace(level):
@@ -386,16 +554,30 @@ def terrace(level):
         edges = {v[axis] for op in level["terrain"] for v in (op["min"], op["max"])}
         return sorted(
             {round(v, 4) for v in np.arange(-limit, limit + 0.01, 0.10) if all(abs(v - e) > 0.025 for e in edges)}
-            | {round(e + offset, 4) for e in edges for offset in (-0.009, 0.009) if -limit < e + offset < limit}
+            | {
+                round(e + offset, 4)
+                for e in edges
+                for offset in (-0.021, -0.009, 0.009, 0.021)
+                if -limit < e + offset < limit
+            }
             | {-limit, limit}
             | {sign * (limit + d) for sign in [-1, 1] for d in [0.065, 0.14, 0.22, 0.28, 0.33, 0.40, 0.47, 0.54]}
         )
 
     def height(x, z):
         dist = max(abs(x) - 2, abs(z) - 1)
-        ripple = 0.004 * sin(7 * x + 2 * z) + 0.002 * sin(17 * z - 3 * x)
+        ripple = 0.006 * sin(7 * x + 2 * z) + 0.003 * sin(17 * z - 3 * x)
         if dist <= 0:
-            return terrain_height(level, min(1.9999, max(-1.9999, x)), min(0.9999, max(-0.9999, z))) + ripple
+            x, z = min(1.9999, max(-1.9999, x)), min(0.9999, max(-0.9999, z))
+            h = terrain_height(level, x, z)
+            # The lip and toe both ease over the last centimetre of earth.
+            # Centres of the 5 cm gameplay cells retain the authored roof.
+            neighbours = [
+                terrain_height(level, min(1.9999, max(-1.9999, x + dx)), min(0.9999, max(-0.9999, z + dz)))
+                for dx, dz in [(0.015, 0), (-0.015, 0), (0, 0.015), (0, -0.015)]
+            ]
+            shoulder = -0.011 if min(neighbours) < h - 0.04 else 0.009 if max(neighbours) > h + 0.04 else 0
+            return h + ripple + shoulder
         # A fine sampled apron carries the same editable skin across the solver
         # boundary. Its outer rim turns gradually under the distant earth, in dry
         # garden ground, with a full coarse-brick-width overlap.
@@ -406,15 +588,59 @@ def terrace(level):
         if max(abs(z) - 1, abs(x) - 2) > 0.001:
             return 0
         if max(h) - min(h) > 0.06:
-            return 3
+            # Only the transverse retaining walls have stonework. Exposed
+            # sides of the incised drainage channels remain damp earth.
+            return 3 if min(abs(x - e) for e in (-0.80, 0.60, 1.55)) < 0.014 else 2
         if sum(h) / 4 < grade(x) - 0.045:
             return 2
         return 0
 
     obj = field("Trowelled earth and recessed water beds", knots(0, 2), knots(2, 1), height, color)
     colour_earth(obj, level)
+    parts = [obj, stream_shingle(height)]
     return asset(
-        "terraces-" + str(level["number"]), "Irrigation earthworks " + str(level["number"]), 0.026, [obj], "organic"
+        "terraces-" + str(level["number"]), "Irrigation earthworks " + str(level["number"]), 0.026, parts, "organic"
+    )
+
+
+def stream_shingle(height):
+    """Small fluvial stones stand proud at the dry toe of the far stream bank."""
+    variation = random.Random(491)
+    verts, faces, ids = [], [], []
+    sides = 12
+    shoulder = [(0.82, -0.020), (0.98, -0.002), (1.0, 0.12), (0.93, 0.46), (0.73, 0.78), (0.43, 0.94), (0.12, 1.0)]
+    for cz in [-1.17, -0.85, -0.38, 0.09, 0.82, 1.11]:
+        for _ in range(6):
+            z = cz + variation.uniform(-0.12, 0.12)
+            x = 1.99 + variation.uniform(-0.13, 0.11)
+            r = variation.uniform(0.031, 0.067)
+            ry = r * variation.uniform(0.48, 0.86)
+            relief = variation.uniform(0.010, 0.016) if x < 2 else variation.uniform(0.025, 0.041)
+            material = variation.choice([0, 0, 1, 2])
+            bottom = len(verts)
+            angle = variation.uniform(0, tau)
+            base = height(x, z)
+            # A stone rooted on the elevated dry bank may still overhang the
+            # solver bed. Keep its entire footprint under the contact tolerance.
+            if x - r < 2 and abs(z) - r < 1:
+                base = min(base, grade(x) + 0.016 - relief)
+            for footprint, rise in shoulder:
+                h = rise if rise < 0 else relief * rise
+                for i in range(sides):
+                    a = tau * i / sides
+                    dx, dz = r * footprint * cos(a), ry * footprint * sin(a)
+                    verts.append(
+                        (x + dx * cos(angle) - dz * sin(angle), base + h, z + dx * sin(angle) + dz * cos(angle))
+                    )
+            faces.append(tuple(reversed(range(bottom, bottom + sides))))
+            for row in range(len(shoulder) - 1):
+                for i in range(sides):
+                    a, b = bottom + row * sides + i, bottom + row * sides + (i + 1) % sides
+                    faces.append((a, b, b + sides, a + sides))
+            faces.append(tuple(range(len(verts) - sides, len(verts))))
+            ids.extend([material] * (2 + (len(shoulder) - 1) * sides))
+    return mesh(
+        "Rounded shingle on stream bank", verts, faces, ["wet stone", "honey stone", "ashlar"], ids, smooth=True
     )
 
 
@@ -427,6 +653,15 @@ def verge(x, z):
     if x < -2:
         edge = max(edge, min(1, (-x - 2) / 0.6))
     edge = edge * edge * (3 - 2 * edge)
+    # A hand-cut flower border gives the high orchard bank a soft, planted
+    # shelf. Its influence begins beyond the solver and fades back into the hill.
+    shelf_weight = min(1, max(0, (x - 0.82) / 0.42), max(0, (2.74 - x) / 0.49))
+    foot = min(1, max(0, (-z - 1.08) / 0.26))
+    curve = 0.095 * sin(3.6 * x - 3.2) * foot
+    lower = min(1, max(0, (-z - 1.08 + curve) / 0.24))
+    upper = min(1, max(0, (-z - 1.51 + curve) / 0.28))
+    shelf = 0.37 * lower**2 * (3 - 2 * lower) + 0.63 * upper**2 * (3 - 2 * upper)
+    edge += shelf_weight * (shelf - edge)
     h = h * (1 - edge) + (0.93 + 0.018 * cos(3 * x + z)) * edge
     return h + min(1, nearest * 2) * (0.039 * sin(3.6 * x + z) * cos(1.7 * z) + 0.025 * sin(8 * z + 3 * x))
 
@@ -510,11 +745,11 @@ def moss_margin(level, edge, seed):
                         w = max(0.032, distance - 0.010)
                         break
                 hangs = taper * (
-                    0.025
-                    + 0.033 * (0.5 + 0.5 * sin(19 * zz + phase))
-                    + sum(0.051 * math.exp(-(((t - peak) / 0.060) ** 2)) for peak in lip_positions)
+                    0.022
+                    + 0.019 * (0.5 + 0.5 * sin(19 * zz + phase))
+                    + sum(0.030 * math.exp(-(((t - peak) / 0.060) ** 2)) for peak in lip_positions)
                 )
-                dome = 0.015 + 0.004 * sin(17 * zz + phase)
+                dome = 0.0135 + 0.0017 * sin(12 * zz + phase)
                 # Cross sections travel from the sunk back edge over the crown and down the face.
                 rows.append(
                     [
@@ -523,8 +758,8 @@ def moss_margin(level, edge, seed):
                         (edge - 0.72 * w, h + dome * 0.87, zz),
                         (edge - 0.43 * w, h + dome, zz),
                         (edge - 0.14 * w, h + dome * 0.91, zz),
-                        (edge + 0.009, h + 0.012, zz),
-                        (edge + 0.021, h - 0.003, zz),
+                        (edge + 0.009, h + 0.0095, zz),
+                        (edge + 0.017, h - 0.003, zz),
                         (edge + 0.023, h - hangs * 0.49, zz),
                         (edge + 0.021, h - hangs * 0.88, zz),
                         (edge + 0.015, h - hangs, zz),
@@ -538,17 +773,13 @@ def moss_margin(level, edge, seed):
                     return 2
                 if j >= 6:
                     return 0
-                return 1 if sin(i * 0.22 + phase + j * 0.79) + 0.56 * cos(i * 0.41 - j * 0.78 + phase) > 0.45 else 0
+                return 1 if sin(i * 0.16 + phase) + 0.35 * cos(i * 0.21 - j * 0.46 + phase) > 0.44 else 0
 
-            parts.append(
-                skin(
-                    "Rounded moss over the terrace lip",
-                    rows,
-                    ["velvet turf", "sunlit turf", "moss shadow"],
-                    patch,
-                    smooth=True,
-                )
+            cushion = skin(
+                "Moss over the terrace lip", rows, ["velvet turf", "sunlit turf", "moss shadow"], patch, smooth=True
             )
+            cushion.data.set_sharp_from_angle(angle=math.radians(48))
+            parts.append(cushion)
             z += length + rr.uniform(0.018, 0.090)
     return parts
 
@@ -643,7 +874,7 @@ def wall_level(level):
 def plants():
     parts = []
     for layer, (count, rise, spread, width) in enumerate(
-        [(10, 0.075, 0.165, 0.063), (8, 0.133, 0.105, 0.064), (6, 0.152, 0.054, 0.054)]
+        [(9, 0.087, 0.194, 0.077), (7, 0.161, 0.125, 0.080), (5, 0.184, 0.072, 0.069)]
     ):
         for j in range(count):
             a = tau * j / count + layer * 1.56
@@ -662,17 +893,18 @@ def plants():
                         mid - side * w + curl,
                         mid + up * 0.002,
                         mid + side * w + curl,
-                        mid - up * max(0.004, 0.20 * w),
+                        mid - up * max(0.0065, 0.32 * w),
                     ]
                 )
-            parts.append(
-                skin("Ruffled cabbage wrapper leaf", rows, [["jade", "sage", "lavender"][layer]], smooth=True)
-            )
+            parts.append(leaf_sheet("Ruffled cabbage wrapper leaf", rows, ["jade", "sage", "lavender"][layer]))
     parts.append(bulb("Cabbage heart", (0, 0.103, 0), (0.046, 0.049, 0.043), "lavender"))
     cabbage = asset("cabbage", "January King cabbage", 0.0065, parts, "foliage")
     parts = []
-    for p, r in [((-0.042, 0.070, 0.003), 0.077), ((0.083, 0.053, -0.047), 0.052)]:
-        parts.append(bulb("Ribbed winter squash", p, (r, r * 0.87, r * 0.94), "squash", 9))
+    for p, r, finish in [
+        ((-0.063, 0.091, 0.045), 0.111, "squash"),
+        ((0.081, 0.073, -0.071), 0.084, "squash gold"),
+    ]:
+        parts.append(bulb("Ribbed winter squash", p, (r, r * 0.87, r * 0.94), finish, 9))
         x, y, z = p
         parts.append(
             tube(
@@ -687,33 +919,62 @@ def plants():
         parts.append(
             leaf(
                 "Trailing squash vine",
-                (0.027, 0.050, 0.025),
+                (0.027, 0.031, 0.025),
                 a,
                 rng.uniform(0.12, 0.19),
-                rng.uniform(0.055, 0.12),
+                rng.uniform(0.038, 0.076),
                 0.047,
                 "pea",
-                arch=0.035,
+                arch=0.029,
                 ruffle=0.16,
             )
         )
     pumpkin = asset("squash", "Winter squash and trailing vine", 0.0075, parts, "foliage")
     parts = []
+    grass_variation = random.Random(5483)
     for j in range(20):
         a = tau * (j * 0.61803 % 1)
-        parts.append(
-            leaf(
-                "Folded grass blade",
-                (0.03 * cos(a), 0, 0.03 * sin(a)),
-                a,
-                rng.uniform(0.06, 0.13),
-                rng.uniform(0.08, 0.20),
-                rng.uniform(0.013, 0.025),
-                rng.choice(["pea", "young leaf", "moss"]),
-                arch=0.047,
-                thickness=0.85,
-            )
+        blade = leaf(
+            "Folded grass blade",
+            (0.032 * cos(a), 0, 0.028 * sin(a)),
+            a + 0.14 * sin(a - 0.35),
+            rng.uniform(0.085, 0.154),
+            rng.uniform(0.080, 0.19),
+            rng.uniform(0.021, 0.032),
+            rng.choice(["pea", "young leaf", "moss"]),
+            arch=0.046 + 0.014 * cos(a),
+            thickness=0.85,
         )
+        # The shaded fold, pale central rib and occasional straw tip remain
+        # part of the closed blade, including when the player cuts a tussock.
+        blade.data.materials.append(materials["grass rib"])
+        blade.data.materials.append(materials["grass straw"])
+        for polygon in blade.data.polygons:
+            if polygon.index < 32:
+                segment, side = divmod(polygon.index, 4)
+                if segment >= 6 and j % 5 == 1:
+                    polygon.material_index = 2
+                elif segment >= 2 and side == 0 and j % 3 != 0:
+                    polygon.material_index = 1
+        parts.append(blade)
+    # Two unequal fans break the radial outline and leave pockets of visible
+    # earth between the larger arching blades.
+    for cx, cz, count, heading in [(0.097, 0.023, 7, 0.55), (-0.068, -0.045, 5, 2.87)]:
+        for j in range(count):
+            a = heading + grass_variation.uniform(-1.28, 1.28)
+            parts.append(
+                leaf(
+                    "Fine meadow blade",
+                    (cx, -0.004, cz),
+                    a,
+                    grass_variation.uniform(0.048, 0.097),
+                    grass_variation.uniform(0.047, 0.113),
+                    grass_variation.uniform(0.011, 0.016),
+                    "grass straw" if j == 2 else "grass rib" if j % 3 == 0 else "pea",
+                    arch=0.026,
+                    thickness=0.85,
+                )
+            )
     grass = asset("tuft", "Yorkshire fog grass tussock", 0.006, parts, "foliage")
     parts = []
     for j in range(5):
@@ -736,9 +997,9 @@ def plants():
                     "Runner-bean heart leaf",
                     (x, t * 0.79, z),
                     a + 0.55 * (-1) ** k,
-                    0.101 * (1 - 0.4 * t),
-                    -0.042,
-                    0.052 * (1 - 0.4 * t),
+                    0.138 * (1 - 0.44 * t),
+                    -0.057,
+                    0.073 * (1 - 0.42 * t),
                     "pea" if k % 2 else "young leaf",
                     arch=0.018,
                     thickness=0.84,
@@ -793,7 +1054,7 @@ def plants():
             p = Vector((0.085 * cos(a), h * (0.46 + 0.10 * j), 0.085 * sin(a))) + 0.027 * Vector(
                 (cos(theta), 0, sin(theta))
             )
-            radius = 0.041 * (1 - 0.08 * j)
+            radius = 0.052 * (1 - 0.08 * j)
             forward = Vector((cos(theta), 0.35, sin(theta))).normalized()
             side = forward.cross(Vector((0, 1, 0))).normalized()
             up = side.cross(forward).normalized()
@@ -848,7 +1109,7 @@ def hedge():
     fence = asset("wattle", "Interwoven willow hurdles", 0.013, parts, "wood")
     parts = []
     sections = []
-    for height, radius in [(-0.28, 0.48), (-0.06, 0.60), (0.10, 0.65), (0.21, 0.56), (0.30, 0.37), (0.37, 0.075)]:
+    for height, radius in [(-0.55, 0.40), (-0.06, 0.60), (0.10, 0.65), (0.21, 0.56), (0.30, 0.37), (0.37, 0.075)]:
         sections.append(
             [
                 (
@@ -873,16 +1134,26 @@ def hedge():
         r = 0.65 * ((j + 0.5) / 180) ** 0.5
         y = 0.14 + 0.32 * (1 - r / 0.74) ** 0.53 + rng.uniform(-0.012, 0.036)
         az = a + rng.uniform(-1, 1)
+        reach = rng.uniform(0.15, 0.25)
+        lift = rng.uniform(-0.13, 0.035)
+        width = rng.uniform(0.075, 0.096)
+        variation = rng.choice([-0.14, 0.0, 0.14])
+        if j % 3 == 1:
+            continue
+        x, z = r * cos(a), r * sin(a)
+        canopy = sin(5.2 * x + 0.8) + 0.62 * cos(7.5 * z) + variation
         parts.append(
             leaf(
                 "Shingled privet leaves",
-                (r * cos(a), y, r * sin(a)),
+                (x, y, z),
                 az,
-                rng.uniform(0.13, 0.22),
-                rng.uniform(-0.13, 0.035),
-                rng.uniform(0.060, 0.078),
-                rng.choice(["pea", "leaf shade", "thicket"]),
+                reach,
+                lift,
+                width,
+                "hedge sage" if canopy > 0.72 else "hedge leaf",
                 arch=0.025,
+                thickness=0.94,
+                ruffle=0.042,
             )
         )
     return fence, asset("hedge", "Mixed garden hedge", 0.035, parts, "foliage")
@@ -1032,11 +1303,12 @@ def apple_bough():
                         "Apple leaf",
                         p,
                         a,
-                        rng.uniform(0.08, 0.15),
-                        rng.uniform(-0.13, -0.02),
-                        0.044,
+                        rng.uniform(0.14, 0.21),
+                        rng.uniform(-0.15, -0.035),
+                        0.068,
                         rng.choice(["pea", "young leaf", "leaf shade"]),
                         arch=0.022,
+                        thickness=0.48,
                     )
                 )
     return asset("apple-bough", "Overhanging apple branch", 0.014, parts, "wood")
@@ -1052,11 +1324,11 @@ def border_plants():
                 "Heart-shaped hosta foliage",
                 (0.06 * cos(a), 0.015, 0.06 * sin(a)),
                 a,
-                size * 0.21,
-                size * (0.20 if i % 3 else 0.11),
-                size * 0.068,
+                size * 0.165,
+                size * (0.139 if i % 3 else 0.083),
+                size * 0.054,
                 rng.choice(["leaf shade", "pea", "young leaf"]),
-                arch=0.070,
+                arch=0.042,
                 thickness=0.70,
             )
         )
@@ -1065,7 +1337,7 @@ def border_plants():
         parts.append(
             tube(
                 "Nodding campion stalk",
-                [(x, 0, z), (x + 0.02, 0.24, z), (x + 0.04, 0.28, z), (x + 0.052, 0.25, z)],
+                [(x, 0, z), (x + 0.02, 0.18, z), (x + 0.04, 0.22, z), (x + 0.052, 0.20, z)],
                 [0.006, 0.006, 0.005, 0.004],
                 "pea",
             )
@@ -1075,8 +1347,8 @@ def border_plants():
             parts.append(
                 bulb(
                     "Cream campion petals",
-                    (x + 0.052 + 0.014 * cos(a), 0.242, z + 0.014 * sin(a)),
-                    (0.016, 0.023, 0.014),
+                    (x + 0.052 + 0.012 * cos(a), 0.192, z + 0.012 * sin(a)),
+                    (0.014, 0.019, 0.012),
                     "cream",
                 )
             )
@@ -1132,11 +1404,15 @@ def rock_garden():
 
 def assemble():
     palette()
-    paint("velvet turf", (148, 161, 44), rough=0.94, texture=True)
-    paint("sunlit turf", (161, 174, 55), rough=0.91, texture=True)
-    paint("moss shadow", (111, 131, 46), rough=0.89, texture=True)
+    paint("velvet turf", (142, 153, 65), rough=0.97)
+    paint("sunlit turf", (154, 162, 70), rough=0.97)
+    paint("moss shadow", (126, 138, 64), rough=0.97)
+    paint("hedge leaf", (99, 126, 63), rough=0.91)
+    paint("hedge sage", (119, 141, 72), rough=0.91)
     paint("fallen copper", (195, 104, 43), rough=0.81)
     paint("fallen gold", (209, 125, 51), rough=0.84)
+    paint("grass rib", (159, 169, 88), rough=0.82)
+    paint("grass straw", (183, 164, 103), rough=0.87)
     grassland = outside()
     place(grassland, (0, 0, 0))
     cabbage, pumpkin, grass, trellis, flower = plants()
@@ -1146,7 +1422,7 @@ def assemble():
     wheel_key, boat_key = wheel(wheel_marker), boat()
     branch = apple_bough()
     place(branch, (-2.31, 0.70, 0.51), 0.60)
-    place(branch, (-1.15, 1.21, 1.19), 0.92)
+    place(branch, (-1.20, 1.04, 0.98), 0.92)
     border = border_plants()
     for x, z in [
         (-1.87, 0.77),
@@ -1180,33 +1456,15 @@ def assemble():
         for n in range(2):
             xx = x - 0.85 * sin(yaw) + 0.45 * (n - 0.5) * cos(yaw)
             zz = z - 0.85 * cos(yaw) - 0.45 * (n - 0.5) * sin(yaw)
-            place(hedge_mass, (xx, verge(xx, zz) + 0.26, zz), rng.uniform(-pi, pi))
+            yaw_hedge = rng.uniform(-pi, pi)
+            if n or -2.3 < x < 1.1:
+                place(hedge_mass, (xx, verge(xx, zz) + 0.34, zz), yaw_hedge)
     for x, z in [(-0.83, -1.11), (-0.33, -1.49), (0.24, -1.83)]:
         place(trellis, (x, verge(x, z) - 0.01, z), rng.random() * tau)
     for x, z in [(0.71, -2.02), (0.98, -2.26), (1.21, -2.45), (-2.49, -0.70)]:
         place(flower, (x, verge(x, z) - 0.01, z), rng.random() * tau)
     # Asymmetrical plant communities leave the central digging and turning space open.
-    for x, z in [
-        (-1.90, -0.28),
-        (-1.81, -0.49),
-        (-1.65, -0.85),
-        (-1.32, -0.64),
-        (-1.04, 0.91),
-        (-0.88, -0.74),
-        (-0.19, -1.04),
-        (-0.11, -0.72),
-        (0.42, 0.94),
-        (0.56, 0.86),
-        (0.65, -0.85),
-        (1.34, -0.82),
-        (1.49, 0.64),
-        (1.45, 0.94),
-        (1.38, 1.1),
-        (-1.70, 1.14),
-        (-1.94, 1.05),
-        (-1.11, 1.34),
-        (-1.18, 1.25),
-    ]:
+    for x, z in TUSSOCK_CENTRES:
         place_ground_cover(grass, (x, grade(x) - 0.005, z), rng.random() * tau, 0.15)
     stands = []
     axle = Vector(wheel_marker["p"])
@@ -1291,7 +1549,32 @@ def assemble():
     for i in range(12):
         x = -2.82 + i * 0.49
         z = -3.66 - 0.54 * x
-        place(hedge_mass, (x, verge(x, z) + 0.28, z), rr.uniform(-pi, pi))
+        yaw_hedge = rr.uniform(-pi, pi)
+        if i % 3 != 1:
+            place(hedge_mass, (x, verge(x, z) + 0.48, z), yaw_hedge)
+    # The near corners are on the outer orchard bank, beyond the dig domain.
+    # Leaf fans and stones continue the planting around the player camera.
+    for key, x, z, yaw, bury in [
+        (grass, -0.08, 1.76, 0.7, 0.005),
+        (border, 0.30, 1.92, 2.6, 0.015),
+        (grass, 0.54, 1.74, 1.5, 0.009),
+        (rock, 2.18, -1.08, 0.8, 0.026),
+        (grass, 2.14, -1.10, 2.1, 0.009),
+        (grass, 2.33, -1.19, 0.3, 0.011),
+        (border, 2.46, -1.37, 0.8, 0.016),
+    ]:
+        place(key, (x, verge(x, z) - bury, z), yaw)
+    for key, x, side, yaw, bury in [
+        (rock, 1.13, 0.08, 1.2, 0.05),
+        (grass, 1.33, 0.045, 2.2, 0.014),
+        (border, 1.50, -0.04, 0.4, 0.021),
+        (rock, 1.68, 0.09, 0.5, 0.046),
+        (grass, 1.88, -0.04, 1.5, 0.011),
+        (grass, 2.00, 0.045, 0.2, 0.014),
+        (border, 2.24, -0.02, 2.3, 0.015),
+    ]:
+        z = -1.41 + 0.095 * sin(3.6 * x - 3.2) + side
+        place(key, (x, verge(x, z) - bury, z), yaw)
     for level in GAME["levels"]:
         n = level["number"]
         m = level["markers"]
@@ -1314,10 +1597,11 @@ def assemble():
             # on earth at grade, with the open sensor bed and water approach visible.
             h = grade(x)
             x = b["max"][0] + 0.044
-            for offset in [-0.087, 0.087]:
+            spacing = (b["max"][2] - b["min"][2]) * 0.40
+            for offset in [-spacing, spacing]:
                 place(
                     pumpkin if b["label"].startswith("Pumpkin") else cabbage,
-                    (x, h - 0.006, z + offset * 1.3),
+                    (x, h - 0.006, z + offset),
                     rng.random() * tau,
                     [n],
                 )
@@ -1394,8 +1678,8 @@ def reference(level):
         obj.rotation_euler.z = inst["yaw"]
         obj.empty_display_size = 0.015
         sc.collection.objects.link(obj)
-    sc.view_settings.look = "AgX - Medium High Contrast"
-    sc.view_settings.exposure = math.log2(1.16)
+    sc.view_settings.view_transform = "ACES 1.3"
+    sc.view_settings.exposure = math.log2(EXPOSURE)
     sc.render.engine = "CYCLES"
     sc.cycles.device = "CPU"
     sc.cycles.samples = 10
@@ -1405,17 +1689,17 @@ def reference(level):
     sc.render.resolution_x, sc.render.resolution_y = 1024, 576
     sc.render.resolution_percentage = 100
     sun = bpy.data.lights.new("Afternoon garden sun", "SUN")
-    sun.energy = 3.2
-    sun.angle = 0.087
-    sun.color = (1, 0.85, 0.64)
+    sun.energy = SUN_ENERGY
+    sun.angle = 0.18
+    sun.color = SUN_COLOR
     so = bpy.data.objects.new(sun.name, sun)
     sc.collection.objects.link(so)
     so.rotation_euler = (-xyz(SUN)).to_track_quat("-Z", "Y").to_euler()
     sc.world = bpy.data.worlds.new("Kloofendal garden sky")
     sc.world.use_nodes = True
     bg = sc.world.node_tree.nodes["Background"]
-    bg.inputs[0].default_value = (0.52, 0.65, 0.81, 1)
-    bg.inputs[1].default_value = 0.48
+    bg.inputs[0].default_value = (0.64, 0.69, 0.80, 1)
+    bg.inputs[1].default_value = 0.62
     hdri = SCRATCH.parents[1] / "hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr"
     if hdri.is_file():
         env = sc.world.node_tree.nodes.new("ShaderNodeTexEnvironment")
@@ -1451,7 +1735,20 @@ def main():
             + "\n"
         )
         placement_file = LAYOUT.with_suffix(".json.tmp")
-        placement_file.write_text(json.dumps(dict(camera=CAMERA, sun=SUN, instances=instances), indent=2) + "\n")
+        placement_file.write_text(
+            json.dumps(
+                dict(
+                    camera=CAMERA,
+                    sun=SUN,
+                    sunColor=SUN_COLOR,
+                    sunEnergy=SUN_ENERGY,
+                    exposure=EXPOSURE,
+                    instances=instances,
+                ),
+                indent=2,
+            )
+            + "\n"
+        )
         placement_file.replace(LAYOUT)
         for level in GAME["levels"]:
             reference(level["number"])

@@ -25,7 +25,9 @@ LAYOUT = json.loads((ROOT/'lib/games/dam-keeper/dam-keeper.generated.json').read
 GRADES, MARK = LAYOUT['grades'], LAYOUT['markers']
 CAMERA = dict(azimuth_rad=.54, elevation_rad=.49, distance_m=2.73, tanHalfFov=.424,
               target_m=dict(x=-.084, y=.40, z=-.48))
-SUN = [.13, .85, .51]
+SUN = [.60, .72, .35]
+SUN_COLOR = [1, .775, .533]
+SUN_ENERGY = 3.68
 rng = random.Random(2307)
 mats, assets, placements = {}, {}, []
 current = []
@@ -116,6 +118,21 @@ def mesh(name, verts, faces, mat, smooth=False, indices=None):
     return o
 
 
+def weathered_normals(obj, blend):
+    """Roll the light over worn edges while keeping each broad face legible."""
+    me=obj.data
+    normals=[None]*len(me.loops)
+    for face in me.polygons:
+        face.use_smooth=True
+    me.update()
+    for face in me.polygons:
+        for index in face.loop_indices:
+            corner=me.vertices[me.loops[index].vertex_index].normal
+            normals[index]=tuple(face.normal.lerp(corner,blend).normalized())
+    me.normals_split_custom_set(normals)
+    return obj
+
+
 def loft(name, rings, mat, smooth=False):
     n=len(rings[0]); k=len(rings)
     faces=[tuple(reversed(range(n))),tuple(range((k-1)*n,k*n))]
@@ -131,7 +148,10 @@ def block(name,c,size,mat,bevel=.012,tilt=0):
         w,h=a-inset,d-inset
         ring=[(-w+e,-h),(w-e,-h),(w,-h+e),(w,h-e),(w-e,h),(-w+e,h),(-w,h-e),(-w,-h+e)]
         rings.append([(x+xx,y+yy*cos(tilt)-zz*sin(tilt),z+zz*cos(tilt)+yy*sin(tilt)) for xx,zz in ring])
-    return loft(name,rings,mat)
+    obj=loft(name,rings,mat)
+    if name in ('Dressed cap','Quarried ashlar','Buttress course','Tapered pilaster course','Pilaster cap'):
+        weathered_normals(obj,.07)
+    return obj
 
 
 def tube(name,points,rads,mat,n=8, smooth=True):
@@ -154,7 +174,10 @@ def rock(name,c,size,mat,seed=0):
         rings.append([(x+a*(cos(tau*j/n+.07*k)*s*rad[j]+.07*h),
                        y+b*(h+.095*sin(j*3+k)),
                        z+d*sin(tau*j/n+.07*k)*s*rad[j]) for j in range(n)])
-    return loft(name,rings,mat)
+    obj=loft(name,rings,mat)
+    if name in ('Split slate','Cushion of moss','Foreground slate and moss','Moss in the slate fissure'):
+        weathered_normals(obj,.44)
+    return obj
 
 
 def asset(key,label,cell,surface):
@@ -188,60 +211,114 @@ def instance(key,p,yaw):
     bpy.context.scene.collection.objects.link(o)
 
 
+def masonry_finishes():
+    # One quiet hue per course. A broad sediment band supplies just enough
+    # variation to describe close-up stone without speckling the sunlit planes.
+    ashlar={'Ashlar rose':(.540,.477,.454),'Ashlar honey':(.556,.502,.435),
+            'Ashlar blue':(.474,.463,.480),'Ashlar fawn':(.568,.527,.469)}
+    solids={'Lime bedding':(.427,.397,.362),'Coping velvet':(.458,.521,.207),
+            'Coping thyme':(.390,.460,.202),'Dry moss tip':(.506,.548,.230),
+            'Old gate bronze':(.530,.389,.193),'Turned chestnut':(.464,.309,.185)}
+    n=128
+    y,x=np.indices((n,n))/n
+    for i,(name,color) in enumerate({**ashlar,**solids}.items()):
+        mat=bpy.data.materials.new(name);mat.use_nodes=True
+        plate=mat.node_tree.nodes['Principled BSDF']
+        linear=tuple(((v+.055)/1.055)**2.4 for v in color)
+        plate.inputs['Base Color'].default_value=(*linear,1)
+        plate.inputs['Roughness'].default_value=.80 if name in ashlar else .84
+        mat.diffuse_color=(*linear,1)
+        if name in ashlar:
+            phase=i*.73
+            sediment=.63*np.sin(tau*(x+y)+phase)+.37*np.sin(tau*(x-2*y)+phase)
+            pigment=np.asarray(color)+sediment[:,:,None]*np.array([.008,.006,.005])
+            tex=mat.node_tree.nodes.new('ShaderNodeTexImage')
+            tex.image=make_image(name+' • mineral wash',pigment,True)
+            mat.node_tree.links.new(tex.outputs['Color'],plate.inputs['Base Color'])
+        mats[name]=mat
+
+
+def coping_moss(lip,top,centre,length,width,forward,height,phase,material):
+    """A single watertight velvet mat wrapping over the capstone's eased lip."""
+    sides=20
+    def point(r,a,offset):
+        scallop=1+.164*cos(3*a+phase)+.097*sin(5*a-phase)
+        u=forward+width*r*(scallop*cos(a)+.15*sin(3*a+phase)*r)
+        z=centre+length*r*(scallop*sin(a)+.105*cos(2*a+phase)*r)
+        radius=.015
+        arc=pi*radius/2
+        if u < -radius: return (lip+u,top+offset,z)
+        if u < arc-radius:
+            t=(u+radius)/radius
+            return (lip-radius+(radius+offset)*sin(t),top-radius+(radius+offset)*cos(t),z)
+        return (lip+offset,top-radius-(u-arc+radius),z)
+    vertices=[];faces=[]
+    for lower in (False,True):
+        centre_index=len(vertices)
+        vertices.append(point(0,0,-.012 if lower else height))
+        for j,r in enumerate((.35,.70,1)):
+            ring=len(vertices)
+            for k in range(sides):
+                a=tau*k/sides
+                offset=-.012 if lower else .002+height*(1-r*r)*(.97+.055*cos(2*a+phase)*r)
+                vertices.append(point(r,a,offset))
+            for k in range(sides):
+                t=(k+1)%sides
+                face=(centre_index,ring+k,ring+t) if j==0 else (ring-sides+k,ring+k,ring+t,ring-sides+t)
+                faces.append(tuple(reversed(face)) if lower else face)
+    lower_base=1+3*sides
+    for k in range(sides):
+        t=(k+1)%sides
+        upper=1+2*sides
+        faces.append((upper+k,lower_base+upper+k,lower_base+upper+t,upper+t))
+    return mesh('Velvet moss over capstone',vertices,faces,material,True)
+
+
 def masonry():
     dam=MARK['dam']; x0,y0,z0=dam['min']; x1,y1,z1=dam['max']
-    stones=['Slate','Greywacke','Bluestone','Greywacke']
+    stones=['Ashlar rose','Ashlar honey','Ashlar blue','Ashlar fawn']
     block('Internal lime bedding',((x0+x1)/2,(y1+y0)/2,(z1+z0)/2),
-          (x1-x0-.012,y1-y0-.025,z1-z0-.012),'Mortar',.005)
-    joints=[y0,.17,.32,.46,.60,.73,.855,.947,y1]
+          (x1-x0-.022,y1-y0-.023,z1-z0-.012),'Lime bedding',.005)
+    joints=[y0,.169,.325,.455,.598,.728,.858,.949,y1]
     for row,(base,top) in enumerate(zip(joints,joints[1:])):
         z=z0
         while z<z1-.002:
             w=rng.uniform(.16,.25) if row!=7 else rng.uniform(.17,.29)
             if z1-z-w<.10: w=z1-z
             end=z+w
-            depth=(x1-x0)+(.018 if row==7 else rng.uniform(-.003,.006))
+            depth=(x1-x0)+(.018 if row==7 else rng.uniform(-.002,.004))
             block('Dressed cap' if row==7 else 'Quarried ashlar',((x0+x1)/2,(base+top)/2,(z+end)/2),
-                  (depth,top-base-.002,w-.003),rng.choice(stones),rng.uniform(.006,.012))
+                  (depth,top-base-.0085,w-.0085),rng.choice(stones),rng.uniform(.0145,.0175))
             z=end
     for op in LAYOUT['terrain']:
         if op['op']=='fill' and abs(op['min'][0]-x1)<.001 and abs(op['max'][0]-x1-.10)<.001:
             lo,hi=op['min'],op['max']
             for j in range(4):
                 block('Buttress course',((lo[0]+hi[0])*.5,(j+.5)*hi[1]/4,(lo[2]+hi[2])*.5),
-                      (.105,hi[1]/4-.002,hi[2]-lo[2]+.006),stones[j],.009)
+                      (.105,hi[1]/4-.011,hi[2]-lo[2]+.006),stones[j],.016)
     for z in [-.85,-.45,.45,.85]:
         # Shallow pilasters laid into the existing contact face.
         for j in range(4):
-            block('Pilaster face',(x1-.001,.56+j*.104,z),(.018,.102,.106),'Greywacke',.005)
-        block('Pilaster capital',(x1+.004,.924,z),(.029,.039,.144),'Pale grit',.006)
-    # Wet cushions spread over capstone joints and turn down their shaded lip.
-    # Keep all material below the coping out of the leak band's free strips.
-    lich=random.Random(731)
-    for zi,(z,r) in enumerate([(-.79,.12),(-.52,.065),(-.18,.13),(.24,.07),(.67,.105),(.90,.045)]):
-        for k in range(10):
-            t=(k-4.5)/5
-            xx=x1-.044-.055*(.5+.5*cos(k*2.3))
-            zz=z+t*r
-            rock('Coping moss pillow',(xx,1.+lich.uniform(-.006,.004),zz),
-                 (lich.uniform(.027,.067),lich.uniform(.009,.018),lich.uniform(.024,.051)),
-                 ['Moss dark','Moss','Meadow','Sunlit turf'][(zi+k)%4],640+zi*11+k)
-        for k in range(3):
-            zz=z+lich.uniform(-r*.72,r*.72)
-            rock('Fringed moss on the coping',(x1+.005,.972,zz),
-                 (.011,lich.uniform(.022,.039),lich.uniform(.026,.047)),['Moss','Meadow','Moss dark'][k],190+zi*5+k)
-    for z in [-.85,-.45,.45,.85]:
+            block('Tapered pilaster course',(x1+.001,.55+j*.103,z),
+                  (.038-j*.005,.094,.152-j*.013),'Ashlar honey' if j%2 else 'Ashlar rose',.014)
+        block('Pilaster cap',(x1+.005,.911,z),(.031,.046,.143),'Ashlar fawn',.012)
+    # A bronze spindle and crossbar mark the gate on its far cap, readable
+    # in silhouette against the reservoir. They are clear of the patch band.
+    valve_x=(x0+x1)*.5; valve_z=-.82
+    block('Bronze gate pedestal',(valve_x,1.020,valve_z),(.103,.042,.085),'Ashlar blue',.007)
+    tube('Valve stem',[(valve_x,1.037,valve_z),(valve_x,1.141,valve_z)],[.013,.012],'Old gate bronze',10)
+    tube('Turn handle',[(valve_x-.074,1.135,valve_z),(valve_x+.074,1.135,valve_z)],
+         [.013,.013],'Turned chestnut',10)
+    for offset in [-.072,.072]:
+        rock('End of turned handle',(valve_x+offset,1.135,valve_z),(.017,.017,.017),'Old gate bronze',12)
+    for z,length,width,forward,height,phase,material in [
+        (-.79,.125,.078,-.031,.019,.9,'Coping thyme'),(-.49,.057,.056,-.085,.018,2.5,'Coping velvet'),
+        (-.14,.139,.086,-.044,.022,.3,'Coping velvet'),(.26,.079,.063,-.084,.018,1.4,'Coping thyme'),
+        (.59,.136,.083,-.047,.021,2.1,'Coping velvet'),(.91,.065,.060,-.047,.018,.7,'Dry moss tip')]:
+        coping_moss(x1+.009,y1,z,length,width,forward,height*.66,phase,material)
+    for i,z in enumerate([-.85,-.45,.45,.85]):
         base=GRADES['hill'] if abs(z)>.8 else GRADES['meadow']
-        for k in range(6):
-            zz=z+lich.uniform(-.052,.052)
-            rock('Moss at a buttress toe',(-.254+lich.uniform(-.013,.008),base+.012,zz),
-                 (.024,.019,.035),['Moss dark','Moss','Meadow'][k%3],930+k+int((z+1)*100))
-    for k in range(28):
-        # Weathered ochre and pale sage lichens on individual upper ashlars.
-        z=lich.uniform(-.97,.97)
-        y=lich.choice([.697,.785,.874])+lich.uniform(-.024,.024)
-        rock('Crustose lichen',(x1+.003,y,z),(.0045,lich.uniform(.008,.022),lich.uniform(.010,.034)),
-             ['Lichen grey','Lichen gold','Lichen grey'][k%3],482+k)
+        rock('Moss at a buttress toe',(-.253,base+.009,z),(.027,.018,.062),'Coping thyme',930+i)
     place(asset('weir','Dressed slate weir',.013,'stone'),contact=True)
 
 
@@ -280,7 +357,11 @@ def ground_tile(name,x0,x1,z0,z1,base,outer,step,joined=None):
                 x+=rng.uniform(-.22,.22)*(x1-x0)/nx
                 z+=rng.uniform(-.22,.22)*(z1-z0)/nz
             y=outer_height(x,z) if outer else base
-            y+=.003*(sin(18*x+9*z)+.35*sin(36*z-19*x))
+            # Rounded turf ridges stay inside half a gameplay cell at contact.
+            if outer or base>.16:
+                y+=.006*sin(10*x+1.3*sin(8*z))+.005*sin(18*z-6*x)+.0016*sin(35*x+12*z)
+            else:
+                y+=.003*(sin(18*x+9*z)+.35*sin(36*z-19*x))
             points.append((x,y,z))
     for i in range(nx):
         for j in range(nz):
@@ -373,10 +454,36 @@ def land():
             h=profile((x0+x1)/2,(z0+z1)/2)
             ground_tile('Terrace and planted meadow',x0,x1,z0,z1,h,False,.078,tiles)
     continuous_valley(tiles)
-    # Match the hollow outlet of the inlet nozzle. Most is hidden by the bank.
-    for label,lo,hi in [('Sill',.85,.90),('Lintel',1.0,1.10)]:
-        block(label,(-1.925,(hi+lo)/2,0),(.15,hi-lo,.40),'Greywacke',.008)
-    for z in [-.15,.15]: block('Cheek',(-1.925,.95,z),(.15,.10,.10),'Slate',.005)
+    # The clay walk has shallow, asymmetric clusters of grit, especially where
+    # feet disturb its verge. Keep their tops within the terrain contact band.
+    pathstones=random.Random(14992)
+    for cx,cz in [(-.14,.53),(-.12,.39),(-.10,.175),(.033,.082),(.32,-.064),
+                  (.65,.038),(.88,.068),(1.05,.19),(1.15,.30),(1.29,.41),
+                  (1.39,.565),(.88,-.392),(.67,-.539),(1.21,-.245)]:
+        for i in range(pathstones.randint(2,4)):
+            x=cx+pathstones.uniform(-.029,.029);z=cz+pathstones.uniform(-.037,.037)
+            y=profile(x,z)+.006*sin(10*x+1.3*sin(8*z))+.005*sin(18*z-6*x)
+            rock('Worn flint in the clay walk',(x,y+.004,z),
+                 (pathstones.uniform(.016,.035),pathstones.uniform(.007,.011),pathstones.uniform(.013,.029)),
+                 pathstones.choice(['Flint in clay','Dry ochre clod','Dry ochre clod']),90+i)
+    # The masonry inlet follows the authored slit. Build its soffit from
+    # separate worn slabs within the collision envelope. The flanking bank is
+    # rooted against the source, leaving the central jet completely open.
+    for label,lo,hi in [('Wet spring sill',.85,.90),('Spring arch lintel',1.0,1.10)]:
+        for j in range(3):
+            z=-.2+(j+.5)*.4/3
+            block(label,(-1.925,(hi+lo)/2,z),(.155,hi-lo-.002,.4/3-.001),
+                  ['Bluestone','Pale grit','Greywacke'][j],.010)
+    for sign in [-1,1]:
+        for j in range(2):
+            block('Worn spring jamb',(-1.925,.925+.05*j,sign*.15),(.155,.049,.103),'Greywacke',.007)
+        rock('Rock embracing the spring',(-1.96,.927,sign*.20),(.105,.121,.085),'Bluestone',430+sign)
+        rock('Wet moss around spring',(-1.955,1.018,sign*.20),(.094,.036,.069),'Moss dark',438+sign)
+        for j in range(3):
+            rock('Overhanging heather cushion',(-1.954+.033*j,1.101,sign*(.187-.034*j)),
+                 (.081,.027,.055),['Moss','Meadow','Moss dark'][j],451+j+sign)
+    # An earthen toe supports the portal above its fluctuating waterline.
+    rock('Spring foundation',(-1.956,.81,0),(.105,.052,.203),'River gravel',36)
     for side in [-1,1]:
         for j in range(3):
             x=-.35
@@ -387,11 +494,30 @@ def land():
                 high=floor+(GRADES['hill']-floor)*(j+1)/3
                 z=side*(.8+.023)
                 block('Garden terrace shelf',((x+end)/2,(low+high)/2,z),
-                      (end-x-.002,high-low-(.019 if j==2 else .003),.062),rng.choice(['Slate','Greywacke','Bluestone']),.008)
+                      (end-x-.014,high-low-(.023 if j==2 else .012),.062),rng.choice(['Ashlar blue','Ashlar honey','Ashlar rose']),.016)
                 x=end
+    local=random.Random(1279)
+    for side in [-1,1]:
+        for xx in [-.23,.02,.26,.57,.88,1.36,1.54,1.89]:
+            for j in range(local.randint(2,4)):
+                x=xx+local.uniform(-.083,.083)
+                z=side*local.uniform(.802,.828)
+                rock('Scalloped turf edge',(x,.643+local.uniform(-.014,.005),z),
+                     (local.uniform(.045,.077),local.uniform(.015,.032),.030),local.choice(['Coping thyme','Coping velvet','Dry moss tip']),450+j)
+            for j in range(2):
+                x=xx+local.uniform(-.045,.045)
+                tube('Terrace root',[(x,.655,side*.826),(x+.007,.625,side*.802),
+                                      (x-.012,.578,side*.791),(x-.004,.548,side*.802)],
+                     [.009,.008,.005,.0025],'Alder bark',6)
     place(asset('valley','Reservoir bed, meadow paths and stepped village green',.029,'organic'),contact=True)
     for x0,x1,z0,z1 in [(-6,-2,-6,4),(2,5,-6,4),(-2,2,-6,-1),(-2,2,1,4)]:
         ground_tile('Rising garden',x0,x1,z0,z1,None,True,.16)
+    for k,(xx,zz,w,h,d) in enumerate([(-.17,1.24,.118,.062,.073),(-.30,1.25,.11,.065,.075),
+                                      (.41,1.31,.085,.043,.061)]):
+        yy=outer_height(xx,zz)
+        rock('Foreground slate and moss',(xx,yy+.004,zz),(w,h,d),'Greywacke' if k%2 else 'Bluestone',48+k)
+        rock('Moss in the slate fissure',(xx-.016,yy+h*.77,zz+.009),
+             (w*.74,h*.31,d*.69),'Coping thyme' if k%2 else 'Coping velvet',6+k)
     place(asset('garden','Outer wooded garden',.065,'organic'))
 
 
@@ -400,8 +526,16 @@ def roof_tile(x,y,z,w,length,angle,mat):
     rings=[]
     for t,frac in [(-length/2,.92),(-length/2+.010,1),(length/2-.009,1),(length/2,.91)]:
         shape=[(-.5,-.005),(-.37,-.008),(.25,-.007),(.5,-.004),(.5,.003),(.38,.012),(.14,.012),(-.08,.007),(-.42,.004),(-.5,.002)]
-        rings.append([(x+s*w*frac,y+h*cos(angle)-t*sin(angle),z+t*cos(angle)+h*sin(angle)) for s,h in shape])
-    loft('Hand-pressed pantile',rings,mat)
+        # A staggered, scalloped nose and a convex roll catch the sun on the lower lap.
+        flow=1 if angle>0 else -1
+        row=[]
+        for s,h in shape:
+            rim=flow*.008*(1-min(1,2*abs(s))**2) if t*flow>length*.40 else 0
+            along=t+rim
+            crown=h+.006*(1-min(1,2*abs(s))**2)
+            row.append((x+s*w*frac,y+crown*cos(angle)-along*sin(angle),z+along*cos(angle)+crown*sin(angle)))
+        rings.append(row)
+    weathered_normals(loft('Hand-pressed pantile',rings,mat),.46)
 
 
 def cottage(key,half_timber=False,dormer=False):
@@ -503,7 +637,17 @@ def cottage(key,half_timber=False,dormer=False):
         tube('Curved terracotta dormer lip',pts,[.012]*13,'Pantile')
     # Smaller actual houses on the upper terraces give the village its depth.
     size=.86 if half_timber else .81 if dormer else .68
-    for o in current: o.scale=(size,size,size)
+    for o in current:
+        # The eaves dip with the hand-hewn ridge. All roof layers and the
+        # gables receive the same bend so no tile sinks into its timber bed.
+        for v in o.data.vertices:
+            x,z,y=v.co.x,-v.co.y,v.co.z
+            upper=max(0,min(1,(y-eaves+.055)/.055))
+            eave=min(1,abs(z)/(depth/2+verge))
+            wave=.017*(cos(3*pi*(x/width+.08))+.42*sin(4.5*pi*(x/width-.05)))
+            v.co.z+=upper*eave**1.15*wave
+        o.data.update()
+        o.scale=(size,size,size)
     return asset(key,'Half-timbered cottage' if half_timber else 'Valley keeper cottage' if dormer else 'Pumphouse cottage',.008,'wood')
 
 
@@ -518,6 +662,32 @@ def leaf(name,p,direction,rise,span,width,mat):
         pairs.append([(mid[0]+wx,mid[1],mid[2]+wz),(mid[0],mid[1]+thick*1.8,mid[2]),
                       (mid[0]-wx,mid[1],mid[2]-wz),(mid[0],mid[1]-thick,mid[2])])
     return loft(name,pairs,mat,True)
+
+
+def reedbed_fan(x,z,y,yaw,height,seed):
+    """A few broad, folded flag leaves make the lowest green readable at play scale."""
+    local=random.Random(seed)
+    spread=Vector((cos(yaw),0,sin(yaw)))
+    facing=Vector((-sin(yaw),.22,cos(yaw))).normalized()
+    for j in range(9):
+        side=(j-4)/4
+        h=height*(1-.38*abs(side))*local.uniform(.88,1.06)
+        lateral=height*(.10+abs(side)*.88)*(1 if side>=0 else -1)
+        depth=local.uniform(-.07,.07)
+        w=local.uniform(.015,.023)
+        row=[]
+        for t,b in [(0,.23),(.14,.72),(.34,1),(.54,.91),(.73,.65),(.92,.28),(1,.035)]:
+            stem=Vector((x,y,z))+spread*(lateral*t**1.7)+facing*(depth*t)
+            stem.y+=h*(1-(1-t)**2.25)
+            tangent=spread*(1.7*lateral*max(.005,t)**.7)+facing*depth+Vector((0,2.25*h*(1-t)**1.25,0))
+            width=tangent.cross(facing).normalized()*w*b
+            row.extend([stem-width,stem+facing*(.003+.007*b),stem+width,stem-facing*(.001+.004*b)])
+        faces=[(3,2,1,0),(24,25,26,27)];ids=[1,0]
+        for k in range(6):
+            for n in range(4):
+                faces.append((k*4+n,k*4+(n+1)%4,(k+1)*4+(n+1)%4,(k+1)*4+n))
+                ids.append(0 if n==0 else 1)
+        mesh('Folded flag iris',row,faces,['Golden iris','Iris green' if j%4 else 'Leaf'],smooth=True,indices=ids)
 
 
 def plants():
@@ -539,10 +709,17 @@ def plants():
     rocks=['Bluestone','Greywacke','Slate']
     for i,(x,y,z,w,h,d) in enumerate([(0,.095,0,.245,.132,.186),(.19,.053,-.06,.138,.094,.137),(-.13,.032,.116,.11,.056,.088)]):
         rock('Split slate',(x,y-.020,z),(w,h*.98,d),rocks[i],i+45)
+        # Derive one asymmetric cap from the original scatter so the surrounding
+        # planting retains its deterministic layout.
+        lobes=[]
         for j in range(4 if i==0 else 2):
-            a=rng.uniform(0,tau);r=rng.uniform(.05,.38)
-            rock('Cushion of moss',(x+cos(a)*r*w,y+h*.48,z+sin(a)*r*d),
-                 (w*rng.uniform(.45,.7),h*.44,d*rng.uniform(.50,.78)),rng.choice(['Moss','Sunlit turf','Meadow']),i*7+j)
+            angle=rng.uniform(0,tau);distance=rng.uniform(.05,.38)
+            lobes.append((cos(angle)*distance,sin(angle)*distance,
+                          rng.uniform(.45,.7),rng.uniform(.50,.78),
+                          rng.choice(['Coping thyme','Coping velvet','Dry moss tip'])))
+        dx=sum(q[0] for q in lobes)/len(lobes);dz=sum(q[1] for q in lobes)/len(lobes)
+        rock('Cushion of moss',(x+w*dx,y+h*.51,z+d*dz),
+             (w*max(q[2] for q in lobes),h*.38,d*max(q[3] for q in lobes)),lobes[0][4],i*7)
     stone=asset('moss-slate','Mossy slate outcrop',.009,'stone')
     return sedge,flowers,stone
 
@@ -627,6 +804,17 @@ def verge(key, flowers):
                 theta=a+j*tau/5
                 leaf('Five-petal meadow flower',top,theta,.006,.018,.0085,'Rose campion' if i<3 else 'Petal')
             rock('Flower heart',(top[0],h+.004,top[2]),(.006,.005,.006),'Pollen',i+11)
+    for i in range(2 if flowers else 4):
+        x=local.uniform(-.145,.15);z=local.uniform(-.018,.026)
+        h=local.uniform(.052,.086);dx=local.uniform(.012,.029);dz=local.uniform(-.014,.016)
+        top=(x+dx,h,z+dz)
+        tube('Bent sweet vernal grass',[(x,-.003,z),(x+.30*dx,h*.51,z+.30*dz),top],
+             [.0042,.0037,.0032],'Leaf dark',6)
+        for j in range(4):
+            t=j/4
+            root=(top[0]+t*.014,top[1]+t*.028,top[2]+t*.006)
+            leaf('Ripe vernal spikelet',root,(.66 if j%2 else 3.24)+i*.35,
+                 .012,.015-.003*t,.0058,'Ochre leaf' if j<2 else 'Pollen')
     return asset(key,'Flowering meadow shoulder' if flowers else 'Creeping thyme and grass shoulder',.0045,'foliage')
 
 
@@ -642,6 +830,7 @@ def meadow_shoulders():
         (bloom,.50,-.83,.12),(dry,.18,-.88,.05),(bloom,.02,.91,-.45),
         (bloom,.20,1.125,-1.23),(dry,-.20,1.10,.22),(dry,.81,.64,.40),
         (bloom,.78,.87,1.13),(dry,1.69,-.22,.38),(dry,-.07,-1.01,.6),
+        (dry,.39,.994,.17),(dry,.66,.98,-.25),(bloom,-.045,1.225,-.20),
     ]:
         y=profile(x,z) if -2<x<2 and -1<z<1 else outer_height(x,z)
         place(key,(x,y-.003,z),angle)
@@ -666,48 +855,100 @@ def hessian():
 
 
 def paint_ground():
-    """Continuous metre-space palette art over all grass grades and walking routes."""
+    """Paint the turf and trodden soil at their shared world-space scale."""
     n=1024
-    z,x=np.indices((n,n))
+    z,x=np.indices((n,n),dtype=np.float32)
     x=(x+.5)/n*11-6;z=(z+.5)/n*10-6
     g=np.random.default_rng(1910)
     freq=np.fft.fftfreq(n)*n
     spec=np.fft.fft2(g.normal(size=(n,n)))
     def octave(b):
         v=np.fft.ifft2(spec*np.exp(-(freq[:,None]**2+freq**2)/b**2)).real
-        return v/v.std()
-    wide,fleck,grain=octave(15),octave(52),octave(193)
-    ink=.58*wide+.34*fleck+.12*grain
-    lookup=np.array([[.38,.43,.14],[.44,.49,.15],[.50,.54,.17],[.55,.59,.19],[.61,.64,.22]])
-    field=np.interp(ink,[-1.6,-.65,0,.65,1.6],range(5))
-    field=.57*field+.43*np.round(field*1.5)/1.5
+        return (v/v.std()).astype(np.float32)
+    wide,fleck,grain=octave(10),octave(36),octave(107)
+    ink=.74*wide+.37*fleck+.12*grain
+    lookup=np.array([[.280,.377,.161],[.328,.438,.170],[.396,.493,.180],
+                     [.458,.545,.192],[.535,.588,.218]])
+    field=np.interp(ink,[-1.65,-.73,0,.76,1.65],range(5))
+    field=.73*field+.27*np.round(field*1.6)/1.6
     field=np.clip(field,0,4)
     index=np.floor(field).astype(int)
-    pigment=lookup[index]*(1-(field-index)[:,:,None])+lookup[np.minimum(index+1,4)]*(field-index)[:,:,None]
-    dist=np.full(x.shape,30.)
+    grass=lookup[index]*(1-(field-index)[:,:,None])+lookup[np.minimum(index+1,4)]*(field-index)[:,:,None]
+
+    def stamp(mask,cx,cz,rx,rz,angle,weight):
+        # A tapering mark is large enough to survive the editable surface's mip.
+        reach=max(rx,rz)*1.35
+        left=max(0,int((cx-reach+6)*n/11));right=min(n,int((cx+reach+6)*n/11)+1)
+        bottom=max(0,int((cz-reach+6)*n/10));top=min(n,int((cz+reach+6)*n/10)+1)
+        if left>=right or bottom>=top: return
+        dx=x[bottom:top,left:right]-cx;dz=z[bottom:top,left:right]-cz
+        along=(dx*cos(angle)+dz*sin(angle))/rx
+        across=(-dx*sin(angle)+dz*cos(angle))/rz
+        mark=np.clip(1-along*along-across*across*(1+.46*np.clip(along,-1,1)),0,1)
+        patch=mask[bottom:top,left:right]
+        np.maximum(patch,mark*weight,out=patch)
+
+    blades=np.zeros_like(x);thatch=np.zeros_like(x)
+    for j in range(1600):
+        cx,cz=(g.uniform(-2.15,2.4),g.uniform(-2.05,1.7)) if j<1050 else (g.uniform(-6,5),g.uniform(-6,4))
+        axis=.28*sin(3.5*cx+cz)+.41*cos(1.5*cx-2*cz)+g.uniform(-.73,.73)
+        for k in range(g.integers(3,7)):
+            angle=axis+g.uniform(-.83,.83);radius=g.uniform(.027,.069)
+            sx=cx+g.uniform(-.033,.033);sz=cz+g.uniform(-.038,.038)
+            stamp(blades if k%3 else thatch,sx+radius*.35*cos(angle),sz+radius*.35*sin(angle),
+                  radius,g.uniform(.009,.020),angle,g.uniform(.56,1))
+    grass+=blades[:,:,None]*np.array([.060,.058,.027])-thatch[:,:,None]*np.array([.041,.040,.018])
+
+    dist=np.full(x.shape,30.,dtype=np.float32)
     routes=[[(1.68,.90),(1.25,.40),(1.09,.10),(.98,-.20),(.78,-.43),(.58,-.64),(.58,-1.13)],
             [(1.09,.10),(.83,.04),(.49,-.02),(.18,.02),(-.15,.18),(-.13,.75)],
             [(.78,-.43),(1.03,-.37),(1.23,-.18),(1.44,-.09)]]
+    grit=np.zeros_like(x);clods=np.zeros_like(x)
     for curve in routes:
         for (a,b),(c,d) in zip(curve,curve[1:]):
-            t=np.clip(((x-a)*(c-a)+(z-b)*(d-b))/((c-a)**2+(d-b)**2),0,1)
-            dist=np.minimum(dist,np.hypot(x-a-t*(c-a),z-b-t*(d-b)))
-    dirt=np.clip((.085+.024*wide+.007*grain-dist)*150,0,1)[:,:,None]
-    pigment=pigment*(1-dirt)+(np.array([.70,.44,.255])+(fleck*.024+grain*.016)[:,:,None])*dirt
+            vx,vz=c-a,d-b;length=math.hypot(vx,vz)
+            t=np.clip(((x-a)*vx+(z-b)*vz)/length**2,0,1)
+            dist=np.minimum(dist,np.hypot(x-a-t*vx,z-b-t*vz))
+            for j in range(int(48*length)+1):
+                t=g.uniform(0,1);side=g.uniform(-.087,.087)
+                cx=a+t*vx-side*vz/length;cz=b+t*vz+side*vx/length
+                for k in range(g.integers(2,5)):
+                    stamp(grit if k%3 else clods,cx+g.uniform(-.022,.022),cz+g.uniform(-.022,.022),
+                          g.uniform(.011,.035),g.uniform(.008,.022),g.uniform(0,pi),g.uniform(.62,1))
+    width=.089+.014*wide+.010*fleck+.005*grain
+    dirt=np.clip((width+.021-dist)/.046,0,1)
+    wear=np.clip(1-dist/np.maximum(.045,width),0,1)
+    clay=np.clip(.49+.245*fleck+.10*grain+.24*wear,0,1)
+    soil=np.array([.413,.261,.160])+(np.array([.793,.535,.299])-[.413,.261,.160])*clay[:,:,None]
+    soil+=grit[:,:,None]*np.array([.135,.132,.095])-clods[:,:,None]*np.array([.119,.070,.037])
+    pigment=grass*(1-dirt[:,:,None])+soil*dirt[:,:,None]
     pigment+=.008*grain[:,:,None]
+
+    relief=(.0021*fleck+.00042*grain+.0042*blades-.0018*thatch)*(1-dirt)
+    relief+=(.0008*grain+.006*grit-.0038*clods-.003*wear)*dirt
+    dz,dx=np.gradient(relief,10/n,11/n)
+    normal=np.stack((-dx,-dz,np.ones_like(dx)),axis=-1)
+    normal/=np.linalg.norm(normal,axis=-1,keepdims=True)
+    roughness=np.clip((.81-.020*blades)*(1-dirt)+(.69-.105*wear+.10*clods+.039*grain)*dirt,.50,.91)
+
     patterned('Painted meadow',(.46,.50,.15),(.60,.63,.20))
-    m=mats['Painted meadow']
-    socket=m.node_tree.nodes['Principled BSDF'].inputs['Base Color']
-    socket.links[0].from_node.image=make_image('Meadow and ochre walking paths',pigment,True)
+    bs=mats['Painted meadow'].node_tree.nodes['Principled BSDF']
+    bs.inputs['Base Color'].links[0].from_node.image=make_image('Meadow and trodden clay',pigment,True)
+    bs.inputs['Roughness'].links[0].from_node.image=make_image('Grass and compacted soil roughness',roughness[:,:,None])
+    bs.inputs['Normal'].links[0].from_node.inputs['Color'].links[0].from_node.image=make_image('Grass blades, grit and clay relief',normal*.5+.5)
 
 
 def make_materials():
     tones={
         'Slate':( (.37,.38,.42),(.47,.49,.51)), 'Greywacke':((.43,.43,.44),(.55,.53,.50)),
         'Bluestone':((.34,.37,.43),(.46,.48,.53)), 'Pale grit':((.51,.49,.47),(.65,.62,.55)),
+        'Rosy slate':((.393,.345,.357),(.584,.524,.503)),
+        'Warm hewn stone':((.422,.38,.347),(.634,.575,.499)),
+        'Blue hewn stone':((.317,.327,.369),(.56,.53,.515)),
         'Mortar':((.27,.27,.30),(.37,.35,.36)), 'Meadow':((.48,.53,.18),(.62,.65,.22)),
         'Moss dark':((.29,.37,.13),(.43,.47,.18)), 'Moss':((.38,.45,.14),(.54,.57,.19)),
         'Sunlit turf':((.52,.57,.14),(.70,.69,.23)), 'Ochre earth':((.62,.37,.19),(.75,.50,.29)),
+        'Dry ochre clod':((.48,.30,.16),(.66,.43,.25)), 'Flint in clay':((.52,.43,.31),(.71,.61,.45)),
         'River gravel':((.31,.40,.34),(.47,.52,.39)), 'Loam':((.33,.24,.15),(.48,.33,.21)),
         'Honey stone':((.67,.53,.31),(.80,.66,.44)), 'Limewash':((.80,.68,.48),(.94,.84,.63)),
         'Copper clay':((.69,.32,.16),(.81,.40,.21)), 'Fired clay':((.57,.25,.12),(.73,.34,.16)),
@@ -722,9 +963,10 @@ def make_materials():
         'Lichen grey':((.51,.54,.40),(.64,.66,.54)), 'Lichen gold':((.56,.50,.28),(.69,.63,.36)),
         'Rose campion':((.72,.31,.36),(.92,.50,.48)),
         'Clematis':((.52,.31,.56),(.77,.49,.74)),
+        'Golden iris':((.58,.63,.115),(.83,.81,.21)), 'Iris green':((.37,.46,.11),(.63,.68,.20)),
         'Hessian':((.63,.44,.27),(.79,.59,.38))}
     for name,(low,high) in tones.items():
-        patterned(name,low,high,.39 if name=='Glazing' else .69 if name.startswith('Oak') else .80,
+        patterned(name,low,high,.39 if name=='Glazing' else .55 if name in ['Golden iris','Iris green'] else .69 if name.startswith('Oak') else .80,
                   name in ['Alder bark','Oak','Oak plank','Hessian'])
 
 
@@ -752,7 +994,7 @@ def reference(bag):
     water=bpy.data.materials.new('Initial reservoir • reference water')
     water.use_nodes=True
     bs=water.node_tree.nodes['Principled BSDF']
-    bs.inputs['Base Color'].default_value=(.025,.19,.145,1)
+    bs.inputs['Base Color'].default_value=(.012,.18,.13,1)
     bs.inputs['Roughness'].default_value=.095
     bs.inputs['Metallic'].default_value=.24
     bs.inputs['IOR'].default_value=1.333
@@ -786,13 +1028,13 @@ def reference(bag):
         node.image=bpy.data.images.load(str(env),check_existing=True);node.image.pack()
         sky.node_tree.links.new(node.outputs[0],bg.inputs[0])
     else: bg.inputs[0].default_value=(.61,.75,.83,1)
-    bg.inputs[1].default_value=.48
+    bg.inputs[1].default_value=.443
     lamp=bpy.data.lights.new('Afternoon through the copse','SUN')
-    lamp.energy=3.0;lamp.angle=.105;lamp.color=(1,.87,.69)
+    lamp.energy=SUN_ENERGY;lamp.angle=.113;lamp.color=SUN_COLOR
     ob=bpy.data.objects.new('Warm sun',lamp)
     sc.collection.objects.link(ob)
     ob.rotation_euler=(-xyz(SUN)).to_track_quat('-Z','Y').to_euler()
-    sc.render.engine='CYCLES';sc.cycles.device='CPU';sc.cycles.samples=8;sc.cycles.use_denoising=True
+    sc.render.engine='CYCLES';sc.cycles.device='CPU';sc.cycles.samples=20;sc.cycles.use_denoising=True
     sc.render.resolution_x=1120;sc.render.resolution_y=630;sc.render.resolution_percentage=100
     sc.render.threads_mode='FIXED';sc.render.threads=3
     sc.render.filepath=str(SCRATCH/'level-1-blender.png')
@@ -802,6 +1044,7 @@ def build():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.preferences.filepaths.save_version=0
     make_materials()
+    masonry_finishes()
     paint_ground()
     masonry()
     land()
@@ -825,6 +1068,11 @@ def build():
                   (-.15,-.99,.3),(.92,-1.10,1.2),(.08,-1.16,1.7)]:
         y=profile(x,z) if -2<x<2 and -1<z<1 else outer_height(x,z)
         place(stone,(x,y-.020,z),a)
+    # In the camera foreground the hill breaks into shallow bands of exposed
+    # slate. Sink the existing stone cluster to leave the grass and flowers above it.
+    for x,z,angle,sink in [(-.015,1.294,.74,.106),(.96,.873,1.1,.107)]:
+        y=profile(x,z) if z<1 else outer_height(x,z)
+        place(stone,(x,y-sink,z),angle)
     # Continuous, low, irregular banks around the depression leave its floor open.
     for k,(x,z) in enumerate([(.14,-.32),(.23,-.25),(.32,-.24),(.48,-.26),(.61,-.25),
                               (.65,-.35),(.66,-.48),(.65,-.60),(.59,-.71),(.45,-.70),
@@ -834,8 +1082,11 @@ def build():
     for j in range(11):
         x=.2+.38*(.5+.48*sin(j*2.31));z=-.47+.15*cos(j*3.07)
         rock('Damp gravel',(x,.149,z),(.037,.010,.030),'River gravel',j)
+    reedbed_fan(.22,-.728,.293,-.54,.245,1235)
+    reedbed_fan(.132,-.387,.294,-.30,.19,2532)
+    reedbed_fan(.62,-.233,.292,-.69,.20,6411)
     place(asset('pool-margin','Pebbled reedbed margin',.009,'stone'))
-    for x,z,a in [(.12,-.49,.5),(.28,-.72,1.4),(.66,-.53,2),(.53,-.22,2.3),(.72,.66,.5),
+    for x,z,a in [(.66,-.53,2),(.72,.66,.5),
                   (-.11,.92,1.0),(.11,1.04,1.6),(-1.34,-1.08,1.9),(-1.87,-1.1,.3),(-.07,-.88,.5),(.19,-1.19,2),
                   (1.23,-.79,1.6),(.88,-1.25,.3),(1.65,-.09,2.5),(1.1,1.05,2)]:
         y=profile(x,z) if -2<x<2 and -1<z<1 else outer_height(x,z)
@@ -848,7 +1099,7 @@ def build():
     meadow_shoulders()
     write(PUBLIC/'manifest.json',dict(collection=dict(id='dam-keeper',label='Dam Keeper'),
                                       assets=[a[2] for a in assets.values()]))
-    write(METADATA,dict(camera=CAMERA,sun=SUN,instances=placements))
+    write(METADATA,dict(camera=CAMERA,sun=SUN,sunColor=SUN_COLOR,sunEnergy=SUN_ENERGY,instances=placements))
     for p in placements: instance(p['asset'],p['origin'],p['yaw'])
     reference(bag)
     bpy.ops.wm.save_as_mainfile(filepath=str(SOURCE),compress=True)
@@ -862,3 +1113,6 @@ if __name__=='__main__':
     if '--model' not in opts:
         subprocess.run([bpy.app.binary_path,'--background','--python-exit-code','1','--python',
                         str(Path(__file__).with_name('bake_mesh_volume.py')),'--','--collection','dam-keeper'],check=True)
+        subprocess.run([bpy.app.binary_path,'--background','--python-exit-code','1','--python',
+                        str(Path(__file__).with_name('bake_surface_mapping.py')),'--','--collection','dam-keeper',
+                        '--asset','keeper-weir','--texture-size','128','--output-dir',str(SCRATCH/'surface-mapping'),'--publish'],check=True)

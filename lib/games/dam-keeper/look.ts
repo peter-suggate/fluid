@@ -10,7 +10,7 @@ export const damPresentation = {
   containerShell: "authored",
   presentationMode: "full-scene",
   camera: valley.camera,
-  renderProfile: { edgeAntialiasing: true, environmentRefinementDepth: 1, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off" },
+  renderProfile: { edgeAntialiasing: true, shadowBiasCells: .12, environmentRefinementDepth: 1, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off" },
 } satisfies Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode">;
 
 function villageNode({ asset, origin, yaw, surface }: typeof valley.instances[number], index: number): SceneryNode {
@@ -43,12 +43,15 @@ export function applyDamLook(scene: SceneDescription): void {
     ],
   };
   scene.surfaceStyle = "smooth";
-  scene.fluid = { ...scene.fluid, optics: { indexOfRefraction: 1.333, absorption_mInv: [1.72, .43, .61], roughness: .055 } };
+  scene.fluid = { ...scene.fluid, optics: { indexOfRefraction: 1.333,
+    absorption_mInv: [5.8, 2.35, 2.8], scatter: [.012, .19, .145],
+    roughness: .14, windRippleSlope: .024 } };
   const [x, y, z] = valley.sun;
+  const [red, green, blue] = valley.sunColor;
   scene.lighting = {
-    directional: { direction: [x!, y!, z!], colorLinear: [1, .87, .69], intensity: 3 },
-    environment: { skyCapture: "kloofendal", diffuseScale: .79, specularScale: 1,
-      lowerRadianceLinear: [.21, .19, .12], upperRadianceLinear: [.59, .72, .85], accentRadianceLinear: [.82, .65, .40] },
-    grade: { toneCurve: "agx", exposure: 1, whiteBalance: [1, 1, 1] },
+    directional: { direction: [x!, y!, z!], colorLinear: [red!, green!, blue!], intensity: valley.sunEnergy },
+    environment: { skyCapture: "kloofendal", diffuseScale: .64, specularScale: .69,
+      lowerRadianceLinear: [.20, .155, .12], upperRadianceLinear: [.49, .57, .69], accentRadianceLinear: [.84, .59, .36] },
+    grade: { toneCurve: "aces", exposure: 1.01, whiteBalance: [1.069, 1, .945] },
   };
 }

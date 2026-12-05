@@ -7,7 +7,7 @@
   "origin": [
     -0.19,
     -0.03,
-    -0.17
+    -0.18
   ],
   "dimensions": [
     40,
@@ -16,7 +16,7 @@
   ],
   "cellSize": 0.01,
   "bandWidth": 0.02,
-  "brickCount": 162,
+  "brickCount": 184,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -33,9 +33,9 @@
     {
       "name": "pea",
       "baseColorLinear": [
-        0.17144110798835754,
-        0.31398871541023254,
-        0.0382043719291687
+        0.20863686501979828,
+        0.30946892499923706,
+        0.061246052384376526
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -44,8 +44,8 @@
       "name": "flower",
       "baseColorLinear": [
         0.8307698965072632,
-        0.20863686501979828,
-        0.30946892499923706
+        0.26635560393333435,
+        0.35153260827064514
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -53,9 +53,9 @@
     {
       "name": "rose",
       "baseColorLinear": [
-        0.6172065734863281,
-        0.07818742096424103,
-        0.13013647496700287
+        0.6444796919822693,
+        0.13013647496700287,
+        0.18447498977184296
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -64,6 +64,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 91345,
-  "insideNodes": 2679
+  "uniqueNodes": 103225,
+  "insideNodes": 3647
 }

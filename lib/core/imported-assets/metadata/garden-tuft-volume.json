@@ -5,27 +5,57 @@
   "asset": "garden-tuft",
   "source": "garden-tuft.glb",
   "origin": [
-    -0.12,
-    -0.018000000000000002,
-    -0.138
+    -0.168,
+    -0.024,
+    -0.156
   ],
   "dimensions": [
-    48,
+    64,
     40,
-    56
+    64
   ],
   "cellSize": 0.006,
   "bandWidth": 0.012,
-  "brickCount": 111,
+  "brickCount": 162,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
     {
+      "name": "grass rib",
+      "baseColorLinear": [
+        0.34670406579971313,
+        0.3967552185058594,
+        0.09758734703063965
+      ],
+      "roughness": 0.8199999928474426,
+      "metallic": 0.0
+    },
+    {
+      "name": "pea",
+      "baseColorLinear": [
+        0.20863686501979828,
+        0.30946892499923706,
+        0.061246052384376526
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "grass straw",
+      "baseColorLinear": [
+        0.47353148460388184,
+        0.37123769521713257,
+        0.13563333451747894
+      ],
+      "roughness": 0.8700000047683716,
+      "metallic": 0.0
+    },
+    {
       "name": "young leaf",
       "baseColorLinear": [
-        0.30946892499923706,
-        0.4125426113605499,
-        0.05126945674419403
+        0.34670406579971313,
+        0.4019777774810791,
+        0.07818742096424103
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -33,19 +63,9 @@
     {
       "name": "moss",
       "baseColorLinear": [
-        0.20507873594760895,
-        0.27049779891967773,
-        0.026241222396492958
-      ],
-      "roughness": 0.8299999833106995,
-      "metallic": 0.0
-    },
-    {
-      "name": "pea",
-      "baseColorLinear": [
-        0.17144110798835754,
-        0.31398871541023254,
-        0.0382043719291687
+        0.23839756846427917,
+        0.2746773064136505,
+        0.04970656707882881
       ],
       "roughness": 0.8299999833106995,
       "metallic": 0.0
@@ -54,6 +74,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 62873,
-  "insideNodes": 1729
+  "uniqueNodes": 91233,
+  "insideNodes": 4260
 }
