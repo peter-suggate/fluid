@@ -69,11 +69,15 @@ test("Draw and Carve produce exactly the strokes they did before Pen absorbed th
     at(10.3, 10.1)];
   const canonical = (v: unknown): string => JSON.stringify(v, (_k, x) => x && typeof x === "object" && !Array.isArray(x)
     ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : 1)) : x);
+  // Re-pinned after 6fd55367 (a ray in a cell-face plane walks both sides and keeps the nearer surface): the second
+  // leg's straight-down rays sit on x and z face planes (x = 28, 27, ...), and the old reader put sample 40's draw at
+  // [27, 9, 20], inside the step (solid to y 10), where the new one puts it on the step's top, [28, 10, 20]; the strokes
+  // after it follow. Draw/Carve and Alt stay mirror images.
   const golden: Record<string, string> = {
-    "1/0/false": "8a0e00c2cef72c69:65", "1/0/true": "7451022b533645b8:63", "1/1/false": "7451022b533645b8:63", "1/1/true": "8a0e00c2cef72c69:65",
+    "1/0/false": "70ffd0631842d4fc:61", "1/0/true": "e893431380f5bd09:58", "1/1/false": "e893431380f5bd09:58", "1/1/true": "70ffd0631842d4fc:61",
     "2/0/false": "3dbde67c38027302:191", "2/0/true": "3e1f6bbb6d561014:191", "2/1/false": "3e1f6bbb6d561014:191", "2/1/true": "3dbde67c38027302:191",
-    "5/0/false": "a0a1c3b7b63fdbb0:201", "5/0/true": "a32f7b5a1bfd9c47:191", "5/1/false": "a32f7b5a1bfd9c47:191", "5/1/true": "a0a1c3b7b63fdbb0:201",
-    "9/0/false": "ec62e4696cd9abd6:202", "9/0/true": "e96b98e2e459e777:192", "9/1/false": "e96b98e2e459e777:192", "9/1/true": "ec62e4696cd9abd6:202",
+    "5/0/false": "0a57f332b9eef8ce:202", "5/0/true": "a32f7b5a1bfd9c47:191", "5/1/false": "a32f7b5a1bfd9c47:191", "5/1/true": "0a57f332b9eef8ce:202",
+    "9/0/false": "b8fff81e5321b19d:211", "9/0/true": "69a1594d93af61f4:190", "9/1/false": "69a1594d93af61f4:190", "9/1/true": "b8fff81e5321b19d:211",
   };
   for (const size of [1, 2, 5, 9]) for (const operation of [0, 1]) for (const invert of [false, true]) {
     const gesture = penTool.begin({ scene: base, ray: path[0]!, values: toolValues(penTool, { size, operation, material: 4 }), invert })!;
