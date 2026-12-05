@@ -5,6 +5,7 @@ import { seaweedShaderLibrary } from "../../../core/seaweed-render";
 import { rubberDuckShaderLibrary } from "../../../core/rubber-duck-render";
 import { paddleboatShaderLibrary } from "../../../core/paddleboat-render";
 import { sampledSurfaceTexturesWGSL } from "../materials/sampled-surface-textures.wgsl";
+import { sampledBodyFinishWGSL } from "../materials/sampled-body-finish.wgsl";
 import { SVO_SCULPT_CUT_ARENA_WORDS, SVO_SCULPT_MATERIAL_OFFSET, svoSculptCutsWGSL } from "../scene-publication/svo-sculpt-cuts";
 import { robotShaderLibrary } from '../../../interaction/features/robot/render';
 import { importedSurfaceCsgWGSL } from "../primary-visibility/imported-surface-csg.wgsl";
@@ -5624,7 +5625,26 @@ fn drySampledImageSurface(owner:u32,position:vec3f)->SampledImageSurface{
   if(result.valid!=0u){result.normal=svoQuaternionRotate(record.orientation,result.normal);}
   return result;
 }
+${sampledBodyFinishWGSL}
+// A sampled-volume body's authored finish (sampled-body-finish.wgsl.ts) at an accepted hit, world frame: the same
+// attributes static scenery shows for its asset, moved by the body's pose. A body hit carries the split marker
+// (traced and lit raster hits) or only its owner with rigid motion (prepass hits). Not valid for any other hit, a
+// body with an explicit finish or no finish tables: those keep the body's own shading.
+fn drySampledBodyFinish(hit:DryHit,position:vec3f)->SampledBodyFinish{
+  var index=hit.ownerId;
+  if((hit.materialId&0x80000000u)!=0u){index=hit.materialId&0x7fffffffu;}else if(hit.motionKind!=DRY_GBUFFER_MOTION_RIGID){return SampledBodyFinish();}
+  let bodyCount=${experiments.rigidBodiesAbsent ? "0u" : `min(u32(round(max(uniforms.options.z,0.0))),${GPU_RIGID_BODY_CAPACITY}u)`};
+  if(index>=bodyCount){return SampledBodyFinish();}
+  let body=bodies[index];if(i32(round(body.halfSizeShape.w))!=${SAMPLED_VOLUME_RENDER_TAG}){return SampledBodyFinish();}
+  if(textureLoad(rigidSurfaceCuts,vec2i(i32(index),0),0).z>0.0){return SampledBodyFinish();}
+  let textured=(dry.materialPublication.w&${SVO_DRY_VISIBILITY_FLAGS.surfaceTextures}u)!=0u;
+  let footprint=max(1e-6,2.0*distance(position,uniforms.cameraPosition.xyz)*cameraTanHalfFov()/max(uniforms.viewport.y,1.0));
+  var finish=sampledBodyImageSurface(index,qinvWxyz(body.orientation,position-body.positionRadius.xyz),qinvWxyz(body.orientation,hit.normal),footprint,textured);
+  if(finish.valid!=0u){finish.normal=qrotWxyz(body.orientation,finish.normal);}
+  return finish;
+}
 fn dryImageSurfaceNormal(hit:DryHit,position:vec3f)->vec3f{
+  if(hit.motionKind==DRY_GBUFFER_MOTION_RIGID){let finish=drySampledBodyFinish(hit,position);return select(hit.normal,finish.normal,finish.textured!=0u);}
   if(!drySampledMaterial(hit.materialId)){return hit.normal;}
   let image=drySampledImageSurface(hit.ownerId,position);
   return select(hit.normal,image.normal,image.valid!=0u);
@@ -5650,7 +5670,13 @@ fn dryEvaluateSurfaceMaterial(hit:DryHit,position:vec3f)->DrySurfaceMaterial {
     let pin=1.0-smoothstep(.006-footprint,.006+footprint,abs(phase-.092));
     base=mix(base,vec3f(.82,.65,.36),max(broad,pin)*.91);
   }
-  if(!useBaseOverride&&(material.identity.w&SVO_MATERIAL_FLAG_SAMPLED_VOLUME)!=0u){
+  let bodyFinish=drySampledBodyFinish(hit,position);
+  if(bodyFinish.valid!=0u){
+    // The asset's authored finish replaces the body's single colour (sampled-body-finish.wgsl.ts); the palette's
+    // dielectric response (F0 0.04, full specular) is scenery's for the same asset.
+    useBaseOverride=false;base=bodyFinish.base;roughness=bodyFinish.roughness;metallic=bodyFinish.metallic;emission=vec3f(0.0);specularF0=vec3f(0.04);specularWeight=1.0;
+    if(bodyFinish.textured!=0u){shadingNormal=bodyFinish.normal;}
+  }else if(!useBaseOverride&&(material.identity.w&SVO_MATERIAL_FLAG_SAMPLED_VOLUME)!=0u){
     let sampled=drySampledSurfacePbr(hit.ownerId,position);
     if(sampled.weight>0.0){base=sampled.baseColor;roughness=sampled.roughness;emission=sampled.emissive;metallic=sampled.metallic;specularF0=sampled.specularF0;specularWeight=sampled.specularWeight;}
     let image=drySampledImageSurface(hit.ownerId,position);

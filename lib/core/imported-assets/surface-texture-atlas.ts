@@ -9,9 +9,19 @@ export interface SurfaceTextureAtlas {
  * keep their native dimensions in the upper-left of each layer; periodic
  * sampling uses those dimensions, so differently sized images never bleed. */
 export function meshSurfaceTextureAtlas(assets: Iterable<string>): SurfaceTextureAtlas | undefined {
-  const mappings=[...new Set(assets)].flatMap(id=>{
+  return sceneSurfaceTextureAtlas(assets);
+}
+/**
+ * A scene's atlas: the static scenery's images (`meshSurfaceTextureAtlas`, whose layer offsets field-program packing
+ * assumes), then `tail`, the moving sampled bodies' images (`sampledBodySurfaceTextures`, lib/core/sampled-body-gpu.ts:
+ * they are found counted back from the atlas's end). `previous` comes back unchanged when it holds the same images in
+ * the same order, so a publication that changed nothing here keeps its atlas (and the renderer its texture).
+ */
+export function sceneSurfaceTextureAtlas(assets: Iterable<string>, tail: readonly SurfaceMapping[] = [], previous?: SurfaceTextureAtlas): SurfaceTextureAtlas | undefined {
+  const mappings=[...[...new Set(assets)].flatMap(id=>{
     const mapping=meshAssetVolume(id).surfaceMapping; return mapping ? [mapping] : [];
-  });
+  }), ...tail];
+  if(previous && previous.mappings.length===mappings.length && previous.mappings.every((m,i)=>m===mappings[i])) return previous;
   if(!mappings.length) return undefined;
   return {mappings,width:Math.max(...mappings.map(m=>m.header.textureWidth)),
     height:Math.max(...mappings.map(m=>m.header.textureHeight)),

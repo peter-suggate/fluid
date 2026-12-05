@@ -1,4 +1,5 @@
-import type { MeshVolume } from "./imported-assets/mesh-volume";
+import type { MeshVolume, MeshVolumeMaterial } from "./imported-assets/mesh-volume";
+import type { SurfaceMapping } from "./imported-assets/surface-mapping";
 import type { Quaternion, Vec3 } from "./model";
 import { applySolidBoxCuts, validateSolidBoxCuts, type SolidBoxCut } from "./solid-cuts";
 import { convexHullVertices, type HullPoint } from "./convex-hull";
@@ -45,6 +46,16 @@ export interface SampledBodyMass {
 
 /** What a query reads: the visible surface (picking, the raster) or the collision body (the surface and its shell). */
 export type SampledBodyField = "surface" | "body";
+/** `SampledBodyGeometry.surfaceFinish`: the authored finish's GPU tables (floats; see there). */
+export interface SampledBodyFinishTables {
+  readonly nodes: Float32Array;
+  readonly mappings: Float32Array;
+  readonly materials: Float32Array;
+  readonly mappingCount: number;
+  readonly materialCount: number;
+  /** The surface texture layers the asset's images take. */
+  readonly textureLayers: number;
+}
 export interface SampledBodyHit { readonly t: number; readonly point: Vec3; readonly normal: Vec3 }
 export interface SampledBodyProxyBox { readonly center_m: Vec3; readonly halfExtents_m: Vec3; readonly density_kg_m3: number }
 
@@ -143,11 +154,18 @@ export class SampledBodyGeometry {
   private readonly assetCell: number;
   private readonly assetDims: V3;
   private readonly band: number;
+  private readonly assetMaterials: readonly MeshVolumeMaterial[];
   private supportCache?: { points: Float32Array; pad: number; bounding: number; renderHalf: V3 };
   private fluidCache?: Float32Array;
   private skipCache?: Float32Array;
+  /** The asset's surface mapping companion (FVM: per-node UV charts and the texture atlas), when it has one. */
+  readonly surfaceMapping?: SurfaceMapping;
+  /** Per node, in `assetBricks.nodes` order, the asset's own material id (0 air): kept only beside a surface mapping,
+   * for the finish of nodes no chart covers. */
+  private readonly nodeMaterials?: Uint8Array | Uint16Array;
+  private finishCache?: SampledBodyFinishTables;
 
-  constructor(spec: SampledBodySpec, volume: Pick<MeshVolume, "header" | "bricks">) {
+  constructor(spec: SampledBodySpec, volume: Pick<MeshVolume, "header" | "bricks"> & Partial<Pick<MeshVolume, "surfaceMapping">>) {
     validateSampledBodySpec(spec);
     if (volume.header.asset !== spec.asset) throw new Error(`Sampled body ${spec.asset}: the volume is ${volume.header.asset}`);
     const exclude = new Set<number>();
@@ -159,10 +177,19 @@ export class SampledBodyGeometry {
     this.spec = spec;
     const h = volume.header;
     this.assetOrigin = [...h.origin] as V3; this.assetCell = h.cellSize; this.assetDims = [...h.dimensions] as V3; this.band = h.bandWidth;
+    this.assetMaterials = h.materials;
     this.brickDims = h.dimensions.map(v => v / 8) as V3;
     this.brickIndex = new Int32Array(this.brickDims[0] * this.brickDims[1] * this.brickDims[2]).fill(-1);
     this.nodes = [];
+    const mapping = volume.surfaceMapping;
+    if (mapping) {
+      if (mapping.header.asset !== spec.asset || mapping.header.brickCount !== volume.bricks.size || mapping.nodes.length !== 2 * 729 * volume.bricks.size)
+        throw new Error(`Sampled body ${spec.asset}: the surface mapping does not belong to this volume`);
+      this.surfaceMapping = mapping;
+      this.nodeMaterials = h.materials.length < 256 ? new Uint8Array(729 * volume.bricks.size) : new Uint16Array(729 * volume.bricks.size);
+    }
     for (const brick of volume.bricks.values()) {
+      this.nodeMaterials?.set(brick.material, 729 * this.nodes.length);
       let distance = brick.distance;
       if (exclude.size && brick.material.some(m => exclude.has(m))) distance = Float32Array.from(distance, (d, n) => exclude.has(brick.material[n]!) ? h.bandWidth : d);
       const [bx, by, bz] = brick.origin.map(v => v / 8);
@@ -506,6 +533,61 @@ export class SampledBodyGeometry {
   get assetBricks(): { readonly index: Int32Array; readonly dims: readonly [number, number, number]; readonly nodes: readonly Float32Array[];
     readonly origin: readonly [number, number, number]; readonly cell: number; readonly band: number } {
     return { index: this.brickIndex, dims: this.brickDims, nodes: this.nodes, origin: this.assetOrigin, cell: this.assetCell, band: this.band };
+  }
+  /**
+   * The authored finish of the visible surface as GPU tables (sampled-body-gpu.ts packs them after the raster's), or
+   * undefined for an asset with no surface mapping. The same records static scenery reads from `packMeshAsset`, so a
+   * moving body shades as the asset does placed as scenery (lib/svo/features/materials/sampled-body-finish.wgsl.ts):
+   * - nodes: per node of `assetBricks.nodes`, its chart (a mapping record; 0 none) and the authored shading normal
+   *   (octahedral, 12 bits a component; -1 when the node has no chart and uses the traced normal);
+   * - mappings: per record three texels, the u row and the v row (taking asset metres relative to the asset's origin)
+   *   and the tangent (xyz) with w = ±(material + 1), the sign the bitangent's;
+   * - materials: per material four texels, the factor (rgb, roughness), the colour/normal layers (-1 none) with the
+   *   normal strength and metallic, the image size (width, height, mip levels) with the palette metallic, and the
+   *   palette colour and roughness (the FVX material of the same name: what static scenery shows without textures and
+   *   on a cut face).
+   * A node no chart covers takes a chart of its FVX material's palette (appended after the asset's records), so it
+   * still shows its authored material, as static scenery's palette fallback does; a node of an excluded material takes
+   * none (the body has no such surface).
+   */
+  surfaceFinish(): SampledBodyFinishTables | undefined {
+    const mapping = this.surfaceMapping, materials = this.nodeMaterials;
+    if (!mapping || !materials) return undefined;
+    if (this.finishCache) return this.finishCache;
+    const mh = mapping.header, palette = this.assetMaterials, fvm = mh.materials, M = fvm.length, N = mh.mappingCount, F = palette.length;
+    if (N + F >= 1 << 24) throw new Error(`Sampled body ${this.spec.asset}: ${N + F} surface charts exceed the finish tables' 2^24`);
+    const records = new Float32Array(mapping.mappings.buffer, mapping.mappings.byteOffset, mapping.mappings.length);
+    const out = new Float32Array(12 * (N + F)), origin = this.assetOrigin;
+    for (let m = 1; m < N; m++) {
+      const at = 16 * m, to = 12 * m;
+      for (const row of [0, 4]) {
+        out.set(records.subarray(at + row, at + row + 4), to + row);
+        out[to + row + 3] = records[at + row + 3]! + records[at + row]! * origin[0] + records[at + row + 1]! * origin[1] + records[at + row + 2]! * origin[2];
+      }
+      out.set(records.subarray(at + 8, at + 11), to + 8);
+      out[to + 11] = Math.sign(records[at + 11]!) * (mapping.mappings[at + 12]! + 1);
+    }
+    for (let k = 0; k < F; k++) out.set([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, M + k + 1], 12 * (N + k));
+    const table = new Float32Array(16 * (M + F)), layer = (v: number) => v === 0xffffffff ? -1 : v;
+    fvm.forEach((m, j) => {
+      const twin = palette.find(p => p.name === m.name);
+      table.set([...m.baseColorFactor, m.roughnessFactor, layer(m.colorRoughnessLayer), layer(m.normalLayer), m.normalStrength, m.metallicFactor,
+        mh.textureWidth, mh.textureHeight, mh.mipLevelCount, twin ? twin.metallic : m.metallicFactor,
+        ...(twin ? twin.baseColorLinear : m.baseColorFactor), twin ? twin.roughness : m.roughnessFactor], 16 * j);
+    });
+    palette.forEach((p, k) => table.set([...p.baseColorLinear, p.roughness, -1, -1, 1, p.metallic, 1, 1, 1, p.metallic, ...p.baseColorLinear, p.roughness], 16 * (M + k)));
+    // The materials the body leaves out (cloth, rigging) have no surface on it: their nodes take no chart.
+    const excluded = new Set((this.spec.exclude ?? []).map(name => palette.findIndex(p => p.name === name) + 1));
+    const count = materials.length, nodes = new Float32Array(2 * count), words = mapping.nodes;
+    for (let i = 0; i < count; i++) {
+      const chart = words[2 * i]!, material = materials[i]!;
+      if (excluded.has(material)) continue;
+      if (chart) {
+        const w = words[2 * i + 1]!;
+        nodes[2 * i] = chart; nodes[2 * i + 1] = Math.round((w & 65535) * 4095 / 65535) + 4096 * Math.round((w >>> 16) * 4095 / 65535);
+      } else if (material) { nodes[2 * i] = N + material - 1; nodes[2 * i + 1] = -1; }
+    }
+    return this.finishCache = { nodes, mappings: out, materials: table, mappingCount: N + F, materialCount: M + F, textureLayers: mh.textureLayerCount };
   }
   /** Per brick: a lower bound on the distance (body metres) from anywhere in an empty brick to any non-empty one. */
   brickSkip(): Float32Array {

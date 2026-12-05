@@ -1,4 +1,6 @@
-import { meshSurfaceTextureAtlas } from "../../../core/imported-assets/surface-texture-atlas";
+import { sceneSurfaceTextureAtlas } from "../../../core/imported-assets/surface-texture-atlas";
+import { sampledBodyGeometryReady, sampledBodySlot } from "../../../core/sampled-body";
+import { sampledBodySurfaceTextures } from "../../../core/sampled-body-gpu";
 import { sceneCellSizes_m } from "../../../core/scene-lattice-dimensions";
 import { packSvoSculptCuts } from "./svo-sculpt-cuts";
 import { classifySvoSculptInstances } from "./svo-sculpt-instances";
@@ -246,7 +248,13 @@ export function svoRenderScenePublication(
     && previous.scene.rigidBodies === scene.rigidBodies
     ? held.opaqueSurfaceOnly
     : publishOpaqueSurfaceCapability(scene, materialRecords, primitives.packedRecords);
+  // The moving sampled bodies' images follow the scenery's (sampled-body-gpu.ts); bodies whose geometry has not
+  // loaded yet have no finish to show.
+  const surfaceTextureAtlas = sceneSurfaceTextureAtlas(primitives.fieldPrograms.flatMap(p=>p.sampledVolume ? [p.sampledVolume.asset] : []),
+    sampledBodySurfaceTextures((scene.rigidBodies ?? []).flatMap(b => b.shape === "sampled-volume" && b.sampledVolume && sampledBodyGeometryReady(b.sampledVolume)
+      ? [sampledBodySlot(b.sampledVolume)] : [])), held?.surfaceTextureAtlas);
   const change: SvoRenderSceneChange = geometryMoved ? "geometry"
+    : surfaceTextureAtlas !== held.surfaceTextureAtlas ? "appearance"
     : materialRecords === held.materialRecords && lighting === previous.lighting && groundPlane === held.groundPlane
       && rasterAoContrast === held.rasterAoContrast
       && opaqueSurfaceOnly === held.opaqueSurfaceOnly && primitives.openShellOwnerId === held.skippedOwnerId ? "none" : "appearance";
@@ -254,8 +262,7 @@ export function svoRenderScenePublication(
     scene, worldRevision, baseMaterialRecords, catalog, primitives, terrainSurface, lighting, solidStamp, change,
     data: change === "none" ? held! : {
       voxelGeometryRevision: geometryMoved ? ((held?.voxelGeometryRevision ?? 0) % 0xffff_fffe) + 1 : held.voxelGeometryRevision,
-      surfaceTextureAtlas: previous?.primitives.fieldProgramBlocks === primitives.fieldProgramBlocks
-        ? held?.surfaceTextureAtlas : meshSurfaceTextureAtlas(primitives.fieldPrograms.flatMap(p=>p.sampledVolume ? [p.sampledVolume.asset] : [])),
+      surfaceTextureAtlas,
       primitiveRecords: primitives.packedRecords,
       primitiveCandidates: candidates,
       materialRecords,
