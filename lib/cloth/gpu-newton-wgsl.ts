@@ -110,6 +110,41 @@ export const CLOTH_CONTACT_LIN_ARGS = { group: 1, binding: 0 } as const;
 /** Records per item: an entry ('factorized'), a partner term ('blocks'). */
 export const CLOTH_CONTACT_LIN_RECORDS = { factorized: 6, blocks: 2 } as const;
 
+/** pcgSolve's register cache of B_vf: the solve's first EXT_PCG_CACHE coupled frames (subgroup path). */
+const EXT_PCG_CACHE = 4;
+const EXT_PCG_CACHE_DECL = (() => {
+  let out = `var extCached = 0u; var extBits = extM.x;`;
+  for (let k = 0; k < EXT_PCG_CACHE; k++) out += `
+  let extF${k} = select(0xffffffffu, firstTrailingBit(extBits), extBits != 0u); extCached |= extBits & (~extBits + 1u); extBits &= extBits - 1u;
+  var extB${k} = ExtBlock(vec4f(0.0), vec4f(0.0), vec3f(0.0));
+  if (extF${k} != 0xffffffffu && own && !nwPinned(v)) { extB${k} = extBlock(extF${k}, v, pos(v)); }`;
+  return out;
+})();
+/** One group (EXT_PCG_CACHE <= sgn / 2): each cached frame's two sums, one barrier, every lane's partials, one barrier. */
+const EXT_PCG_CACHE_STEP = (() => {
+  let sums = '', apply = '';
+  for (let k = 0; k < EXT_PCG_CACHE; k++) {
+    sums += `
+      if (extF${k} != 0xffffffffu) {
+        let t = extBlockT(extB${k}, u);
+        let s0 = subgroupAdd(vec4f(t.l, t.a.x)); let s1 = subgroupAdd(vec4f(t.a.yz, 0.0, 0.0));
+        if (sgl == 0u) { pcgRed[${2 * k}u * extS + lane / sgn] = s0; pcgRed[${2 * k + 1}u * extS + lane / sgn] = s1; }
+      }`;
+    apply += `
+      if (extF${k} != 0xffffffffu) {
+        var y0 = vec4f(0.0); var y1 = vec4f(0.0);
+        for (var q = 0u; q < extS; q++) { y0 += pcgRed[${2 * k}u * extS + q]; y1 += pcgRed[${2 * k + 1}u * extS + q]; }
+        lr += extBlockApply(extB${k}, extInverse(extF${k}, ExtTwist(y0.xyz, vec3f(y0.w, y1.xy))));
+      }`;
+  }
+  return `if (extCached != 0u) {${sums}
+      workgroupBarrier();
+      var lr = vec3f(0.0);${apply}
+      if (own && !nwPinned(v)) { w -= PROJECT_LR; }
+      workgroupBarrier();
+    }`;
+})();
+
 export function clothNewtonWGSL(binding: number, workgroup: number, contact: boolean, pcg: ClothPCGLayout, subgroups = false, trustRegion = false, activeSet = true, verifies = false, proximity = false, external = false): string {
   // The external terms (external-wgsl.ts) enter the line search's per-vertex trial energy; the trust region's model reads none.
   if (external && trustRegion) throw new Error('Cloth external terms take the line-search Newton (the hybrid trust region is unsupported)');
@@ -755,7 +790,10 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
     if (P.ext.z != 0u) { for (var f = 0u; f < P.ext.y; f++) { if (extDynamic(f) && extUnsettled(f)) { still = 1u; } } }
     extMask = vec2u(atomicLoad(&extMaskA), still);
   }
-  let extM = workgroupUniformLoad(&extMask);` : ''}
+  let extM = workgroupUniformLoad(&extMask);${subgroups ? `
+  // The solve's first ${EXT_PCG_CACHE} coupled frames (uniform) and this row's B_vf of each, fixed over the solve: the
+  // low-rank product reads them from registers instead of re-evaluating the attachment and the contact every iteration.
+  ${EXT_PCG_CACHE_DECL}` : ''}` : ''}
   for (var i = 0u; i <= cap; i++) {
     if (i > 0u) {
       // gamma = r.u, delta = w.u of iteration i - 1 (pcgRed[0] after the reduction below), uniform.
@@ -806,7 +844,42 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
     }${external ? `
     // The Schur complement's low-rank product: w_v -= B_vf C_f^-1 y_f, y_f = sum_j B_jf^T u_j over the coupled
     // dynamic frames (projected as the row's other terms are; a pinned row has u = 0 and takes none).
-    for (var f = 0u; f < ${CLOTH_EXT_FRAMES}u; f++) {
+    ${subgroups ? `// With subgroups: the coupled frames in groups of sgn / 2 (their 2 sgn / 2 PCG_PATCH / sgn partials fill pcgRed),
+    // each group's sums one subgroupAdd per word, every lane then adding the subgroups' partials: two barriers a group
+    // (one group holds 16 frames at sgn 32) where the tree took ten barriers a sum, two sums a frame.
+    let extS = PCG_PATCH / sgn; let extG = max(sgn / 2u, 1u);
+    ${EXT_PCG_CACHE_STEP.replace('PROJECT_LR', contact ? 'nwProjectP(v, lr)' : 'lr')}
+    // Frames past the cache (rare): B_vf evaluated in place.
+    var extRest = extM.x & ~extCached;
+    loop {
+      if (extRest == 0u) { break; }
+      var group = 0u; var take = 0u;
+      while (extRest != 0u && take < extG) { group |= extRest & (~extRest + 1u); extRest &= extRest - 1u; take++; }
+      var k = 0u;
+      for (var b = group; b != 0u; b &= b - 1u) {
+        let f = firstTrailingBit(b);
+        var t = ExtTwist(vec3f(0.0), vec3f(0.0));
+        if (own && !nwPinned(v)) { t = extCoupleT(f, v, pos(v), u); }
+        let s0 = subgroupAdd(vec4f(t.l, t.a.x)); let s1 = subgroupAdd(vec4f(t.a.yz, 0.0, 0.0));
+        if (sgl == 0u) { pcgRed[2u * k * extS + lane / sgn] = s0; pcgRed[(2u * k + 1u) * extS + lane / sgn] = s1; }
+        k++;
+      }
+      workgroupBarrier();
+      k = 0u;
+      for (var b = group; b != 0u; b &= b - 1u) {
+        let f = firstTrailingBit(b);
+        var y0 = vec4f(0.0); var y1 = vec4f(0.0);
+        for (var q = 0u; q < extS; q++) { y0 += pcgRed[2u * k * extS + q]; y1 += pcgRed[(2u * k + 1u) * extS + q]; }
+        if (own && !nwPinned(v)) {
+          let z = extInverse(f, ExtTwist(y0.xyz, vec3f(y0.w, y1.xy)));
+          let lr = -extCouple(f, v, pos(v), z);
+          w += ${contact ? 'nwProjectP(v, lr)' : 'lr'};
+        }
+        k++;
+      }
+      // pcgRed is reused (the next group, the solve's reduction) only after every lane has read it.
+      workgroupBarrier();
+    }` : `for (var f = 0u; f < ${CLOTH_EXT_FRAMES}u; f++) {
       if ((extM.x & (1u << f)) == 0u) { continue; }
       var t = ExtTwist(vec3f(0.0), vec3f(0.0));
       if (own && !nwPinned(v)) { t = extCoupleT(f, v, pos(v), u); }
@@ -824,7 +897,7 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
         let lr = -extCouple(f, v, pos(v), z);
         w += ${contact ? 'nwProjectP(v, lr)' : 'lr'};
       }
-    }` : ''}
+    }`}` : ''}
     // The reduction's barriers also order this iteration's reads of the staged u before the next one overwrites it;
     // pcgOut is read after the next iteration's uniform load (a barrier).
     ${reduce(`vec4f(dot(r, u), dot(w, u), select(0.0, dot(r, r), i == 0u), select(0.0, f32(own && nw[nseg(${S.g}u, v)].w > 1.0), i == 0u))`)}

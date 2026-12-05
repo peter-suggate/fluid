@@ -145,23 +145,26 @@ fn extAttachAt(v: u32, alpha: f32) -> vec4f {
   return vec4f(qRot(o.q, a.xyz) + o.p, a.w * referenceStiffness(v));
 }
 fn extAttach(v: u32) -> vec4f { return extAttachAt(v, 0.0); }
-// The coupling block B_vf (the joint Hessian's cloth-body block of vertex v and frame f, at the end pose) applied to
-// a body twist z: contact -kc n (n.z_l + (r x n).z_a) about the contact point; attachment k (-z_l + r x z_a) about
-// the target. B_vf^T u is extCoupleT.
-fn extCouple(f: u32, v: u32, x: vec3f, z: ExtTwist) -> vec3f {
-  var out = vec3f(0.0); let c = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
-  if (extAttachFrame(v) == f + 1u) { let at = extAttach(v); out += at.w * (cross(at.xyz - c, z.a) - z.l); }
+// The coupling block B_vf (the joint Hessian's cloth-body block of vertex v and frame f, at the end pose): applied to
+// a body twist z, contact -kc n (n.z_l + (r x n).z_a) about the contact point and attachment k (-z_l + r x z_a) about
+// the target (extBlockApply, extCouple); B_vf^T u is extBlockT (extCoupleT). In parts: the attachment's arm from the
+// frame's centre and stiffness (a; w 0: none), the contact normal and stiffness (n; w 0: none) and the contact point's
+// arm crossed with n (r). Fixed over a solve (the iterate and the end poses hold), so pcgSolve caches it per row.
+struct ExtBlock { a: vec4f, n: vec4f, r: vec3f }
+fn extBlock(f: u32, v: u32, x: vec3f) -> ExtBlock {
+  var b = ExtBlock(vec4f(0.0), vec4f(0.0), vec3f(0.0)); let c = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
+  if (extAttachFrame(v) == f + 1u) { let at = extAttach(v); b.a = vec4f(at.xyz - c, at.w); }
   let ct = extContactAt(f, x);
-  if (ct.w > 0.0) { let n = ct.xyz; let rn = cross(x - (P.extK.y - ct.w) * n - c, n); out -= P.extK.x * (dot(n, z.l) + dot(rn, z.a)) * n; }
-  return out;
+  if (ct.w > 0.0) { let n = ct.xyz; b.n = vec4f(n, P.extK.x); b.r = cross(x - (P.extK.y - ct.w) * n - c, n); }
+  return b;
 }
-fn extCoupleT(f: u32, v: u32, x: vec3f, u: vec3f) -> ExtTwist {
-  var out = ExtTwist(vec3f(0.0), vec3f(0.0)); let c = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
-  if (extAttachFrame(v) == f + 1u) { let at = extAttach(v); out.l -= at.w * u; out.a -= at.w * cross(at.xyz - c, u); }
-  let ct = extContactAt(f, x);
-  if (ct.w > 0.0) { let n = ct.xyz; let rn = cross(x - (P.extK.y - ct.w) * n - c, n); let s = P.extK.x * dot(n, u); out.l -= s * n; out.a -= s * rn; }
-  return out;
+fn extBlockApply(b: ExtBlock, z: ExtTwist) -> vec3f { return b.a.w * (cross(b.a.xyz, z.a) - z.l) - b.n.w * (dot(b.n.xyz, z.l) + dot(b.r, z.a)) * b.n.xyz; }
+fn extBlockT(b: ExtBlock, u: vec3f) -> ExtTwist {
+  let s = b.n.w * dot(b.n.xyz, u);
+  return ExtTwist(-b.a.w * u - s * b.n.xyz, -b.a.w * cross(b.a.xyz, u) - s * b.r);
 }
+fn extCouple(f: u32, v: u32, x: vec3f, z: ExtTwist) -> vec3f { return extBlockApply(extBlock(f, v, x), z); }
+fn extCoupleT(f: u32, v: u32, x: vec3f, u: vec3f) -> ExtTwist { return extBlockT(extBlock(f, v, x), u); }
 // Whether vertex v couples to frame f (attached to it, or touching its shape).
 fn extCouples(f: u32, v: u32, x: vec3f) -> bool { return extAttachFrame(v) == f + 1u || extContactAt(f, x).w > 0.0; }
 // C_f^-1 z (extBodyPrep's inverse; zero for a kinematic frame).

@@ -142,9 +142,30 @@ GPU healthy since the reboot: every run passed the guard (no rc 76/77/78, no 000
     the lift, and the hem flung it out past a pole (y 0.74 at 4 m/s).
   - Lift check: the old `y > 0.45` sat inside the free duck's bob (0.424 to 0.462). The test now requires the
     lifted duck's bottom to end above the highest point the free duck's top reaches over the last second.
-- **Frame cost: the net costs about 10.5 ms.** The probe's median frame is 17.2 ms with the net and 6.7 ms
-  without it, and the net has only 168 vertices. Next: stage timing with `DUCK_NET_PROBE_TIMING=1` (added to the
-  probe; it prints `info.clothPerformance`).
+- Net cost, attributed (cloth stage timing, `DUCK_NET_PROBE_TIMING=1`). One 168-vertex step took 12.45 ms of GPU
+  time:
+  - PCG 4.13 ms;
+  - detection 3.87 ms;
+  - line search 0.85 ms;
+  - other 0.85 ms;
+  - assembly 0.72 ms.
+  - Fixed: the probe requests the product's device features. Without subgroups it timed tree reductions the game
+    never runs.
+  - Fixed: the joint step's body sums run in one subgroup pass per group of coupled frames, 2 barriers per
+    iteration where the trees took about 60, and each row caches its B_vf for the solve. PCG went to about 2.3 to
+    2.7 ms.
+  - Probe in exclusive timing mode: the net's frame is **15.3 ms (was 17.2)** and the plain frame is 6.6 ms. This
+    is the step only, with no render.
+  - Left: detection is about 3 to 4.5 ms of launch overhead. About 18 OGC rounds per step (the mandatory round with
+    9 redo slots, and two rounds after each of the 4 Newton iterations) at about 30 kernels a round is about 550
+    launches, nearly all empty, at about 7 µs each. The grid broadphase (about 11 kernels) made no difference in
+    exclusive timing.
+  - Left: PCG conditioning. Uncapped, it takes about 130 iterations per solve (521 over 4) to reach 1e-3, at about
+    13 µs per iteration in one workgroup; the cap of 40 always truncates.
+- **Open, correctness: the hem pinch still ejects the duck.** With the product's device features the current
+  differs: the duck stalls at the trough's upstream hem near a pole (x -0.09, z -0.10) when the lift starts, and
+  it leaves at 13 m/s between steps 141 and 144. The poles move at under 0.9 m/s, so this is solver energy. The
+  probe's lift check is relative and passed regardless. It needs a "duck ends inside the net" check. Diagnosing.
 - Voxel-collision boundary (scenes request 2): see "Answers to the scenes agent".
 
 Working around other lanes' work in progress: lane B's uncommitted `scene-shape.ts` WGSL fails pipeline creation in
@@ -169,7 +190,8 @@ uncommitted change.
 
 ## Resume list
 
-1. Attribute and cut the net's ~10.5 ms (stage timing first). The whole-frame target is 16.7 ms.
+1. The hem-pinch ejection (correctness), then the net's remaining cost: detection rounds and PCG conditioning
+   (direct banded solve priced at about 0.5 to 1 ms per Newton iteration). The whole-frame target is 16.7 ms.
 2. Play each level once (60-step probe first, then one round). Re-measure pools from `H.PEAK_PARTICLES`; `scene.ts`
    POOLS is an estimate of 262144 particles.
 3. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms).

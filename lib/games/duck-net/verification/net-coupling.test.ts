@@ -20,6 +20,7 @@ import { gameEntity } from '../../kit';
 import { netKind, poleKind } from '../net';
 import { duckKind } from '../duck';
 import { netClothDocument } from '../net-cloth';
+import type { ClothPerformanceSample } from '../../../cloth/stage-timing';
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
 const STEPS = Number(process.env.DUCK_NET_PROBE_STEPS ?? 156);
@@ -65,6 +66,7 @@ async function run(withNet: boolean) {
   const { interactionScene } = await import('../../../interaction/adapters/scene');
   const { SceneInteractionHost } = await import('../../../interaction/runtime/host');
   const { composeSceneCloth } = await import('../../../cloth/system');
+  const { fluidExecutionDeviceFeatures } = await import('../../../core/gpu-startup');
   await import('../../../methods/index');
   const method = getMethod('uniform-narrow-band-flip'), scene = createNetProbeScene(withNet), derived = interactionScene(scene);
   const values = resolveMethodValues(method, 'balanced', { ...method.appDefaults, engine: 'brick', timeStep: 'scene', rigidCoupling: 'on' });
@@ -73,6 +75,7 @@ async function run(withNet: boolean) {
   // DUCK_NET_PROBE_TIMING=1: the cloth's stage timing (pass timestamps, sampled every few frames; measurement only).
   const timing = withNet && !!process.env.DUCK_NET_PROBE_TIMING;
   if (timing) (await import('../../../core/stores/performance-instrumentation-store')).usePerformanceInstrumentationStore.setState({ enabled: true });
+  const samples: ClothPerformanceSample[] = [];
   await withUniformDevice(`duck net probe ${withNet}`, async device => {
     const base = await method.createSolverAsync!(device, derived, 'balanced', values, undefined, () => {});
     await base.waitForSimulationReady?.();
@@ -92,15 +95,25 @@ async function run(withNet: boolean) {
         const every = Number(process.env.DUCK_NET_PROBE_LOG ?? 0);
         if (every && k % every === 0) console.log(k, JSON.stringify(bodies.map(b => [b.entityId, ...[b.transform.position_m, b.linearVelocity_m_s].flatMap(v => [v.x, v.y, v.z].map(c => +c.toFixed(3)))])));
         if (solver.info.simulationFailure) { out.failure = solver.info.simulationFailure.message; break; }
+        const sample = timing ? solver.info.clothPerformance : undefined;
+        if (sample && sample.sampleId !== samples.at(-1)?.sampleId && !sample.unavailable) samples.push(sample);
         // Late in the dip (the autopilot dips over 0.5 to 2 s): the net and the water it samples.
         if (withNet && k === 108) out.dipped = { net: await read(), fluid: await (solver as unknown as { readClothFluid(id: string): Promise<Float32Array> }).readClothFluid('net') };
       }
       if (withNet) out.net = await read();
-      if (timing) console.log('cloth timing', JSON.stringify(solver.info.clothPerformance));
+      if (timing) {
+        // Medians over the sampled frames (one step each): the span (the frame's GPU time) and each stage.
+        const med = (a: number[]) => median(a.length ? a : [NaN]), stages: Record<string, number> = {};
+        for (const id of new Set(samples.flatMap(x => x.stages.map(st => st.id)))) stages[id] = +med(samples.map(x => x.stages.find(st => st.id === id)?.duration_ms ?? 0)).toFixed(3);
+        console.log('cloth timing', JSON.stringify({ samples: samples.length, span_ms: +med(samples.map(x => x.span_ms)).toFixed(3), stages,
+          pcgIterations: med(samples.map(x => x.documents[0]?.convergence?.pcgIterations ?? NaN)) }));
+      }
       const end = host.getView().snapshot!.bodies.find(x => x.entityId === 'duck-1')!.transform;
       out.duckPose = { p: { ...end.position_m }, q: { ...end.orientation } };
     } finally { await host.dispose(); solver.destroy(); }
-  });
+  // The product's device features (subgroups, f16...; the helper keeps those the adapter has): the cloth's PCG
+  // reduces through subgroups there, so a probe without them would time a path the game never runs.
+  }, fluidExecutionDeviceFeatures({ has: () => true }));
   return out;
 }
 
