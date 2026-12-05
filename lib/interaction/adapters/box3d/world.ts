@@ -4,6 +4,7 @@ import type { RigidBodyDescription, SceneDescription, Vec3 } from '../../../core
 import { boundingRadius, initializeRigidBody, primitiveVolume, quaternionInverseRotate, quaternionMultiply, quaternionRotate, rigidSampledGeometry, type RigidBodyState } from '../../../core/rigid-body';
 import type { BodyCutHit, BodyCutShot } from '../../runtime/capabilities';
 import { cupWallThickness_m } from '../../../core/scene-shape';
+import { containerWallPlanes } from '../../../core/rigid-assembly-contact';
 import type { BodySnapshot, EntityRecord, FluidExchange, PhysicsCommand, TickIdentity } from '../../contracts';
 import { assertFiniteSnapshot, colliderOrientation, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
 import { compileSolidChunks, SolidCollisionCache } from '../solid-world/collision';
@@ -18,6 +19,8 @@ export class Box3DWorld {
   private shapeEntities = new Map<number, string>();
   private sensorPairs = new Map<string, Set<string>>();
   private chunks = new Map<string, { signature: string; body: B3Body }>();
+  /** The container's walls, floor and closed lid (containerWallPlanes) as static boxes, keyed by the container. */
+  private walls?: { key: string; bodies: B3Body[] };
   private collisionCache = new SolidCollisionCache();
   private disposed = false;
   private coverage = new Map<string, Vec3>();
@@ -130,7 +133,26 @@ export class Box3DWorld {
     for(const key of this.sensorPairs.keys())if(key.split('/').includes(entity.id))this.sensorPairs.delete(key);
   }
   private followsProceduralGround = false;
+  /** Rebuild the container's static walls where the container changed. Each plane is a box wholly outside it: its
+   * inner face lies on the plane, so a body resting flush against a wall starts in touch, not in overlap. */
+  private updateWalls(scene: SceneDescription) {
+    const c = scene.container, key = JSON.stringify([c.width_m, c.height_m, c.depth_m, c.top, c.walls, c.boundary]);
+    if (this.walls?.key === key) return;
+    const bodies: B3Body[] = [];
+    try {
+      // A body per box, at its centre: a native shape far from its body's origin loses precision.
+      for (const box of containerWallBoxes(c)) {
+        const body = this.world.createBody({ type: 'static', position: box.center }); bodies.push(body);
+        const handle = body.createBox({ halfExtents: box.half, offset: zero(), friction: .7 });
+        if (!handle.isValid()) { handle.delete(); throw new Error('Invalid container wall box'); }
+        handle.delete();
+      }
+    } catch (error) { for (const body of bodies) { body.destroy(); body.delete(); } throw error; }
+    for (const body of this.walls?.bodies ?? []) { body.destroy(); body.delete(); }
+    this.walls = { key, bodies };
+  }
   updateSolids(scene: SceneDescription) {
+    this.updateWalls(scene);
     const next = compileSolidChunks(scene, [...this.bodies.values()].map(b => b.native.getPosition()), this.collisionCache);
     const staged = new Map<string, { signature: string; body: B3Body }>();
     try {
@@ -410,6 +432,33 @@ export class Box3DWorld {
     this.world.destroy();
     for (const body of this.bodies.values()) { body.native.delete(); body.bearing?.joint.delete(); body.bearing?.anchor.delete(); }
     for (const chunk of this.chunks.values()) chunk.body.delete();
+    for (const body of this.walls?.bodies ?? []) body.delete(); this.walls = undefined;
     this.world.delete(); this.bodies.clear(); this.tags.clear(); this.shapeEntities.clear(); this.sensorPairs.clear(); this.chunks.clear();
   }
+}
+
+/** The largest native wall box, metres on a side. Box3D loses contacts elsewhere in the world once a shape is around
+ * 100 m across (a ball rolling off a board lost its support 25 cm early), so a wall is tiled into boxes no larger. */
+const WALL_TILE_M = 40;
+/**
+ * The container's walls (containerWallPlanes: the rigid kernel's planes) as static boxes for a native world. A plane
+ * keeps `normal . x >= offset`; its boxes fill `offset - thickness <= normal . x <= offset`, so none reaches into the
+ * container, and run past it along the plane by the container's largest extent (the kernel's planes are unbounded: a
+ * body over an open top's rim still meets the wall it would meet in the fluid, within that margin).
+ */
+export function containerWallBoxes(container: SceneDescription['container'], margin_m = Math.max(2, container.width_m, container.height_m, container.depth_m)): { center: Vec3; half: Vec3 }[] {
+  const lo = [-.5 * container.width_m, 0, -.5 * container.depth_m], hi = [.5 * container.width_m, container.height_m, .5 * container.depth_m];
+  const thickness = 2, boxes: { center: Vec3; half: Vec3 }[] = [];
+  for (const { normal, offset } of containerWallPlanes(container)) {
+    const axis = normal.findIndex(v => v !== 0), sign = normal[axis]!, [u, v] = [0, 1, 2].filter(a => a !== axis) as [number, number];
+    const tiles = (a: number) => { const a0 = lo[a]! - margin_m, a1 = hi[a]! + margin_m, n = Math.ceil((a1 - a0) / WALL_TILE_M); return Array.from({ length: n }, (_, k) => [a0 + (a1 - a0) * k / n, a0 + (a1 - a0) * (k + 1) / n] as const); };
+    for (const [u0, u1] of tiles(u)) for (const [v0, v1] of tiles(v)) {
+      const center = [0, 0, 0], half = [0, 0, 0];
+      // The plane is x[axis] = sign * offset; the box lies on its outside, against the normal.
+      center[axis] = sign * offset - sign * .5 * thickness; half[axis] = .5 * thickness;
+      center[u] = .5 * (u0 + u1); half[u] = .5 * (u1 - u0); center[v] = .5 * (v0 + v1); half[v] = .5 * (v1 - v0);
+      boxes.push({ center: { x: center[0]!, y: center[1]!, z: center[2]! }, half: { x: half[0]!, y: half[1]!, z: half[2]! } });
+    }
+  }
+  return boxes;
 }

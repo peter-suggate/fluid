@@ -10,6 +10,7 @@ import { compileSolidChunks } from '../lib/interaction/adapters/solid-world/coll
 import { parseScene, serializeScene } from '../lib/core/model';
 import { sceneWithSolidStroke } from '../lib/core/solid-world';
 import { scenerySurfaceAt } from '../lib/core/editor-scenery';
+import { sceneCellSizes_m } from '../lib/core/scene-lattice-dimensions';
 
 /** The GPU rigid kernel's step, through its CPU mirror; zero gravity as the old native world had. */
 function kernelWorld(scene: ReturnType<typeof createPaddleboatsScene>) {
@@ -69,7 +70,17 @@ test('pool collision shell saves, cuts and undoes with its authored wall',async(
     const untouched=visible(scene,1);
     const cut=sceneWithSolidStroke(scene,[{operation:'clear',affectsScenery:true,minimum:[240,0,190],maximumExclusive:[272,34,200]}]);
     const loaded=parseScene(serializeScene(cut));
-    world.updateSolids(loaded);assert.equal(ray(),undefined,'a saved cut leaves no duplicate wall collider');
+    world.updateSolids(loaded);
+    // The basin wall stands outside the container, its inner face on the container's +z plane (z 2.4). The cut takes its
+    // collider away (no compiled shape is left in the cut), and what the ray meets is the container plane itself, the
+    // domain's bound for the fluid and every rigid solver (containerWallPlanes), which no edit opens.
+    const h=sceneCellSizes_m(loaded),o=[-loaded.container.width_m/2,0,-loaded.container.depth_m/2],lo=[240,0,190].map((c,a)=>o[a]!+c*h[a]!),hi=[272,34,200].map((c,a)=>o[a]!+c*h[a]!);
+    const inside=compileSolidChunks(loaded).flatMap(chunk=>chunk.shapes).filter(shape=>{
+      const pts=shape.kind==='box'?[-1,1].flatMap(s=>[{x:shape.center.x+s*shape.half.x,y:shape.center.y+s*shape.half.y,z:shape.center.z+s*shape.half.z}]):shape.points;
+      const mn=[0,1,2].map(a=>Math.min(...pts.map(p=>[p.x,p.y,p.z][a]!))),mx=[0,1,2].map(a=>Math.max(...pts.map(p=>[p.x,p.y,p.z][a]!)));
+      return [0,1,2].every(a=>mn[a]!<hi[a]!-1e-6&&mx[a]!>lo[a]!+1e-6);});
+    assert.deepEqual(inside,[],'a saved cut leaves no duplicate wall collider');
+    const plane=ray();assert.ok(plane,'the ray meets the container plane behind the cut');assert.ok(Math.abs(plane.point.z-loaded.container.depth_m/2)<1e-6,`nothing stands in front of the container plane (hit z ${plane.point.z})`);
     assert.equal(visible(loaded),undefined,'the same cut opens the authored wall');
     const after=visible(loaded,1);
     assert.ok(after&&untouched&&Math.abs(after.t_m-untouched.t_m)<1e-10);

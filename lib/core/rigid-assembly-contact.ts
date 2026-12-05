@@ -1451,3 +1451,16 @@ export function containerMirrorPlanes(container: { width_m: number; height_m: nu
   if (container.top === "closed") planes.push({ normal: [0, -1, 0], offset: -container.height_m });
   return planes;
 }
+
+/**
+ * The container's walls as every rigid solver must see them: the kernel's planes (containerMirrorPlanes, which the
+ * WGSL integrator visits the same way) when the container has walls, none when it does not. A free-space box has no
+ * implicit floor or walls (the kernel's `params.terrain.y < 0` skips them), and an open world (`walls: "none"`) is only
+ * where the liquid starts. Box3D's interactive world builds its static wall boxes from this, so the fluid's walls and
+ * the native bodies' cannot drift apart.
+ */
+export function containerWallPlanes(container: { width_m: number; height_m: number; depth_m: number; top?: string; walls?: string; boundary?: string }): MirrorPlane[] {
+  if (container.walls !== undefined && container.walls !== "none") throw new Error(`Container walls ${String(container.walls)}: only omitted or "none" is known`);
+  if (container.walls === "none" || container.boundary === "free-space") return [];
+  return containerMirrorPlanes(container);
+}

@@ -63,11 +63,16 @@ test('invalid edit keeps world and document; capacity and stale generation are e
  const tooMany=new SceneInteractionHost(scene(Array.from({length:13},(_,i)=>entity('fluid.crate',`c${i}`))));await assert.rejects(tooMany.ready,/12 physical/);await tooMany.dispose();
 });
 test('solid edits retain poses, reject burying bodies, and deleting support resumes gravity',async()=>{
- const s=scene([entity('fluid.crate','crate',0,.8,0)]),h=new SceneInteractionHost(s);
- try{await h.ready;await step(h,60);const before=body(h,'crate').transform.position_m.y;
- const blocked=structuredClone(s);blocked.solidVoxels.push({operation:'fill',minimum:[15,0,15],maximumExclusive:[17,4,17],materialId:1});
+ // The crate rests on a 1 m voxel platform inside the container (cells 13-19 square, y 0-4): deleting it drops the crate
+ // to the container floor. The container's floor and walls are the domain's bound (containerWallPlanes) and no edit opens them.
+ const base=scene([entity('fluid.crate','crate',0,1.8,0)]);base.solidVoxels.push({operation:'fill',minimum:[13,0,13],maximumExclusive:[19,4,19],materialId:1});
+ const s=base,h=new SceneInteractionHost(s);
+ const cell=.25,c=s.container,support={lo:[13*cell-c.width_m/2,0,13*cell-c.depth_m/2],hi:[19*cell-c.width_m/2,4*cell,19*cell-c.depth_m/2]};
+ assert.ok(support.lo[0]!>-c.width_m/2&&support.hi[0]!<c.width_m/2&&support.lo[2]!>-c.depth_m/2&&support.hi[2]!<c.depth_m/2&&support.lo[1]!>=0&&support.hi[1]!<c.height_m,'the dug support lies inside the container');
+ try{await h.ready;await step(h,60);const before=body(h,'crate').transform.position_m.y;assert.ok(before>support.hi[1]!,'the platform holds the crate');
+ const blocked=structuredClone(s);blocked.solidVoxels.push({operation:'fill',minimum:[15,4,15],maximumExclusive:[17,8,17],materialId:1});
  assert.throws(()=>h.validateSolidEdit(blocked),/overlaps/);await assert.rejects(h.replaceScene(blocked),/overlaps/);assert.equal(body(h,'crate').transform.position_m.y,before);
- const hole=structuredClone(s);hole.solidVoxels.push({operation:'clear',minimum:[14,-4,14],maximumExclusive:[18,1,18]});await h.replaceScene(hole);await step(h,45);assert.ok(body(h,'crate').transform.position_m.y<before-.5);
+ const hole=structuredClone(s);hole.solidVoxels.push({operation:'clear',minimum:[13,0,13],maximumExclusive:[19,4,19]});await h.replaceScene(hole);await step(h,45);const after=body(h,'crate').transform.position_m.y;assert.ok(after<before-Math.max(.5,cell),'the crate falls at least a cell into the dug region');assert.ok(after<support.hi[1]!-cell,'it comes to rest below the support\'s old top');
  }finally{await h.dispose();}
 });
 test('placing into a wall is rejected before committing, with no history callback',async()=>{
