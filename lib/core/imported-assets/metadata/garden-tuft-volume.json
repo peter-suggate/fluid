@@ -16,7 +16,7 @@
   ],
   "cellSize": 0.006,
   "bandWidth": 0.012,
-  "brickCount": 108,
+  "brickCount": 111,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -41,7 +41,7 @@
       "metallic": 0.0
     },
     {
-      "name": "pea.001",
+      "name": "pea",
       "baseColorLinear": [
         0.17144110798835754,
         0.31398871541023254,
@@ -54,6 +54,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 61273,
-  "insideNodes": 607
+  "uniqueNodes": 62873,
+  "insideNodes": 1729
 }

@@ -5,9 +5,9 @@
   "asset": "garden-runner-beans",
   "source": "garden-runner-beans.glb",
   "origin": [
-    -0.22499999999999998,
+    -0.243,
     -0.026999999999999996,
-    -0.23399999999999999
+    -0.243
   ],
   "dimensions": [
     56,
@@ -16,12 +16,12 @@
   ],
   "cellSize": 0.009,
   "bandWidth": 0.018,
-  "brickCount": 236,
+  "brickCount": 276,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
     {
-      "name": "hazel.001",
+      "name": "hazel",
       "baseColorLinear": [
         0.18116424977779388,
         0.07227185368537903,
@@ -41,7 +41,7 @@
       "metallic": 0.0
     },
     {
-      "name": "young leaf.001",
+      "name": "young leaf",
       "baseColorLinear": [
         0.30946892499923706,
         0.4125426113605499,
@@ -51,7 +51,7 @@
       "metallic": 0.0
     },
     {
-      "name": "pea.002",
+      "name": "pea",
       "baseColorLinear": [
         0.17144110798835754,
         0.31398871541023254,
@@ -84,6 +84,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 131513,
-  "insideNodes": 2942
+  "uniqueNodes": 152761,
+  "insideNodes": 5837
 }

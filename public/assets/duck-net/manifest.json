@@ -73,7 +73,7 @@
       "name": "Near bank sedges and bracken",
       "mesh": "brook-near-herbs.glb",
       "volume": "brook-near-herbs.fvx.gz",
-      "cellSize": 0.006,
+      "cellSize": 0.0045,
       "bandCells": 2
     },
     {
@@ -81,7 +81,7 @@
       "name": "Far bank sedges and bracken",
       "mesh": "brook-far-herbs.glb",
       "volume": "brook-far-herbs.fvx.gz",
-      "cellSize": 0.006,
+      "cellSize": 0.0045,
       "bandCells": 2
     },
     {

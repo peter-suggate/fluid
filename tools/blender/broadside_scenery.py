@@ -386,7 +386,11 @@ def rockrose():
         h=rng.uniform(.1,.33)
         a=rng.uniform(0,tau)
         out.append(leaf('Flax in thyme',(x,h*.14,z),a,rng.uniform(.10,.23),h,.040))
-    return asset('rockrose','Creeping thyme and young sea flax',out,.042,'foliage')
+    # Coastal thyme grows in mats. Keeping the broad tops close to the soil
+    # lets the sharp grey edges of the adjoining slate remain visible.
+    for obj in out:
+        obj.scale=(1.10,1.0,.52)
+    return asset('rockrose','Creeping thyme and young sea flax',out,.035,'foliage')
 
 
 def leaf_fall():
@@ -480,14 +484,32 @@ def setup_reference():
     world.use_nodes=True
     scene.world=world
     sky=STILLS.parents[1]/'hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr'
+    # The production sky uses the authored horizon fill with a partial
+    # Kloofendal contribution (cloud coverage divided by 0.45 at the zenith).
+    tree=world.node_tree
+    tc=tree.nodes.new('ShaderNodeTexCoord')
+    axis=tree.nodes.new('ShaderNodeSeparateXYZ')
+    tree.links.new(tc.outputs['Generated'],axis.inputs[0])
+    ramp=tree.nodes.new('ShaderNodeMapRange')
+    ramp.inputs['From Min'].default_value=-1
+    ramp.inputs['From Max'].default_value=1
+    tree.links.new(axis.outputs['Z'],ramp.inputs['Value'])
+    gradient=tree.nodes.new('ShaderNodeMixRGB')
+    gradient.inputs[1].default_value=(.085,.29,.52,1)
+    gradient.inputs[2].default_value=(.24,.70,1.26,1)
+    tree.links.new(ramp.outputs[0],gradient.inputs[0])
+    sky_color=gradient.outputs[0]
     if sky.is_file():
-        env=world.node_tree.nodes.new('ShaderNodeTexEnvironment')
+        env=tree.nodes.new('ShaderNodeTexEnvironment')
         env.image=bpy.data.images.load(str(sky),check_existing=True)
         env.image.pack()
-        world.node_tree.links.new(env.outputs[0],world.node_tree.nodes['Background'].inputs[0])
-    else:
-        world.node_tree.nodes['Background'].inputs[0].default_value=(.50,.69,.88,1)
-    world.node_tree.nodes['Background'].inputs[1].default_value=.52
+        cloud=tree.nodes.new('ShaderNodeMixRGB')
+        cloud.inputs[0].default_value=.13/.45
+        tree.links.new(sky_color,cloud.inputs[1])
+        tree.links.new(env.outputs[0],cloud.inputs[2])
+        sky_color=cloud.outputs[0]
+    tree.links.new(sky_color,tree.nodes['Background'].inputs[0])
+    tree.nodes['Background'].inputs[1].default_value=.64
     light=bpy.data.lights.new('Low sunny afternoon','SUN')
     light.energy,light.angle,light.color=3.5,.055,(1,.89,.70)
     sun=bpy.data.objects.new('Low sunny afternoon',light)
@@ -499,9 +521,9 @@ def setup_reference():
     water.use_nodes=True
     tree=water.node_tree
     bs=tree.nodes['Principled BSDF']
-    bs.inputs['Base Color'].default_value=(.016,.24,.16,1)
-    bs.inputs['Transmission Weight'].default_value=.32
-    bs.inputs['Roughness'].default_value=.062
+    bs.inputs['Base Color'].default_value=(.012,.26,.162,1)
+    bs.inputs['Transmission Weight'].default_value=.20
+    bs.inputs['Roughness'].default_value=.13
     bs.inputs['IOR'].default_value=1.333
     tc=tree.nodes.new('ShaderNodeTexCoord')
     tex=tree.nodes.new('ShaderNodeTexNoise')
@@ -558,19 +580,19 @@ def build():
                       (-11,-9,.22,1.15),(-9,-14,-.54,.94),(-4.5,-16,.64,.93),
                       (1.1,-16,.04,.59),(5,-14.8,-.12,.88),(9.8,-15,.33,1.0),(10.6,-9,.30,1.13)]:
         place(oak,(x,grade(x,z)-.05,z),yaw,s)
-    for x,z,s,a in [(-5.2,-5.15,1.3,.31),(-6.5,-2.0,.85,.85),(-3.9,-6.5,1.02,.10),
-                     (2.3,-4.98,1.08,-.12),(4.7,-5.25,1.20,.49),(6.7,-3.4,1.25,.16),
+    for x,z,s,a in [(-5.2,-5.15,1.3,.31),(-5.83,-4.99,.74,-.76),(-6.57,-4.00,.75,1.33),(-6.5,-2.0,.85,.85),(-3.9,-6.5,1.02,.10),
+                     (2.3,-4.98,1.08,-.12),(4.7,-5.25,1.20,.49),(6.7,-3.4,1.25,.16),(5.69,-5.12,1.06,1.44),(6.45,-4.69,.73,-.73),
                      (6.65,1.1,.83,.49),(-4.72,5.21,.90,-.13),(.65,5.36,.64,.31),(3.70,4.97,.65,-.44)]:
-        place(rock,(x,grade(x,z)-.035,z),a,s)
+        place(rock,(x,grade(x,z)-(.12 if z>HZ else .065),z),a,s)
     for x,z,s,a in [(-4.12,4.88,.90,0),(3.05,5.05,.96,1.61),(-6.21,-3.43,1.6,-1.35),
                       (-5.52,-5.12,.96,1.28),(4.79,-4.93,.90,.50),(6.24,1.84,1.2,.20),
                       (-6.32,1.78,1.31,2.01),(5.27,-6.91,1.03,-.56)]:
         place(lilies,(x,grade(x,z),z),a,s)
     scrub,fall=rockrose(),leaf_fall()
-    for x,z,s,a in [(-5.94,-5.08,1.42,.79),(-4.05,-5.12,1.26,-.17),(-2.64,-5.55,1.40,.41),(-1.14,-5.05,.82,1.34),
+    for x,z,s,a in [(-5.79,-4.98,1.42,.79),(-4.97,-5.21,1.27,-.19),(-6.29,-4.45,1.18,.74),(-4.05,-5.12,1.26,-.17),(-2.64,-5.55,1.40,.41),(-1.14,-5.05,.82,1.34),
                       (1.95,-5.12,1.24,.45),(3.02,-5.60,1.56,-.13),(4.66,-5.36,1.24,.70),
-                      (6.57,-4.71,1.65,.21),(6.75,-2.71,1.37,1.15),(-5.62,4.92,1.33,-.14),
-                      (-3.95,5.53,1.03,.46),(-.37,5.44,.75,.83),(.47,5.70,.86,-.63),(3.89,4.95,1.15,1.47)]:
+                      (5.78,-4.96,1.21,-.76),(6.26,-4.58,1.38,.75),(6.49,-4.05,1.30,1.12),(6.57,-4.71,1.65,.21),(6.75,-2.71,1.37,1.15),(-5.62,4.92,1.33,-.14),
+                      (-4.10,5.62,1.03,.46),(-.56,5.70,.75,.83),(.65,5.66,.86,-.63),(3.89,5.10,1.15,1.47)]:
         place(scrub,(x,grade(x,z)-.015,z),a,s)
     for x,z,s,a in [(-1.78,5.65,1.7,.58),(-.65,5.68,1.45,.11),(.95,5.38,1.26,1.37),(-3.35,5.79,1.28,1.98),(-1.27,-5.12,1.35,-.44)]:
         place(fall,(x,grade(x,z)+.013,z),a,s)

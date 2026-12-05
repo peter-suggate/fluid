@@ -43,12 +43,13 @@ export function applyDuckNetLook(scene: SceneDescription, level: number): void {
   };
   scene.surfaceStyle = "smooth";
   scene.fluid = { ...scene.fluid, optics: {
-    indexOfRefraction: 1.333, absorption_mInv: [3.35, .47, .62], roughness: .045,
+    indexOfRefraction: 1.333, absorption_mInv: [6.75, .62, 1.45],
+    scatter: [.016, .25, .175], roughness: .078, windRippleSlope: .009, causticStrength: .30,
   } };
   const [x, y, z] = woodland.sun;
   scene.lighting = {
     directional: { direction: [x!, y!, z!], colorLinear: [1, .88, .70], intensity: 3.2 },
-    environment: { skyCapture: "kloofendal", diffuseScale: .81, specularScale: 1,
+    environment: { skyCapture: "kloofendal", cloudCoverage: .27, diffuseScale: .81, specularScale: 1,
       lowerRadianceLinear: [.20, .16, .09], upperRadianceLinear: [.50, .67, .82], accentRadianceLinear: [.83, .59, .29] },
     grade: { toneCurve: "agx", exposure: 1, whiteBalance: [1, 1, 1] },
   };

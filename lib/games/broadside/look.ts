@@ -30,13 +30,18 @@ export function applyBroadsideLook(scene: SceneDescription): void {
     { kind: "terrain-shell", id: "broadside/cove-bed", materialModel: "forest-terrain", waterline_m: ARENA.waterline_m },
     ...cove.instances.map(model),
   ] };
-  scene.fluid = { ...scene.fluid, optics: { indexOfRefraction: 1.333, absorption_mInv: [1.32, .19, .33], roughness: .068 } };
+  // The cove is 1.25 m deep. Suspended green sediment keeps the launch
+  // shallows legible while the reflected opposite bank falls away into jade.
+  scene.fluid = { ...scene.fluid, optics: {
+    indexOfRefraction: 1.333, absorption_mInv: [4.2, 1.35, 1.85], scatter: [.016, .27, .175],
+    roughness: .13, windRippleSlope: .012, causticStrength: .15,
+  } };
   scene.surfaceStyle = "smooth";
   const [x, y, z] = cove.sun;
   scene.lighting = {
     directional: { direction: [x!, y!, z!], colorLinear: [1, .89, .70], intensity: 3.5 },
-    environment: { skyCapture: "kloofendal", diffuseScale: .88, specularScale: 1,
-      lowerRadianceLinear: [.14, .18, .12], upperRadianceLinear: [.42, .62, .80], accentRadianceLinear: [.83, .64, .32] },
+    environment: { skyCapture: "kloofendal", cloudCoverage: .13, aerialPerspective_m: 74, diffuseScale: .79, specularScale: 1,
+      lowerRadianceLinear: [.085, .29, .52], upperRadianceLinear: [.24, .70, 1.26], accentRadianceLinear: [.56, .68, .57] },
     grade: { toneCurve: "agx", exposure: 1, whiteBalance: [1, 1, 1] },
   };
 }

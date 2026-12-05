@@ -177,7 +177,7 @@ def cobble(name, p, d, material="ashlar", roundness=0.20):
     return skin(name, sections, [material])
 
 
-def leaf(name, base, az, reach, lift, width, material, arch=0.035, ruffle=0.10):
+def leaf(name, base, az, reach, lift, width, material, arch=0.035, ruffle=0.10, thickness=0.22):
     """Solid folded leaf, narrowed at the stem and tip; serration is in its silhouette."""
     side = Vector((-sin(az), 0, cos(az)))
     fwd = Vector((cos(az), 0, sin(az)))
@@ -193,7 +193,7 @@ def leaf(name, base, az, reach, lift, width, material, arch=0.035, ruffle=0.10):
                 mid - side * w - up * ridge,
                 mid + up * 0.004,
                 mid + side * w - up * ridge,
-                mid - up * max(0.004, w * 0.22),
+                mid - up * max(0.004, w * thickness),
             ]
         )
     return skin(name, rows, [material], smooth=True)
@@ -264,42 +264,49 @@ def grade(x):
     return 0.90 if x < -0.8 else 0.55 if x < 0.60 else 0.25 if x < 1.55 else 0.05
 
 
-def field(name, xs, zs, height, material):
-    nx, nz = len(xs), len(zs)
-    points = [(x, height(x, z), z) for z in zs for x in xs]
-    face = []
-    ids = []
+def field(name, xs, zs, height, material, opening=None):
+    """A single watertight heightfield, optionally with a rectangular opening.
+    Adjacent cells share top vertices. Only exposed edges get a side face."""
+    points = []
+    vertices = {}
+
+    def vertex(ix, iz):
+        key = (ix, iz)
+        if key not in vertices:
+            vertices[key] = len(points)
+            points.append((xs[ix], height(xs[ix], zs[iz]), zs[iz]))
+        return vertices[key]
+
+    faces, ids, edges = [], [], {}
     for iz, z in enumerate(zs[:-1]):
         for ix, x in enumerate(xs[:-1]):
-            a = iz * nx + ix
-            corners = (a, a + nx, a + nx + 1, a + 1)
-            face.append(corners)
-            ids.append(material((x + xs[ix + 1]) / 2, (z + zs[iz + 1]) / 2, [points[i][1] for i in corners]))
-    # One closed skin, including a recessed base. No coincident column faces.
-    boundary = (
-        list(range(nx))
-        + [i * nx + nx - 1 for i in range(1, nz)]
-        + list(range(nx * nz - 2, (nz - 1) * nx - 1, -1))
-        + [i * nx for i in range(nz - 2, 0, -1)]
-    )
-    base = len(points)
-    points += [(points[i][0], -0.09, points[i][2]) for i in boundary]
-    for j, k in enumerate(boundary):
-        n = (j + 1) % len(boundary)
-        face.append((k, boundary[n], base + n, base + j))
-        ids.append(2)
-    face.append(tuple(range(base, len(points))))
-    ids.append(2)
-    return mesh(name, points, face, ["loam", "sod", "silt", "ashlar", "stream gravel"], ids)
+            mx, mz = (x + xs[ix + 1]) / 2, (z + zs[iz + 1]) / 2
+            if opening and abs(mx) < opening[0] and abs(mz) < opening[1]:
+                continue
+            quad = (vertex(ix, iz), vertex(ix, iz + 1), vertex(ix + 1, iz + 1), vertex(ix + 1, iz))
+            faces.append(quad)
+            ids.append(material(mx, mz, [points[k][1] for k in quad]))
+            for a, b in zip(quad, quad[1:] + quad[:1]):
+                if (b, a) in edges:
+                    del edges[(b, a)]
+                else:
+                    edges[(a, b)] = True
+    n = len(points)
+    points.extend((x, min(-0.094, y - 0.055), z) for x, y, z in list(points))
+    floor = [tuple(k + n for k in reversed(face)) for face in faces]
+    sides = [(a, b, b + n, a + n) for a, b in edges]
+    faces.extend(floor + sides)
+    ids.extend([2] * (len(floor) + len(sides)))
+    return mesh(name, points, faces, ["loam", "sod", "silt", "ashlar", "stream gravel"], ids)
 
 
 def colour_earth(obj, level):
     """One metre-registered soil atlas. Warm paths fade into the deeper, recently
     worked soil of the beds. Pigment belongs to the original terrain triangles."""
-    size = 256
+    size = 512
     zz, xx = np.mgrid[0:size, 0:size]
-    x = (xx + 0.5) * 4 / size - 2
-    z = 1 - (zz + 0.5) * 2 / size
+    x = (xx + 0.5) * 11 / size - 6
+    z = 4 - (zz + 0.5) * 9.5 / size
     rng_texture = np.random.default_rng(879)
     freq = np.fft.fftfreq(size) * size
     raw = np.fft.fft2(rng_texture.normal(size=(size, size)))
@@ -308,7 +315,7 @@ def colour_earth(obj, level):
         a = np.fft.ifft2(raw * np.exp(-(freq[None, :] ** 2 + freq[:, None] ** 2) / band**2)).real
         return np.tanh(a / a.std() * 0.87)
 
-    broad, grit = noise(13), noise(53)
+    broad, grit = noise(35), noise(128)
     earth = np.zeros((size, size, 3)) + [169, 108, 61]
     # A footpath keeps to the near side, bending away from the wet wheel pit.
     path = np.exp(-(((z - (0.34 + 0.17 * np.cos(x * 2.4)) + 0.028 * broad) / 0.32) ** 4))
@@ -323,6 +330,12 @@ def colour_earth(obj, level):
         np.exp(-(((edge + 0.025 * broad) / 0.11) ** 2)) * (0.52 + 0.35 * broad) * np.clip(0.5 - z * 0.4, 0.20, 0.85)
     )
     earth += muted[:, :, None] * [-22, 11, -8]
+    # Silty gravel stays in the incised stream and blends to earth on its banks.
+    stream = (
+        np.clip((x - 1.50) / 0.09, 0, 1) * np.clip((2.20 - x) / 0.17, 0, 1) * np.clip((1.50 - abs(z)) / 0.46, 0, 1)
+    )
+    damp_gravel = np.array([121, 125, 101]) + (broad * 7 + grit * 3)[:, :, None]
+    earth = earth * (1 - stream[:, :, None]) + damp_gravel * stream[:, :, None]
     rgb = np.clip((earth + (broad * 4 + grit * 2)[:, :, None]) / 255, 0, 1)
     mat = materials["loam"].copy()
     mat.name = "Earth and path " + str(level["number"])
@@ -343,7 +356,7 @@ def colour_earth(obj, level):
             continue
         for loop in face.loop_indices:
             co = obj.data.vertices[obj.data.loops[loop].vertex_index].co
-            uv.data[loop].uv = ((co.x + 2) / 4, (co.y + 1) / 2)
+            uv.data[loop].uv = ((co.x + 6) / 11, (co.y + 4) / 9.5)
 
 
 def terrace(level):
@@ -353,20 +366,25 @@ def terrace(level):
             {round(v, 4) for v in np.arange(-limit, limit + 0.01, 0.10) if all(abs(v - e) > 0.025 for e in edges)}
             | {round(e + offset, 4) for e in edges for offset in (-0.009, 0.009) if -limit < e + offset < limit}
             | {-limit, limit}
+            | {sign * (limit + d) for sign in [-1, 1] for d in [0.065, 0.14, 0.22, 0.28, 0.33, 0.40, 0.47, 0.54]}
         )
 
     def height(x, z):
-        return (
-            terrain_height(level, min(1.9999, max(-1.9999, x)), min(0.9999, max(-0.9999, z)))
-            + 0.004 * sin(7 * x + 2 * z)
-            + 0.002 * sin(17 * z - 3 * x)
-        )
+        dist = max(abs(x) - 2, abs(z) - 1)
+        ripple = 0.004 * sin(7 * x + 2 * z) + 0.002 * sin(17 * z - 3 * x)
+        if dist <= 0:
+            return terrain_height(level, min(1.9999, max(-1.9999, x)), min(0.9999, max(-0.9999, z))) + ripple
+        # A fine sampled apron carries the same editable skin across the solver
+        # boundary. Its outer rim turns gradually under the distant earth, in dry
+        # garden ground, with a full coarse-brick-width overlap.
+        bury = min(1, max(0, (dist - 0.31) / 0.20))
+        return verge(x, z) + ripple * max(0, 1 - dist / 0.19) - 0.13 * bury * bury
 
     def color(x, z, h):
+        if max(abs(z) - 1, abs(x) - 2) > 0.001:
+            return 0
         if max(h) - min(h) > 0.06:
             return 3
-        if x > 1.55:
-            return 4
         if sum(h) / 4 < grade(x) - 0.045:
             return 2
         return 0
@@ -392,27 +410,29 @@ def verge(x, z):
 
 
 def outside():
-    # Four earth strips meet the domain boundary. Their playable-facing edges
-    # share the terrace heights; beyond the field the ground rises into a hedgerow.
-    height = verge
+    # One outer ring avoids the four long square joins between distant patches.
+    # Its inner slope is submerged under the fine apron, entirely beyond the dig area.
+    def height(x, z):
+        distance = max(abs(z) - 1, abs(x) - 2)
+        bury = max(0, min(1, (0.33 - distance) / 0.15))
+        return verge(x, z) - 0.15 * bury * bury
 
     def color(x, z, h):
         if z < -2.4 and sin(4.3 * x + 1.2 * z) + 0.56 * cos(7 * z - x) > 0.85:
             return 1
-        return 4 if x > 1.6 and x < 2.15 else 0
+        return 0
 
-    out = []
-    for xa, xb, za, zb in [(-6, 5, -5.5, -1), (-6, 5, 1, 4), (-6, -2, -1, 1), (2, 5, -1, 1)]:
-        xs = list(np.linspace(xa, xb, round((xb - xa) / 0.11) + 1))
-        zs = list(np.linspace(za, zb, round((zb - za) / 0.11) + 1))
-        xs = sorted(
-            set(
-                [x for x in xs if all(abs(x - e) > 0.045 for e in (-0.8, 0.6, 1.55))]
-                + [e + d for e in (-0.8, 0.6, 1.55) for d in (-0.014, 0.014) if xa < e + d < xb]
-            )
+    def axis(low, high, steps, boundaries):
+        return sorted(
+            {round(v, 4) for v in np.linspace(low, high, steps) if all(abs(v - b) > 0.02 for b in boundaries)}
+            | set(boundaries)
         )
-        out.append(field("Uneven garden shoulder", xs, zs, height, color))
-    return asset("ground", "Beyond the kitchen garden", 0.067, out, "organic")
+
+    xs = axis(-6, 5, 104, [-2.18, 2.18, -0.814, -0.786, 0.586, 0.614, 1.536, 1.564])
+    zs = axis(-5.5, 4, 96, [-1.18, 1.18])
+    ground = field("Continuous orchard earth", xs, zs, height, color, opening=(2.18, 1.18))
+    colour_earth(ground, {"number": 0, "markers": {}})
+    return asset("ground", "Beyond the kitchen garden", 0.067, [ground], "organic")
 
 
 def moss_margin(level, edge, seed):
@@ -652,9 +672,10 @@ def plants():
                 a,
                 rng.uniform(0.06, 0.13),
                 rng.uniform(0.08, 0.20),
-                rng.uniform(0.010, 0.018),
+                rng.uniform(0.013, 0.025),
                 rng.choice(["pea", "young leaf", "moss"]),
                 arch=0.047,
+                thickness=0.85,
             )
         )
     grass = asset("tuft", "Yorkshire fog grass tussock", 0.006, parts, "foliage")
@@ -679,11 +700,12 @@ def plants():
                     "Runner-bean heart leaf",
                     (x, t * 0.79, z),
                     a + 0.55 * (-1) ** k,
-                    0.081 * (1 - 0.4 * t),
+                    0.101 * (1 - 0.4 * t),
                     -0.042,
-                    0.042 * (1 - 0.4 * t),
+                    0.052 * (1 - 0.4 * t),
                     "pea" if k % 2 else "young leaf",
                     arch=0.018,
+                    thickness=0.84,
                 )
             )
             if k in (2, 3, 4) and j % 2 == 0:
@@ -724,9 +746,10 @@ def plants():
                     a + j * 2.1,
                     0.125 * (1 - t),
                     -0.044,
-                    0.043 * (1 - t * 0.66),
+                    0.054 * (1 - t * 0.66),
                     "pea",
                     arch=0.04,
+                    thickness=0.78,
                 )
             )
         for j in range(5):
@@ -734,7 +757,7 @@ def plants():
             p = Vector((0.085 * cos(a), h * (0.46 + 0.10 * j), 0.085 * sin(a))) + 0.027 * Vector(
                 (cos(theta), 0, sin(theta))
             )
-            radius = 0.031 * (1 - 0.08 * j)
+            radius = 0.041 * (1 - 0.08 * j)
             forward = Vector((cos(theta), 0.35, sin(theta))).normalized()
             side = forward.cross(Vector((0, 1, 0))).normalized()
             up = side.cross(forward).normalized()
@@ -751,7 +774,7 @@ def plants():
                             c - tangent * w + forward * w * 0.23,
                             c + forward * 0.002,
                             c + tangent * w + forward * w * 0.23,
-                            c - forward * 0.004,
+                            c - forward * max(0.006, w * 0.59),
                         ]
                     )
                 parts.append(skin("Hollyhock silk petal", rows, ["rose" if stem % 2 else "flower"], smooth=True))
@@ -981,9 +1004,10 @@ def border_plants():
                 a,
                 size * 0.21,
                 size * (0.20 if i % 3 else 0.11),
-                size * 0.063,
+                size * 0.068,
                 rng.choice(["leaf shade", "pea", "young leaf"]),
                 arch=0.070,
+                thickness=0.70,
             )
         )
     for j in range(3):
@@ -1240,6 +1264,7 @@ def reference(level):
         obj.empty_display_size = 0.015
         sc.collection.objects.link(obj)
     sc.view_settings.look = "AgX - Medium High Contrast"
+    sc.view_settings.exposure = math.log2(1.16)
     sc.render.engine = "CYCLES"
     sc.cycles.device = "CPU"
     sc.cycles.samples = 10

@@ -106,7 +106,7 @@
       "name": "Creeping thyme and young sea flax",
       "mesh": "cove-rockrose.glb",
       "volume": "cove-rockrose.fvx.gz",
-      "cellSize": 0.042,
+      "cellSize": 0.035,
       "bandCells": 2
     },
     {

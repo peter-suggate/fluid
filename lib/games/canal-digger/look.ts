@@ -51,6 +51,6 @@ export function applyCanalLook(scene: SceneDescription, level: number): void {
     directional: { direction: [x!,y!,z!], colorLinear: [1,.85,.64], intensity: 3.2 },
     environment: { skyCapture: "kloofendal", diffuseScale: .78, specularScale: 1,
       lowerRadianceLinear: [.23,.17,.10], upperRadianceLinear: [.50,.66,.80], accentRadianceLinear: [.86,.59,.31] },
-    grade: { toneCurve: "agx", exposure: 1, whiteBalance: [1,1,1] },
+    grade: { toneCurve: "agx", exposure: 1.16, whiteBalance: [1.025,1,.97] },
   };
 }

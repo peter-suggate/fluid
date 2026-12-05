@@ -267,7 +267,7 @@ def outer_height(x,z):
     return (1-ease)*base+ease*(verge+wave*.54)+max(0,dist-.45)*(.055+.022*sin(x))
 
 
-def ground_tile(name,x0,x1,z0,z1,base,outer,step):
+def ground_tile(name,x0,x1,z0,z1,base,outer,step,joined=None):
     # Give the top its own tessellation. The closed bottom and side walls can be
     # cut, including at a riser or across the edge of a cell.
     nx=max(1,math.ceil((x1-x0)/step)); nz=max(1,math.ceil((z1-z0)/step))
@@ -289,12 +289,19 @@ def ground_tile(name,x0,x1,z0,z1,base,outer,step):
                 mat=5 if base is not None and base<=.16 else 0
                 faces.append(f);ids.append(mat)
     edge=[index(i,0) for i in range(nx)]+[index(nx,j) for j in range(nz)]+[index(i,nz) for i in range(nx,0,-1)]+[index(0,j) for j in range(nz,0,-1)]
+    if joined is not None:
+        joined.append((points,faces,ids,edge))
+        return
     bottom=[]
     for a in edge:
         x,_,z=points[a];bottom.append(len(points));points.append((x,-.078,z))
     for j,a in enumerate(edge):
         k=(j+1)%len(edge);faces.append((a,edge[k],bottom[k],bottom[j]));ids.append(6)
     faces.append(tuple(reversed(bottom)));ids.append(6)
+    return ground_mesh(name,points,faces,ids)
+
+
+def ground_mesh(name,points,faces,ids):
     obj=mesh(name,points,faces,['Painted meadow','Moss','Meadow','Sunlit turf','Ochre earth','River gravel','Loam'],indices=ids)
     uv=obj.data.uv_layers.active
     for face in obj.data.polygons:
@@ -305,13 +312,67 @@ def ground_tile(name,x0,x1,z0,z1,base,outer,step):
     return obj
 
 
+def continuous_valley(tiles):
+    """Stitch the top across equal grades and retain walls only at real steps.
+
+    Boundary chains include every incident terrace height at a corner so the
+    single closed mesh remains manifold even at the edge of the reedbed.
+    """
+    points=[]; faces=[]; materials=[]; vertices={}; columns={}; edges={}
+    base=-.078
+    def vertex(p):
+        key=tuple(round(n,8) for n in p)
+        if key not in vertices:
+            vertices[key]=len(points)
+            points.append(key)
+        return vertices[key]
+    def point2(v):
+        x,_,z=points[v]
+        return x,z
+    def face(indices,material):
+        faces.append(indices)
+        materials.append(material)
+    for tile,triangles,ids,edge in tiles:
+        top=[vertex(p) for p in tile]
+        floor=[vertex((x,base,z)) for x,_,z in tile]
+        for tri,mat in zip(triangles,ids):
+            face(tuple(top[v] for v in tri),mat)
+            face(tuple(floor[v] for v in reversed(tri)),6)
+        for i,a in enumerate(edge):
+            u,v=top[a],top[edge[(i+1)%len(edge)]]
+            # Canonical XZ orientation for pairing columns on either side.
+            if point2(u)>point2(v): u,v=v,u
+            key=(point2(u),point2(v))
+            edges.setdefault(key,[]).append((u,v))
+            for idx in (u,v): columns.setdefault(point2(idx),set()).add(idx)
+    for (a,b),spans in edges.items():
+        if len(spans)==1:
+            for x,z in (a,b): columns[(x,z)].add(vertex((x,base,z)))
+        elif len(spans)!=2: raise ValueError('Non-manifold meadow boundary')
+    for (a,b),spans in edges.items():
+        outside=len(spans)==1
+        if outside:
+            spans=spans+[(vertex((a[0],base,a[1])),vertex((b[0],base,b[1])))]
+        if spans[0]==spans[1]: continue
+        low,high=sorted(spans,key=lambda span:points[span[0]][1])
+        def chain(at,lo,hi):
+            return sorted((v for v in columns[at] if points[lo][1]<=points[v][1]<=points[hi][1]),
+                          key=lambda idx:points[idx][1])
+        wall=chain(a,low[0],high[0])+list(reversed(chain(b,low[1],high[1])))
+        # The low village step has a living turf face; higher exposed banks
+        # and the hollow reedbed expose the soil beneath their turf.
+        turf=not outside and points[high[0]][1]-points[low[0]][1]<.12
+        face(wall,0 if turf else 6)
+    return ground_mesh('Continuous green, reedbed and village terrace',points,faces,materials)
+
+
 def land():
-    # Partition only on discontinuities so neighbouring tiles have no duplicated
-    # top surfaces. Heights inside the playable field match its authored fills.
+    tiles=[]
     for x0,x1 in zip([-2,-.35,.15,.65,1],[-.35,.15,.65,1,2]):
         for z0,z1 in zip([-1,-.8,-.70,-.25,.80],[-.8,-.70,-.25,.80,1]):
             h=profile((x0+x1)/2,(z0+z1)/2)
-            ground_tile('Terrace and planted meadow',x0,x1,z0,z1,h,False,.078)
+            ground_tile('Terrace and planted meadow',x0,x1,z0,z1,h,False,.078,tiles)
+    continuous_valley(tiles)
     # Match the hollow outlet of the inlet nozzle. Most is hidden by the bank.
     for label,lo,hi in [('Sill',.85,.90),('Lintel',1.0,1.10)]:
         block(label,(-1.925,(hi+lo)/2,0),(.15,hi-lo,.40),'Greywacke',.008)
@@ -759,8 +820,8 @@ def build():
     for x,z,a in [(-.92,-1.25,.1),(-2.12,.22,1.4),(1.37,-2.46,2.8),(-2.58,-1.72,2.3),(-3.55,-2.08,2.7),(-3.43,-3.29,.9),(-2.25,-3.73,.8),(-.35,-4.46,2.9),(.65,-4.0,1.9)]:
         place(tree,(x,outer_height(x,z)-.018,z),a)
     for x,z,a in [(-1.37,-1.10,.5),(-1.8,-1.12,1.5),(-2.05,.82,.4),(-2.08,-.24,1.9),(-2.06,.23,2.5),
-                  (-.44,-1.19,1.3),(-.11,-1.28,.5),(-.72,1.24,.3),(-.40,1.24,1.9),
-                  (.14,1.21,1.6),(1.63,1.34,.4),(.10,-1.46,1.1),(1.6,-1.07,1.6),
+                  (-.44,-1.19,1.3),(-.11,-1.28,.5),(-.91,1.27,.3),(-.47,1.43,1.9),
+                  (-.13,1.47,2.1),(1.63,1.34,.4),(.10,-1.46,1.1),(1.6,-1.07,1.6),
                   (-.15,-.99,.3),(.92,-1.10,1.2),(.08,-1.16,1.7)]:
         y=profile(x,z) if -2<x<2 and -1<z<1 else outer_height(x,z)
         place(stone,(x,y-.020,z),a)

@@ -240,13 +240,13 @@ CAMERA = dict(azimuth_rad=.41, elevation_rad=.62, distance_m=3.70, tanHalfFov=.1
               target_m=dict(x=.09,y=.78,z=-.078))
 
 
-def landmark(u, v, height):
-    a, e, d = LAYOUT_CAMERA['azimuth_rad'], LAYOUT_CAMERA['elevation_rad'], LAYOUT_CAMERA['distance_m']
+def landmark(u, v, height, camera=LAYOUT_CAMERA):
+    a, e, d = camera['azimuth_rad'], camera['elevation_rad'], camera['distance_m']
     back = Vector((sin(a)*cos(e),sin(e),cos(a)*cos(e)))
     right = Vector((cos(a),0,-sin(a)))
     up = back.cross(right)
-    eye = Vector(tuple(LAYOUT_CAMERA['target_m'][k] for k in 'xyz')) + back*d
-    f = LAYOUT_CAMERA['tanHalfFov']
+    eye = Vector(tuple(camera['target_m'][k] for k in 'xyz')) + back*d
+    f = camera['tanHalfFov']
     ray = right*((u-.5)*2*f*16/9) - up*((v-.5)*2*f) - back
     return eye+ray*((height-eye.y)/ray.y)
 
@@ -360,8 +360,8 @@ def blade(p,a,length,height,width,mat,hook=.18):
     for t in np.linspace(0,1,10):
         root=Vector(p)+direction*(length*t**1.25)+Vector((0,height*(1.98*t-(.72+hook)*t*t),0))
         radius=width*(.035+.965*sin(math.pi*(.08+.92*t))**.72)
-        rows.append([root+side*radius,root+Vector((0,.003+.30*radius,0)),
-                     root-side*radius,root-Vector((0,.002+.12*radius,0))])
+        rows.append([root+side*radius,root+Vector((0,.003+.45*radius,0)),
+                     root-side*radius,root-Vector((0,.002+.30*radius,0))])
     return rings('Folded lanceolate leaf',rows,[mat],texel=.17)
 
 
@@ -372,14 +372,17 @@ def tuft(p,scale,phase=0,bloom=False):
         outer=i<8
         le=scale*rng.uniform(.72,1.1)*(.52 if not outer else 1)
         fronds.append(blade(p,a,le,scale*(1.02 if outer else 1.41),
-                            scale*rng.uniform(.105,.15),'Sedge tips' if i%3 else 'Fern green',.23 if outer else -.01))
+                            scale*rng.uniform(.145,.205),'Sedge tips' if i%3 else 'Fern green',.23 if outer else -.01))
     if bloom:
         for dx,dz in [(-.027,-.017),(.064,.009),(.028,.035)]:
-            q=Vector(p)+Vector((dx,.20+dx*.5,dz))
+            q=Vector(p)+Vector((dx,.24+dx*.5,dz))
             fronds.append(tube('Arching flower stalk',[p,Vector(p)+Vector((dx*.6,.11,dz*.7)),q],
-                              [.0038,.0032,.003],'Fern green',sides=7))
-            for j in range(5):
-                fronds.append(blade(q,tau*j/5,.018,-.026,.009,'Ramson ivory',-.1))
+                              [.005,.0048,.004],'Fern green',sides=7))
+            cup=[]
+            for height,radius in [(0,.006),(-.009,.016),(-.023,.020),(-.036,.018),(-.042,.012)]:
+                cup.append([q+Vector((radius*cos(a),height+.005*cos(5*a),radius*sin(a)))
+                            for a in (tau*j/20 for j in range(20))])
+            fronds.append(rings('Lobed ivory flower bell',cup,['Ramson ivory']))
     return fronds
 
 
@@ -436,7 +439,9 @@ def alder():
         coords=[pt(.06,.44,-.02),*[pt(*v) for v in move]]
         parts.append(branch('Swept exposed alder root',coords,[rad*1.10,rad*.84,rad*.62,rad*.37,rad*.11]))
         p=coords[2]
-        parts.append(branch('Fork of root',[p,p+Vector((-.065,-.02,.08)),p+Vector((-.135,-.076,.18))],
+        tip=p+Vector((-.135,0,.18));tip.z=min(tip.z,-CREEK['halfWidth']-.035)
+        tip.y=creek_height(tip.x,tip.z)-.036
+        parts.append(branch('Fork of root',[p,p.lerp(tip,.48)+Vector((0,.018,0)),tip],
                             [rad*.48,rad*.31,.009]))
     # A young tree grows continuous buttresses at the root collar. Fuse the
     # sculpt and relax the crotches before exporting its watertight surface.
@@ -545,7 +550,7 @@ def build():
         ('Warm willow',(.58,.34,.15),(.73,.46,.23),.55,.04,31),
         ('Copper leaf',(.69,.305,.08),(.91,.53,.18),.71,.045,28),
         ('Honey willow',(.62,.36,.15),(.82,.54,.24),.56,.04,7,True),
-        ('Bark willow',(.34,.201,.12),(.57,.33,.18),.76,.045,8),
+        ('Bark willow',(.43,.235,.12),(.67,.40,.20),.76,.033,8,True),
         ('Fern green',(.24,.395,.10),(.43,.56,.17),.70,.04,9),
         ('Sedge tips',(.47,.565,.13),(.68,.72,.24),.67,.045,10),
         ('Ramson ivory',(.82,.80,.66),(.98,.94,.81),.53,.04,11),
@@ -596,7 +601,7 @@ def build():
                                 (.155,.123,.177,'fern'),(.54,.075,.16,'fern')])]:
         parts=[]
         for u,v,size,kind in coords:
-            q=landmark(u,v,.72)
+            q=landmark(u,v,.72,CAMERA)
             if side=='far':
                 q.z=min(-.38,q.z)
                 if kind=='grass': q.x=min(CREEK['falls_x']-.07,q.x)
@@ -604,7 +609,7 @@ def build():
             if side=='near':q.z=max(.36,q.z)
             q.y=creek_height(q.x,q.z)-.010
             parts.extend(bracken(q,size,rng.random()*tau) if kind=='fern' else tuft(q,size,rng.random()*tau,kind=='bell'))
-        place(asset(side+'-herbs',side.title()+' bank sedges and bracken',.006,parts,'foliage'))
+        place(asset(side+'-herbs',side.title()+' bank sedges and bracken',.0045,parts,'foliage'))
 
     place(asset('alder-roots','The divided alder',.012,alder(),'wood'))
     place(asset('canopy-bough','Overhanging alder leaves',.009,canopy(),'foliage'))
@@ -618,10 +623,11 @@ def build():
     place(asset('woodland-moss','Alder grove moss floor',.014,woodland,'foliage'))
     litter=[]
     for u,v in [(.04,.94),(.41,.91),(.311,.74),(.092,.66),(.58,.948),(.52,.097),(.594,.045),(.84,.268),
-                (.91,.36),(.305,.119),(.669,.143),(.462,.093),(.095,.18),(.651,1.00),(.702,.033)]:
-        q=landmark(u,v,.72)
+                (.91,.36),(.305,.119),(.669,.143),(.462,.093),(.095,.18),(.651,1.00),(.702,.033),
+                (.61,.034),(.64,.08),(.59,.12),(.46,.045),(.88,.12),(.93,.16),(.325,.065)]:
+        q=landmark(u,v,.72,CAMERA)
         if abs(q.z)<.33 or (q.x>.72 and abs(q.z)<HZ):continue
-        q.y=creek_height(q.x,q.z)+.006
+        q.y=creek_height(q.x,q.z)+.012
         a=rng.random()*tau
         litter.append(blade(q,a,.075,.012,.025,'Copper leaf',.65))
         litter.append(tube('Leaf petiole',[q,q+Vector((-.014*cos(a),.006,-.014*sin(a)))],[.0028,.0018],'Warm willow',sides=6))
