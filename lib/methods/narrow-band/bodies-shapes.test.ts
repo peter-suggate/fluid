@@ -292,17 +292,29 @@ fn oldCouple(owner:u32,id:vec3i)->TCouple{
   };
 }
 
-test("bodies-shapes R7: couple's per-cell reaction, torque, wet weight and near bit match the old couple bitwise", { skip: !parityGPU }, async () => {
-  const n = BODIES.length, k = coupleKernels(n);
+test("bodies-shapes R7: couple's per-cell reaction, torque, wet weight and near bit match the old couple bitwise off the shut-cell rule", { skip: !parityGPU }, async () => {
+  const n = BODIES.length, k = coupleKernels(n), m = mirror(BODIES, voxels());
   k.new.prelude += "\nstruct TCoupleOut{reaction:vec3f,torque:vec3f,wet:i32,near:bool}";
   await withParityDevice(async device => {
     const base = { ...io(), extra: { ...io().extra, 5: pressures() }, threads: CELLS * n, outWords: COUPLE_WORDS * CELLS * n };
     const old = await runParity(device, k.old, base);
     const got = await runParity(device, k.new, base);
     // The interior box's near bit is set everywhere (an inverted body is near every point); the brick mask holds it.
-    let reacting = 0; const f = new Float32Array(old.buffer);
-    for (let i = 0; i < CELLS * n; i++) if (f[COUPLE_WORDS * i + 1] !== 0) reacting++;
-    assert.ok(reacting > 500, `reacting pairs ${reacting}`);
+    // A pair whose cell or face neighbour the body shuts takes the closed faces (pbFaceBlocked, checked against the
+    // Float64 mirror below): its reaction and torque words are masked out of both; the rest are the old couple's bit
+    // for bit.
+    let reacting = 0, masked = 0; const f = new Float32Array(old.buffer);
+    for (let t = 0; t < CELLS; t++) {
+      const c: V3 = [t % N, Math.floor(t / N) % N, Math.floor(t / (N * N))];
+      for (let i = 0; i < n; i++) {
+        const j = n * t + i;
+        if (m.shutNear(i, c)) { for (const w of [0, 1, 2, 3, 4, 5, 8]) { old[COUPLE_WORDS * j + w] = 0; got[COUPLE_WORDS * j + w] = 0; } masked++; continue; }
+        if (f[COUPLE_WORDS * j + 1] !== 0) reacting++;
+      }
+    }
+    // About 240 of the reacting pairs lie off the rule (2361 masked); the masked ones are checked against the Float64
+    // mirror of the rule (R6/R7 mirror test below).
+    assert.ok(reacting > 200 && masked > 0, `reacting pairs ${reacting} (${masked} masked)`);
     const r = ulpCompare(old, got);
     assert.equal(r.differ, 0, `${r.differ} words differ (first ${r.first}: pair ${Math.floor((r.first ?? 0) / COUPLE_WORDS)}, word ${(r.first ?? 0) % COUPLE_WORDS}; max ${r.maxUlp} ulp)`);
   });
@@ -327,7 +339,7 @@ test("bodies-shapes R7: a submerged sphere's pressure impulse is rho g V dt with
   });
 });
 
-// ---- A Float64 mirror of the old formulas over the shape table's host maths: an oracle no WGSL compiler shares. The
+// ---- A Float64 mirror of the formulas (the old ones, and couple's shut-cell rule) over the shape table's host maths: an oracle no WGSL compiler shares. The
 // old-WGSL parity above cannot see a miscompile both texts hit; this one can (the verbatim couple loop, a dynamic vector
 // write per axis, miscompiled on Metal in one kernel: bodies-shapes.wgsl.ts, pbE).
 type V3 = [number, number, number];
@@ -370,14 +382,19 @@ function mirror(bodies: readonly Body[], vox: Uint32Array) {
     return solid > 0 ? sum / solid : result;
   };
   const faceFraction = (i: number, c: V3, a: number) => { let n = 0; for (let k = 0; k < 4; k++) if (inside(i, transverse(face(c, a), a, k))) n++; return n / 4; };
+  // A cell body i shuts (all 8 corner samples inside); a face into one is closed, wholly body i's (pbFaceBlocked).
+  const shutBy = (i: number, c: V3) => { for (let k = 0; k < 8; k++) if (!inside(i, corners(cell(c), k))) return false; return true; };
+  const blocked = (i: number, c: V3, a: number) => shutBy(i, c) || shutBy(i, step(c, a, 1)) ? 1 : faceFraction(i, c, a);
+  /** Whether the shut-cell rule touches cell c's couple for body i (c or a face neighbour shut). */
+  const shutNear = (i: number, c: V3) => shutBy(i, c) || [0, 1, 2].some(a => shutBy(i, step(c, a, 1)) || shutBy(i, step(c, a, -1)));
   const couple = (i: number, c: V3, p: number) => {
     const w = cell(c);
     if (!near(i, w, len(h))) return undefined;
-    const area = [0, 1, 2].map(a => (faceFraction(i, c, a) - faceFraction(i, step(c, a, -1), a)) * h * h);
+    const area = shutBy(i, c) ? [0, 0, 0] : [0, 1, 2].map(a => (blocked(i, c, a) - blocked(i, step(c, a, -1), a)) * h * h);
     const reaction = area.map(x => p * x * DT) as V3, b = R[i]!.b.at, r = [w[0] - b[0], w[1] - b[1], w[2] - b[2]];
     return { reaction, torque: [r[1]! * reaction[2] - r[2]! * reaction[1], r[2]! * reaction[0] - r[0]! * reaction[2], r[0]! * reaction[1] - r[1]! * reaction[0]] as V3 };
   };
-  return { bodyCover, frac, aperture, wallVelocity, couple };
+  return { bodyCover, frac, aperture, wallVelocity, couple, shutNear };
 }
 /** Words of a against the mirror's values: those that differ by more than tol (|a - b| > tol (1 + |b|)). */
 function mismatches(got: Float32Array, want: Float64Array, tol: number) {
@@ -386,7 +403,28 @@ function mismatches(got: Float32Array, want: Float64Array, tol: number) {
   return { n, first };
 }
 
-test("bodies-shapes R6/R7: the stamp and couple agree with a Float64 mirror of the old formulas", { skip: !parityGPU }, async () => {
+test("bodies-shapes R7: a submerged box's buoyancy keeps its sign and size wherever its faces lie in a cell (the traction band)", () => {
+  // The Float64 mirror of couple: a box 8h x 6h x 8h under the hydrostatic pressures, its faces swept through a cell.
+  // Before the shut-cell rule a face within 0.1h above a cell face (the shut cell's corner samples inside, the face's
+  // own samples outside) was unfelt: the buoyancy read -0.50 rho g V there. Now it is within the half-cell sampling
+  // bias of rho g V at every offset, exact where the faces sit in the cells, and never sideways.
+  const p = pressures(), weight = RHO * G * 0.4 * 0.3 * 0.4 * DT;
+  for (const offset of [0, 0.02, 0.05, 0.1, 0.15, 0.5, 0.9, 0.95]) {
+    const box: Body = { shape: "box", dims: [0.4, 0.3, 0.4], at: [0.513, 0.15 + offset * H, 0.707], axis: [0, 1, 0], angle: 0, v: [0, 0, 0], w: [0, 0, 0] };
+    const m = mirror([box], new Uint32Array(CELLS));
+    const impulse = [0, 0, 0];
+    for (let t = 0; t < CELLS; t++) {
+      const c: V3 = [t % N, Math.floor(t / N) % N, Math.floor(t / (N * N))];
+      const r = m.couple(0, c, m.frac(c) <= 1e-5 ? 0 : p[t]!);
+      if (r) for (let a = 0; a < 3; a++) impulse[a] += r.reaction[a]!;
+    }
+    const ratio = impulse[1]! / weight;
+    assert.ok(ratio > 0.99 && ratio < 1.16, `offset ${offset}h: buoyancy ${ratio.toFixed(4)} rho g V`);
+    assert.ok(Math.abs(impulse[0]!) < 1e-9 && Math.abs(impulse[2]!) < 1e-9, `offset ${offset}h: sideways ${impulse[0]} ${impulse[2]}`);
+  }
+});
+
+test("bodies-shapes R6/R7: the stamp and couple agree with a Float64 mirror of the formulas", { skip: !parityGPU }, async () => {
   const vox = voxels(), m = mirror(BODIES, vox), n = BODIES.length, k = coupleKernels(n);
   k.new.prelude += "\nstruct TCoupleOut{reaction:vec3f,torque:vec3f,wet:i32,near:bool}";
   const stampWant = new Float64Array(STAMP_WORDS * CELLS), p = pressures();

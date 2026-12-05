@@ -354,7 +354,14 @@ fn pbOwnerWet(phiSum:f32)->f32{return clamp(0.5-0.125*phiSum/4.0,0.0,1.0);}
 struct PBCouple{reaction:vec3f,torque:vec3f,wet:f32,near:bool}
 // Cell id's pressure reaction on body owner and its displaced wet weight. pressure: p (Pa) at the cell, 0 where FRAC
 // <= 1e-5 or the cell is not liquid (umBodyPressure); wet: pbOwnerWet; dt: the step. The reaction
-// p (blocked+ - blocked-) h_a h_b dt is the transpose of the RHS moving-wall flux.
+// p (blocked+ - blocked-) h_a h_b dt, blocked = 1 - A of the row's faces (pbFaceBlocked), is the transpose of the RHS
+// moving-wall flux sign (cap - A) W (the cap terms cancel on each axis). A cell the body shuts has every face closed
+// (no row): its area is 0.
+// The +axis face of p as the rows see it for body i (poBandFaceO): a face into a cell body i shuts (all 8 corner
+// samples inside, pbCellBodyFraction 1: the stamp's FRAC 0) is closed, wholly body i's; any other face is body i's
+// share of its transverse samples (umBodyFaceFraction).
+fn pbShut(i:u32,p:vec3i)->bool{return pbCellBodyFraction(p,1u<<i)>=1.0;}
+fn pbFaceBlocked(i:u32,p:vec3i,axis:u32,shut:bool)->f32{if(shut){return 1.0;}return pbBodyFaceFraction(i,p,axis);}
 fn pbCoupleBody(owner:u32,id:vec3i,pressure:f32,wet:f32,dt:f32)->PBCouple{
  let h=pbH();let world=pbWorldCell(id);
  var out=PBCouple(vec3f(0.0),vec3f(0.0),0.0,false);
@@ -365,9 +372,12 @@ fn pbCoupleBody(owner:u32,id:vec3i,pressure:f32,wet:f32,dt:f32)->PBCouple{
  let distance=pbBodyDistance(owner,world);let clear=abs(distance)>0.505*length(h);
  var area=vec3f(0.0);
  if(!clear){
-  for(var axis=0u;axis<3u;axis++){
-   let low=id-pbEi(axis);
-   area=area+((pbBodyFaceFraction(owner,id,axis)-pbBodyFaceFraction(owner,low,axis))*h[(axis+1u)%3u]*h[(axis+2u)%3u])*pbE(axis);
+  if(!pbShut(owner,id)){
+   for(var axis=0u;axis<3u;axis++){
+    let low=id-pbEi(axis);
+    let up=pbFaceBlocked(owner,id,axis,pbShut(owner,id+pbEi(axis)));let down=pbFaceBlocked(owner,low,axis,pbShut(owner,low));
+    area=area+((up-down)*h[(axis+1u)%3u]*h[(axis+2u)%3u])*pbE(axis);
+   }
   }
  }
  if(any(area!=vec3f(0.0))){

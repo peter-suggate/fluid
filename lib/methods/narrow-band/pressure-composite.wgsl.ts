@@ -275,6 +275,12 @@ fn poStaticShut(q:vec3i)->bool{
   if((poSlotRec(q,NB_REC_CLASS)&NB_CLASS_CUT_STATIC)==0u){return false;}
   return (poFlagsF(q)&NB_FLAG_STATIC_SHUT)!=0u;
 }
+// A body's shut cell: a resident cell of a brick with a body whose stamped FRAC is <= 1e-5 and that is not a static
+// solid cell (poStaticShut, a wall through poAcross). Every face into it is closed (poBandFaceO).
+fn poBodyShut(q:vec3i)->bool{
+  let k=poCutK(q);if(k==NB_NONE||poCutBmask(k)==0u){return false;}
+  return cut[NB_CUT_FRAC+NB_STRIDE*k+nbLocal(q)]<=1e-5&&!poStaticShut(q);
+}
 // The pressure's liquid test of an h cell with centre φ p: wet, and not a static solid cell.
 fn poRowWet(c:vec3i,p:f32)->bool{return poWet(p,1.0)&&!poStaticShut(c);}
 // umCellInsideSolid of an h cell (FLAGS.INSIDE: a cut brick's stamps; 0 in a brick with no K slot, a C tile or past the box).
@@ -451,7 +457,12 @@ ${cuts ? `  // The cuts (§5): the face's aperture, AP of its upper cell's lower
   var fp=0.0;if(across==NP_ACROSS_RESIDENT&&liquid!=n.wet){fp=poFacePhi(c,a,sign);}
   var inside=false;var qInside=false;
   if(across==NP_ACROSS_RESIDENT&&liquid!=n.wet&&open<0.1&&qOpen<0.1){inside=poInside(c);qInside=poInside(q);}
-  let face=npBandFace(across,own,liquid,1.0,1.0,band,native,n,fp,volume,false,open<=1e-5,inside,open,qOpen>1e-5,qInside,qOpen);` : `  let volume=select(0.5,1.0,nbInWallBox(q));
+  var face=npBandFace(across,own,liquid,1.0,1.0,band,native,n,fp,volume,false,open<=1e-5,inside,open,qOpen>1e-5,qInside,qOpen);
+  // A face into a body's shut cell is the body's moving wall: closed (A 0), so the row takes (cap - 0) W there and
+  // couple (pbFaceBlocked) the whole face. A shut cell's corner samples all lie in the body, its surface within 0.1h
+  // of the face: the face aperture alone (samples on the face plane) read that face open, and the shut cell's
+  // liquid-air or row coupling hid the wall from both the row and couple (the traction band).
+  if(across==NP_ACROSS_RESIDENT&&!native&&face.kind!=NP_K_CLOSED&&(poBodyShut(c)||poBodyShut(q))){face=NpFace(NP_K_CLOSED,0.0,0.0);}` : `  let volume=select(0.5,1.0,nbInWallBox(q));
   // The face φ enters only the marched θ of a wet-dry face (npBandFace with solidClear): the other faces skip its
   // four vertices.
   var fp=0.0;if(across==NP_ACROSS_RESIDENT&&liquid!=n.wet){fp=poFacePhi(c,a,sign);}

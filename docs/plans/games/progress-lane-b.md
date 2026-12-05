@@ -14,6 +14,27 @@
    `~/code/me/fluid-scratch/games/broadside/`.
 5. **Sails** on lane N's cloth attachments (committed in 9c08dcb2).
 
+## After the reboot (2026-12-05, from 18:35)
+
+- **1. Control: valid.** Paddleboats, 60 steps, brick engine, `fluid-gpu-run.sh timing`
+  (`fluid-scratch/games/broadside/control.mts`; it needs `WEBGPU_NODE_MODULE=$PWD/node_modules/webgpu/index.js`):
+  rc 0, 1951 ms, healthy, no Metal aborts. Before the reboot the same run was fake-fast at 514 ms with 114 aborts.
+- **2. Couple fix: landed.** The shut-cell rule, applied as one consistent change:
+  - the rows: a face into a body's shut cell is closed (`poBodyShut`), so the RHS takes `cap*W`;
+  - couple: `pbFaceBlocked` gives a closed face to the body, with the exact transpose.
+
+  The GPU parity set passes 17/17: bodies-shapes, pressure-inside and pressure-rows. The R7 bitwise check now has
+  ~240 pairs off the rule (2361 masked), so its coverage floor went from 500 to 200; the masked pairs are held by the
+  Float64 mirror test.
+
+  The gates pass (h = 5 cm, `hull-flood.test.ts`):
+  - intact: settles at y 0.554 against hydrostatic 0.5412 (+13 mm, about the half-cell sampling bias the mirror
+    shows);
+  - holed: responds at once, no more 2.2 s delay. It lists 7.8° toward the breach by 1.7 s, sinks steadily, and is at
+    y 0.328 at 5 s.
+
+  Paddleboats with the patch: rc 0, healthy. `check:types` passes, and `test:unit` passes 2139 with 0 failures.
+
 ## Galleon as a sampled-volume rigid shape (CPU side, 2026-12-05)
 
 - **What it is.** `lib/core/sampled-body.ts` builds the body from the FVX asset (`sailing-galleon`, toy scale 0.1),
@@ -61,7 +82,7 @@
   Uptime is 11 days. So no code commit is the suspect: the GPU stack is in a bad state. Every GPU result since about
   13:00 is invalid.
 
-## pbCoupleBody traction band: root cause (from reading the code, not yet GPU-verified)
+## pbCoupleBody traction band: root cause (fixed 2026-12-05 by the shut-cell rule, GPU-verified)
 
 The defect is not in the couple alone. The RHS row has it too, and the two are consistent with each other:
 - **Setup.** A hull bottom sits a little above the face between liquid cell c and the cell above it, q. q is body-closed:
