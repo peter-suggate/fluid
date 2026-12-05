@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "garden-flag",
+  "source": "garden-flag.glb",
+  "origin": [
+    -0.02,
+    -0.02,
+    -0.02
+  ],
+  "dimensions": [
+    32,
+    48,
+    8
+  ],
+  "cellSize": 0.005,
+  "bandWidth": 0.01,
+  "brickCount": 17,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "cream.002",
+      "baseColorLinear": [
+        0.7681511640548706,
+        0.5972017645835876,
+        0.30946892499923706
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "peeled hazel.002",
+      "baseColorLinear": [
+        0.423267662525177,
+        0.19120168685913086,
+        0.05951123684644699
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 10521,
+  "insideNodes": 344
+}

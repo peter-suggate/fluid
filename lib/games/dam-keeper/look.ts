@@ -1,32 +1,54 @@
-/**
- * Dam Keeper's look: every visual node of the scenery (the stage shell and floor, then the Blender props), the
- * lighting, the surface style and the water's optics, plus the scene definition's presentation fields. Owned by the
- * scenes agent; the gameplay (terrain, markers, entities, inflow) stays in scene.ts.
- */
-import data from "./dam-keeper.generated.json";
-import { studioStageSceneryGraph } from "../../core/studio-stage-scene";
+import valley from "../../core/imported-assets/metadata/dam-keeper-valley.json";
+import { meshAssetHeader } from "../../core/imported-assets/asset-library";
 import type { SceneDescription } from "../../core/model";
+import { quaternionRotate } from "../../core/rigid-body";
 import type { SceneDefinition } from "../../core/scene-definition";
-import { canalSceneryNode, type CanalPart } from "../canal-digger/look";
+import { SCENERY_SURFACE_IDS, type SceneryNode, type SceneryySurface } from "../../core/scenery-graph";
 
-const source = data as unknown as { readonly parts: readonly CanalPart[] };
+export const damPresentation = {
+  environment: "garden",
+  containerShell: "authored",
+  presentationMode: "full-scene",
+  camera: valley.camera,
+  renderProfile: { edgeAntialiasing: true, environmentRefinementDepth: 1, fluidParticleDisplay: "off" },
+} satisfies Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode">;
 
-/** The scene definition's presentation fields. */
-export const damPresentation: Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode"> = {
-  environment: "garden", containerShell: "authored",
-  camera: { target_m: { x: 0.1, y: 0.5, z: 0 }, distance_m: 5.0, elevation_rad: 0.6, azimuth_rad: 0.55 },
-};
+function villageNode({ asset, origin, yaw, surface }: typeof valley.instances[number], index: number): SceneryNode {
+  if (!SCENERY_SURFACE_IDS.includes(surface as SceneryySurface)) throw new Error(`Unknown Dam Keeper surface ${surface}`);
+  const header = meshAssetHeader(asset);
+  const midpoint = header.origin.map((coordinate, axis) => coordinate + header.dimensions[axis]! * header.cellSize / 2);
+  const orientation = { w: Math.cos(yaw / 2), x: 0, y: Math.sin(yaw / 2), z: 0 };
+  const offset = quaternionRotate(orientation, { x: midpoint[0]!, y: midpoint[1]!, z: midpoint[2]! });
+  return {
+    kind: "field-program", id: `dam-keeper/${asset}/${index}`,
+    place: { units: "metres", orientation, position: {
+      x: origin[0]! + offset.x, y: origin[1]! + offset.y, z: origin[2]! + offset.z,
+    } },
+    material: { colorLinear: header.materials[0]!.baseColorLinear, surface: surface as SceneryySurface },
+    program: { ops: [], result: 0, sampledVolume: { asset } },
+  };
+}
 
-/** Dress the level: scenery, lighting, surface style and water optics. Call after the container and fluid are set. */
 export function applyDamLook(scene: SceneDescription): void {
-  scene.fluid = { ...scene.fluid, optics: { indexOfRefraction: 1.333, absorption_mInv: [0.35, 0.1, 0.07], roughness: 0.04 } };
-  const stage = studioStageSceneryGraph(scene);
-  scene.scenery = { ...stage, nodes: [...stage.nodes.filter(node => node.kind === "room-shell" || node.id === "stage/floor"),
-    ...source.parts.map((part, i) => ({ ...canalSceneryNode(part, i), id: `dam/${i}`, group: `dam/${part.name}` }))] };
+  // Once the voxel collision prefix is published, it and the sampled masonry
+  // receive the same leak cuts. Without the prefix, the voxels supply the wall.
+  const authoredBoundary = scene.solidBoundary?.collision === "voxels";
+  const visible = valley.instances.filter(instance => authoredBoundary || !instance.contact);
+  scene.scenery = {
+    palettes: {}, terrainSurface: "scenery",
+    ...(authoredBoundary ? { solidBoundarySurface: "scenery" as const } : {}),
+    nodes: [
+      { kind: "terrain-shell", id: "dam-keeper/ground", materialModel: "forest-terrain", waterline_m: .8 },
+      ...visible.map(villageNode),
+    ],
+  };
   scene.surfaceStyle = "smooth";
+  scene.fluid = { ...scene.fluid, optics: { indexOfRefraction: 1.333, absorption_mInv: [1.72, .43, .61], roughness: .055 } };
+  const [x, y, z] = valley.sun;
   scene.lighting = {
-    directional: { direction: [-0.45, 0.8, 0.4], colorLinear: [1, 0.88, 0.72], intensity: 3.0 },
-    environment: { diffuseScale: 1, specularScale: 1, lowerRadianceLinear: [0.3, 0.27, 0.21], upperRadianceLinear: [0.6, 0.76, 1.0], accentRadianceLinear: [0.9, 0.72, 0.5] },
-    grade: { toneCurve: "agx", exposure: 1.05, whiteBalance: [1.02, 1, 0.97] },
+    directional: { direction: [x!, y!, z!], colorLinear: [1, .87, .69], intensity: 3 },
+    environment: { skyCapture: "kloofendal", diffuseScale: .79, specularScale: 1,
+      lowerRadianceLinear: [.21, .19, .12], upperRadianceLinear: [.59, .72, .85], accentRadianceLinear: [.82, .65, .40] },
+    grade: { toneCurve: "agx", exposure: 1, whiteBalance: [1, 1, 1] },
   };
 }

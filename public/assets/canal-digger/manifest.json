@@ -1,0 +1,184 @@
+{
+  "collection": {
+    "id": "canal-digger",
+    "label": "Canal Digger"
+  },
+  "assets": [
+    {
+      "id": "garden-ground",
+      "name": "Beyond the kitchen garden",
+      "mesh": "garden-ground.glb",
+      "volume": "garden-ground.fvx.gz",
+      "cellSize": 0.067,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-cabbage",
+      "name": "January King cabbage",
+      "mesh": "garden-cabbage.glb",
+      "volume": "garden-cabbage.fvx.gz",
+      "cellSize": 0.0065,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-squash",
+      "name": "Winter squash and trailing vine",
+      "mesh": "garden-squash.glb",
+      "volume": "garden-squash.fvx.gz",
+      "cellSize": 0.0075,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-tuft",
+      "name": "Yorkshire fog grass tussock",
+      "mesh": "garden-tuft.glb",
+      "volume": "garden-tuft.fvx.gz",
+      "cellSize": 0.006,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-runner-beans",
+      "name": "Tied hazel bean pyramid",
+      "mesh": "garden-runner-beans.glb",
+      "volume": "garden-runner-beans.fvx.gz",
+      "cellSize": 0.009,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-hollyhock",
+      "name": "Double rose hollyhocks",
+      "mesh": "garden-hollyhock.glb",
+      "volume": "garden-hollyhock.fvx.gz",
+      "cellSize": 0.01,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-wattle",
+      "name": "Interwoven willow hurdles",
+      "mesh": "garden-wattle.glb",
+      "volume": "garden-wattle.fvx.gz",
+      "cellSize": 0.013,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-hedge",
+      "name": "Mixed garden hedge",
+      "mesh": "garden-hedge.glb",
+      "volume": "garden-hedge.fvx.gz",
+      "cellSize": 0.035,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-waterwheel",
+      "name": "Oak toy waterwheel",
+      "mesh": "garden-waterwheel.glb",
+      "volume": "garden-waterwheel.fvx.gz",
+      "cellSize": 0.0055,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-boat",
+      "name": "Painted garden skiff",
+      "mesh": "garden-boat.glb",
+      "volume": "garden-boat.fvx.gz",
+      "cellSize": 0.004,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-apple-bough",
+      "name": "Overhanging apple branch",
+      "mesh": "garden-apple-bough.glb",
+      "volume": "garden-apple-bough.fvx.gz",
+      "cellSize": 0.014,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-flower-border",
+      "name": "Hosta and nodding campion",
+      "mesh": "garden-flower-border.glb",
+      "volume": "garden-flower-border.fvx.gz",
+      "cellSize": 0.009,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-bearings",
+      "name": "Wheel standards and bearings",
+      "mesh": "garden-bearings.glb",
+      "volume": "garden-bearings.fvx.gz",
+      "cellSize": 0.006,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-landing",
+      "name": "Skiff landing",
+      "mesh": "garden-landing.glb",
+      "volume": "garden-landing.fvx.gz",
+      "cellSize": 0.006,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-flag",
+      "name": "Ochre linen guide flag",
+      "mesh": "garden-flag.glb",
+      "volume": "garden-flag.fvx.gz",
+      "cellSize": 0.005,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-rockery",
+      "name": "Mossy garden rockery",
+      "mesh": "garden-rockery.glb",
+      "volume": "garden-rockery.fvx.gz",
+      "cellSize": 0.01,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-terraces-1",
+      "name": "Irrigation earthworks 1",
+      "mesh": "garden-terraces-1.glb",
+      "volume": "garden-terraces-1.fvx.gz",
+      "cellSize": 0.026,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-masonry-1",
+      "name": "Garden masonry 1",
+      "mesh": "garden-masonry-1.glb",
+      "volume": "garden-masonry-1.fvx.gz",
+      "cellSize": 0.018,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-terraces-2",
+      "name": "Irrigation earthworks 2",
+      "mesh": "garden-terraces-2.glb",
+      "volume": "garden-terraces-2.fvx.gz",
+      "cellSize": 0.026,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-masonry-2",
+      "name": "Garden masonry 2",
+      "mesh": "garden-masonry-2.glb",
+      "volume": "garden-masonry-2.fvx.gz",
+      "cellSize": 0.018,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-terraces-3",
+      "name": "Irrigation earthworks 3",
+      "mesh": "garden-terraces-3.glb",
+      "volume": "garden-terraces-3.fvx.gz",
+      "cellSize": 0.026,
+      "bandCells": 2
+    },
+    {
+      "id": "garden-masonry-3",
+      "name": "Garden masonry 3",
+      "mesh": "garden-masonry-3.glb",
+      "volume": "garden-masonry-3.fvx.gz",
+      "cellSize": 0.018,
+      "bandCells": 2
+    }
+  ]
+}

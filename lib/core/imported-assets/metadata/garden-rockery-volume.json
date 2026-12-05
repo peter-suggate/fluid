@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "garden-rockery",
+  "source": "garden-rockery.glb",
+  "origin": [
+    -0.21,
+    -0.06,
+    -0.14
+  ],
+  "dimensions": [
+    48,
+    24,
+    32
+  ],
+  "cellSize": 0.01,
+  "bandWidth": 0.02,
+  "brickCount": 63,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "moss",
+      "baseColorLinear": [
+        0.20507873594760895,
+        0.27049779891967773,
+        0.026241222396492958
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "wet stone",
+      "baseColorLinear": [
+        0.17464740574359894,
+        0.16202937066555023,
+        0.10461648553609848
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar",
+      "baseColorLinear": [
+        0.303399920463562,
+        0.24848152697086334,
+        0.14539861679077148
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/18,16,13/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.229274769922375,
+        0.14683923082122904
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/18,17,13/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.26159205028716875,
+        0.14683923082122904
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/19,17,13/r0.857",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.26159205028716875,
+        0.14683923082122904
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/19,17,14/r0.857",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.26159205028716875,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/19,18,14/r0.857",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.29642135334252967,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/20,18,14/r0.857",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.29642135334252967,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/17,16,12/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.229274769922375,
+        0.1240040094060311
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/18,16,12/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.229274769922375,
+        0.1240040094060311
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/17,15,12/r0.714",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.19941489015347055,
+        0.1240040094060311
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/17,15,12/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.19941489015347055,
+        0.1240040094060311
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/16,15,12/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.19941489015347055,
+        0.1240040094060311
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/16,15,11/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.19941489015347055,
+        0.10338683447877332
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 35689,
+  "insideNodes": 6651
+}

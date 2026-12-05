@@ -1,0 +1,409 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "keeper-pool-margin",
+  "source": "keeper-pool-margin.glb",
+  "origin": [
+    0.063,
+    0.11699999999999999,
+    -0.7829999999999999
+  ],
+  "dimensions": [
+    80,
+    32,
+    72
+  ],
+  "cellSize": 0.009,
+  "bandWidth": 0.018,
+  "brickCount": 229,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "River gravel",
+      "baseColorLinear": [
+        0.11039067804813385,
+        0.1641044318675995,
+        0.10491332411766052
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke",
+      "baseColorLinear": [
+        0.19275827705860138,
+        0.18602891266345978,
+        0.18138891458511353
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone",
+      "baseColorLinear": [
+        0.12618409097194672,
+        0.14441829919815063,
+        0.18886183202266693
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/11,12,14/r0.857",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.1240040094060311,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/11,12,14/r0.714",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.1240040094060311,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/12,13,14/r0.857",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/12,13,15/r0.857",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.14683923082122904,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/12,12,14/r0.857",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.1240040094060311,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/12,12,14/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.1240040094060311,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/12,13,14/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/14,14,14/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.1719559031258607,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/14,14,14/r0.714",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.1719559031258607,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/15,14,14/r0.857",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.1719559031258607,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/15,15,14/r0.857",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.19941489015347055,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/15,14,14/r0.714",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.1719559031258607,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/15,15,15/r0.857",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.19941489015347055,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/16,15,15/r0.857",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.19941489015347055,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/13,13,15/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.14683923082122904,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/13,14,15/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.1719559031258607,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/14,13,14/r0.714",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/13,13,14/r0.714",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/10,13,11/r0.857",
+      "baseColorLinear": [
+        0.0849214566468118,
+        0.14683923082122904,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/12,14,11/r0.857",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.1719559031258607,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/11,13,11/r0.857",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.14683923082122904,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/12,15,11/r0.857",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.19941489015347055,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/11,14,11/r0.857",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.1719559031258607,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/13,15,11/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.19941489015347055,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/13,15,12/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.19941489015347055,
+        0.1240040094060311
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/10,13,11/r0.714",
+      "baseColorLinear": [
+        0.0849214566468118,
+        0.14683923082122904,
+        0.10338683447877332
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/10,12,11/r0.714",
+      "baseColorLinear": [
+        0.0849214566468118,
+        0.1240040094060311,
+        0.10338683447877332
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/12,13,15/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.14683923082122904,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/11,13,11/r0.714",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.14683923082122904,
+        0.10338683447877332
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/11,14,11/r0.714",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.1719559031258607,
+        0.10338683447877332
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/12,14,11/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.1719559031258607,
+        0.10338683447877332
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/15,15,15/r0.714",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.19941489015347055,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/15,15,14/r0.714",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.19941489015347055,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Greywacke/14,13,14/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bluestone/13,14,16/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.1719559031258607,
+        0.229274769922375
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 129688,
+  "insideNodes": 6198
+}

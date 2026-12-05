@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "garden-wattle",
+  "source": "garden-wattle.glb",
+  "origin": [
+    -0.5589999999999999,
+    -0.078,
+    -0.078
+  ],
+  "dimensions": [
+    88,
+    56,
+    16
+  ],
+  "cellSize": 0.013,
+  "bandWidth": 0.026,
+  "brickCount": 152,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "peeled hazel.001",
+      "baseColorLinear": [
+        0.423267662525177,
+        0.19120168685913086,
+        0.05951123684644699
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "hazel.002",
+      "baseColorLinear": [
+        0.18116424977779388,
+        0.07227185368537903,
+        0.024157632142305374
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 85345,
+  "insideNodes": 4775
+}

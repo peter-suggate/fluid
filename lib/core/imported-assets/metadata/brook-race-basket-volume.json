@@ -1,0 +1,509 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "brook-race-basket",
+  "source": "brook-race-basket.glb",
+  "origin": [
+    -0.22615384615384615,
+    -0.010769230769230769,
+    -0.22615384615384615
+  ],
+  "dimensions": [
+    88,
+    72,
+    88
+  ],
+  "cellSize": 0.005384615384615384,
+  "bandWidth": 0.010769230769230769,
+  "brickCount": 438,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Warm willow",
+      "baseColorLinear": [
+        0.38637346029281616,
+        0.13300755620002747,
+        0.03020261600613594
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow",
+      "baseColorLinear": [
+        0.48078104853630066,
+        0.17315402626991272,
+        0.03202473744750023
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/21,13,5/r0.429",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/20,12,5/r0.429",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/21,13,6/r0.429",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/22,14,6/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.1719559031258607,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/23,15,6/r0.571",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.19941489015347055,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/22,13,6/r0.429",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/23,14,6/r0.571",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.1719559031258607,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/22,13,6/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/22,14,6/r0.429",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.1719559031258607,
+        0.03113008990948415
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/24,15,7/r0.714",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.19941489015347055,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/23,15,7/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.19941489015347055,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/23,15,7/r0.571",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.19941489015347055,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/24,16,7/r0.714",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.229274769922375,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/21,12,5/r0.429",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,14,7/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.1719559031258607,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,6/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,6/r0.571",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,6/r0.571",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,7/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,14,7/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.1719559031258607,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,13,7/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/20,12,5/r0.286",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,6/r0.429",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.03113008990948415
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/19,12,5/r0.429",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,13,7/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/25,16,7/r0.714",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.229274769922375,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/23,14,7/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.1719559031258607,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,7/r0.571",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/24,15,7/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.19941489015347055,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,13,6/r0.571",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,5/r0.429",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/19,11,5/r0.429",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,5/r0.571",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/21,13,6/r0.571",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/23,15,6/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.19941489015347055,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/18,11,5/r0.429",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/18,11,5/r0.286",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,13,6/r0.429",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,6/r0.429",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/19,11,5/r0.286",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/25,17,7/r0.714",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.26159205028716875,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/23,14,7/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.1719559031258607,
+        0.041722573919128626
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/19,12,5/r0.571",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,14,7/r0.857",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.1719559031258607,
+        0.041722573919128626
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/20,11,5/r0.286",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Honey willow/24,16,7/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.229274769922375,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 245272,
+  "insideNodes": 25292
+}

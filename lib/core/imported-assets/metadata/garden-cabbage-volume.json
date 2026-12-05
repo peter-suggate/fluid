@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "garden-cabbage",
+  "source": "garden-cabbage.glb",
+  "origin": [
+    -0.182,
+    -0.0065,
+    -0.1885
+  ],
+  "dimensions": [
+    56,
+    40,
+    64
+  ],
+  "cellSize": 0.0065,
+  "bandWidth": 0.013,
+  "brickCount": 178,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "lavender",
+      "baseColorLinear": [
+        0.3324515223503113,
+        0.21952620148658752,
+        0.34670406579971313
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "jade",
+      "baseColorLinear": [
+        0.08228270709514618,
+        0.2345505803823471,
+        0.1441284716129303
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "sage",
+      "baseColorLinear": [
+        0.13286831974983215,
+        0.30946892499923706,
+        0.18447498977184296
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 98401,
+  "insideNodes": 5894
+}

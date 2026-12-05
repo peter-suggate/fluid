@@ -1,0 +1,620 @@
+{
+  "camera": {
+    "azimuth_rad": -0.08,
+    "elevation_rad": 0.375,
+    "distance_m": 12.15,
+    "tanHalfFov": 0.34,
+    "target_m": {
+      "x": 0.12,
+      "y": 1.46,
+      "z": 0.06
+    }
+  },
+  "sun": [
+    -0.54,
+    0.76,
+    0.36
+  ],
+  "instances": [
+    {
+      "asset": "cove-headlands",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-north-shore",
+      "position": [
+        -6.0,
+        1.25,
+        -4.5
+      ],
+      "yaw": 0,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-east-shore",
+      "position": [
+        6.0,
+        1.25,
+        -4.5
+      ],
+      "yaw": -1.5707963267948966,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-south-shore",
+      "position": [
+        6.0,
+        1.25,
+        4.5
+      ],
+      "yaw": 3.141592653589793,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-west-shore",
+      "position": [
+        -6.0,
+        1.25,
+        4.5
+      ],
+      "yaw": 1.5707963267948966,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        -7.7,
+        2.1212760117295555,
+        -5.9
+      ],
+      "yaw": 0.07,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        -4.7,
+        2.3314110123237106,
+        -6.6
+      ],
+      "yaw": 0.2,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak-72",
+      "position": [
+        -2.85,
+        2.1824249526973594,
+        -9.9
+      ],
+      "yaw": -0.35,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak-135",
+      "position": [
+        -7.8,
+        2.4259699335606077,
+        -11.2
+      ],
+      "yaw": 0.67,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        2.2,
+        1.8930550983227221,
+        -7.4
+      ],
+      "yaw": -0.16,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        4.85,
+        3.1176227432659944,
+        -7.6
+      ],
+      "yaw": 0.38,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak-135",
+      "position": [
+        7.8,
+        2.5616693013271403,
+        -9.1
+      ],
+      "yaw": 0.14,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        8.3,
+        2.1392953896171116,
+        -4.8
+      ],
+      "yaw": -0.22,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        -8,
+        1.791478971183424,
+        -0.6
+      ],
+      "yaw": -0.35,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        -11,
+        2.1508147053730586,
+        -9
+      ],
+      "yaw": 0.22,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        -9,
+        2.138889819524306,
+        -14
+      ],
+      "yaw": -0.54,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        -4.5,
+        2.1967735134608803,
+        -16
+      ],
+      "yaw": 0.64,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak-72",
+      "position": [
+        1.1,
+        2.1377458449887428,
+        -16
+      ],
+      "yaw": 0.04,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        5,
+        2.270496808211664,
+        -14.8
+      ],
+      "yaw": -0.12,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        9.8,
+        1.9284586542177424,
+        -15
+      ],
+      "yaw": 0.33,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-wind-oak",
+      "position": [
+        10.6,
+        2.073500965999374,
+        -9
+      ],
+      "yaw": 0.3,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-outcrop",
+      "position": [
+        -5.2,
+        1.6896294399594614,
+        -5.15
+      ],
+      "yaw": 0.31,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop-72",
+      "position": [
+        -6.5,
+        1.5471359843453505,
+        -2.0
+      ],
+      "yaw": 0.85,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop",
+      "position": [
+        -3.9,
+        2.3201990409255453,
+        -6.5
+      ],
+      "yaw": 0.1,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop",
+      "position": [
+        2.3,
+        1.5975605819923142,
+        -4.98
+      ],
+      "yaw": -0.12,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop",
+      "position": [
+        4.7,
+        1.7952758721470599,
+        -5.25
+      ],
+      "yaw": 0.49,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop",
+      "position": [
+        6.7,
+        1.6641070029720486,
+        -3.4
+      ],
+      "yaw": 0.16,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop-72",
+      "position": [
+        6.65,
+        1.567568558145731,
+        1.1
+      ],
+      "yaw": 0.49,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop",
+      "position": [
+        -4.72,
+        1.5339327807257548,
+        5.21
+      ],
+      "yaw": -0.13,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop-72",
+      "position": [
+        0.65,
+        1.4935912438378216,
+        5.36
+      ],
+      "yaw": 0.31,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-outcrop-72",
+      "position": [
+        3.7,
+        1.4767362510773019,
+        4.97
+      ],
+      "yaw": -0.44,
+      "surface": "stone"
+    },
+    {
+      "asset": "cove-sea-lily",
+      "position": [
+        -4.12,
+        1.4646316940539543,
+        4.88
+      ],
+      "yaw": 0,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-sea-lily",
+      "position": [
+        3.05,
+        1.4758226550753997,
+        5.05
+      ],
+      "yaw": 1.61,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-sea-lily-145",
+      "position": [
+        -6.21,
+        1.484143863465196,
+        -3.43
+      ],
+      "yaw": -1.35,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-sea-lily",
+      "position": [
+        -5.52,
+        1.7151699141207213,
+        -5.12
+      ],
+      "yaw": 1.28,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-sea-lily",
+      "position": [
+        4.79,
+        1.6419435507616944,
+        -4.93
+      ],
+      "yaw": 0.5,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-sea-lily",
+      "position": [
+        6.24,
+        1.4637650029159996,
+        1.84
+      ],
+      "yaw": 0.2,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-sea-lily-145",
+      "position": [
+        -6.32,
+        1.4589015463835349,
+        1.78
+      ],
+      "yaw": 2.01,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-sea-lily",
+      "position": [
+        5.27,
+        2.8627518526088003,
+        -6.91
+      ],
+      "yaw": -0.56,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        -5.94,
+        1.6900892052059007,
+        -5.08
+      ],
+      "yaw": 0.79,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        -4.05,
+        1.6920340397329172,
+        -5.12
+      ],
+      "yaw": -0.17,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        -2.64,
+        1.9184767411897965,
+        -5.55
+      ],
+      "yaw": 0.41,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        -1.14,
+        1.6021213627512225,
+        -5.05
+      ],
+      "yaw": 1.34,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        1.95,
+        1.6480953573588608,
+        -5.12
+      ],
+      "yaw": 0.45,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        3.02,
+        1.9495800015327671,
+        -5.6
+      ],
+      "yaw": -0.13,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        4.66,
+        1.883054752444222,
+        -5.36
+      ],
+      "yaw": 0.7,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        6.57,
+        1.633601261146694,
+        -4.71
+      ],
+      "yaw": 0.21,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        6.75,
+        1.6863771280102355,
+        -2.71
+      ],
+      "yaw": 1.15,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        -5.62,
+        1.5298885181452506,
+        4.92
+      ],
+      "yaw": -0.14,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        -3.95,
+        1.6076121382722661,
+        5.53
+      ],
+      "yaw": 0.46,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        -0.37,
+        1.6284435046121353,
+        5.44
+      ],
+      "yaw": 0.83,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        0.47,
+        1.5645352520126,
+        5.7
+      ],
+      "yaw": -0.63,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-rockrose",
+      "position": [
+        3.89,
+        1.5065538566386638,
+        4.95
+      ],
+      "yaw": 1.47,
+      "surface": "foliage"
+    },
+    {
+      "asset": "cove-leaf-fall",
+      "position": [
+        -1.78,
+        1.7596053756880348,
+        5.65
+      ],
+      "yaw": 0.58,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-leaf-fall",
+      "position": [
+        -0.65,
+        1.729628542048061,
+        5.68
+      ],
+      "yaw": 0.11,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-leaf-fall",
+      "position": [
+        0.95,
+        1.5136566064582686,
+        5.38
+      ],
+      "yaw": 1.37,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-leaf-fall",
+      "position": [
+        -3.35,
+        1.7241409414829945,
+        5.79
+      ],
+      "yaw": 1.98,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-leaf-fall",
+      "position": [
+        -1.27,
+        1.664466424477868,
+        -5.12
+      ],
+      "yaw": -0.44,
+      "surface": "organic"
+    },
+    {
+      "asset": "cove-jetty",
+      "position": [
+        -2.64,
+        1.77,
+        4.92
+      ],
+      "yaw": -0.94,
+      "surface": "wood"
+    },
+    {
+      "asset": "cove-daymark",
+      "position": [
+        7.65,
+        1.8921636508704414,
+        -3.47
+      ],
+      "yaw": 0.16,
+      "surface": "architectural"
+    }
+  ]
+}

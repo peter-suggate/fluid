@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "garden-runner-beans",
+  "source": "garden-runner-beans.glb",
+  "origin": [
+    -0.22499999999999998,
+    -0.026999999999999996,
+    -0.23399999999999999
+  ],
+  "dimensions": [
+    56,
+    96,
+    56
+  ],
+  "cellSize": 0.009,
+  "bandWidth": 0.018,
+  "brickCount": 236,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "hazel.001",
+      "baseColorLinear": [
+        0.18116424977779388,
+        0.07227185368537903,
+        0.024157632142305374
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "peeled hazel",
+      "baseColorLinear": [
+        0.423267662525177,
+        0.19120168685913086,
+        0.05951123684644699
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "young leaf.001",
+      "baseColorLinear": [
+        0.30946892499923706,
+        0.4125426113605499,
+        0.05126945674419403
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "pea.002",
+      "baseColorLinear": [
+        0.17144110798835754,
+        0.31398871541023254,
+        0.0382043719291687
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "pod",
+      "baseColorLinear": [
+        0.6583748459815979,
+        0.08650045841932297,
+        0.023153366521000862
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "cord",
+      "baseColorLinear": [
+        0.6038273572921753,
+        0.3915724754333496,
+        0.14995978772640228
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 131513,
+  "insideNodes": 2942
+}

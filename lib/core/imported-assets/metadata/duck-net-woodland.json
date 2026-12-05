@@ -1,0 +1,263 @@
+{
+  "camera": {
+    "azimuth_rad": 0.41,
+    "elevation_rad": 0.62,
+    "distance_m": 3.7,
+    "tanHalfFov": 0.187,
+    "target_m": {
+      "x": 0.09,
+      "y": 0.78,
+      "z": -0.078
+    }
+  },
+  "sun": [
+    -0.54,
+    0.74,
+    -0.4
+  ],
+  "instances": [
+    {
+      "asset": "brook-creek",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone"
+    },
+    {
+      "asset": "brook-stones-1",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1
+      ],
+      "surface": "stone"
+    },
+    {
+      "asset": "brook-stones-2",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        2
+      ],
+      "surface": "stone"
+    },
+    {
+      "asset": "brook-stones-3",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        3
+      ],
+      "surface": "stone"
+    },
+    {
+      "asset": "brook-north-rock",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone"
+    },
+    {
+      "asset": "brook-north-moss",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage"
+    },
+    {
+      "asset": "brook-south-rock",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone"
+    },
+    {
+      "asset": "brook-south-moss",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage"
+    },
+    {
+      "asset": "brook-near-herbs",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage"
+    },
+    {
+      "asset": "brook-far-herbs",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage"
+    },
+    {
+      "asset": "brook-alder-roots",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood"
+    },
+    {
+      "asset": "brook-canopy-bough",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage"
+    },
+    {
+      "asset": "brook-woodland-moss",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage"
+    },
+    {
+      "asset": "brook-copper-leaves",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "organic"
+    },
+    {
+      "asset": "brook-race-basket",
+      "position": [
+        -0.325,
+        0.718,
+        0.563
+      ],
+      "yaw": 0,
+      "levels": [
+        1
+      ],
+      "surface": "wood"
+    },
+    {
+      "asset": "brook-race-basket",
+      "position": [
+        -0.325,
+        0.718,
+        0.563
+      ],
+      "yaw": 0,
+      "levels": [
+        2
+      ],
+      "surface": "wood"
+    },
+    {
+      "asset": "brook-race-basket",
+      "position": [
+        -0.325,
+        0.718,
+        0.563
+      ],
+      "yaw": 0,
+      "levels": [
+        3
+      ],
+      "surface": "wood"
+    }
+  ]
+}

@@ -1,0 +1,2072 @@
+{
+  "camera": {
+    "azimuth_rad": 0.88,
+    "elevation_rad": 0.5,
+    "distance_m": 5.03,
+    "tanHalfFov": 0.27,
+    "target_m": {
+      "x": 0.28,
+      "y": 0.75,
+      "z": -0.48
+    }
+  },
+  "sun": [
+    -0.53,
+    0.81,
+    0.32
+  ],
+  "instances": [
+    {
+      "asset": "garden-ground",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "organic",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-apple-bough",
+      "position": [
+        -2.31,
+        0.7,
+        0.51
+      ],
+      "yaw": 0.6,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-apple-bough",
+      "position": [
+        -1.15,
+        1.21,
+        1.19
+      ],
+      "yaw": 0.92,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        -1.87,
+        0.88,
+        0.77
+      ],
+      "yaw": 6.076850992489685,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        -1.96,
+        0.88,
+        0.52
+      ],
+      "yaw": 4.501910220368446,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        -1.29,
+        0.88,
+        -0.27
+      ],
+      "yaw": 2.9402413649483536,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        -1.81,
+        0.88,
+        -0.69
+      ],
+      "yaw": 0.1498128412004689,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        -0.68,
+        0.53,
+        -0.96
+      ],
+      "yaw": 1.3296764778201828,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        0.49,
+        0.53,
+        -0.91
+      ],
+      "yaw": 2.0033107139090087,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        -0.06,
+        0.53,
+        1.55
+      ],
+      "yaw": 2.4364547816240583,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        0.07,
+        0.53,
+        1.48
+      ],
+      "yaw": 4.952289895132545,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        0.13,
+        0.53,
+        1.58
+      ],
+      "yaw": 0.005097945260480566,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        1.54,
+        0.23,
+        -1.01
+      ],
+      "yaw": 3.2382093256683917,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        1.49,
+        0.23,
+        0.89
+      ],
+      "yaw": 4.139210734418588,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        -3.2,
+        0.8997120914804378,
+        0.8
+      ],
+      "yaw": 0.9,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -4.005690116044261,
+        1.1510075360711456,
+        0.4478800816361191
+      ],
+      "yaw": 0.10407385301003202,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -3.7259656303224618,
+        1.186180682423212,
+        0.09538297230375153
+      ],
+      "yaw": 0.17733241656432952,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        -2.65,
+        0.8825407966402077,
+        0.04
+      ],
+      "yaw": 0.89,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -3.452128691376882,
+        1.1697307873706535,
+        -0.32015907939410704
+      ],
+      "yaw": -0.4165710764132866,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -3.168893279418718,
+        1.165856839549963,
+        -0.6698413657811777
+      ],
+      "yaw": 2.469796759286578,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        -2.2,
+        0.8796989692959925,
+        -0.78
+      ],
+      "yaw": 0.92,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -3.0125709122756903,
+        1.188798993391035,
+        -1.115936768638761
+      ],
+      "yaw": -3.0035121886301264,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -2.7399518417861324,
+        1.120149553636678,
+        -1.4739574976551257
+      ],
+      "yaw": 0.3521357690609257,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        -1.46,
+        0.8792916968099189,
+        -1.3
+      ],
+      "yaw": 0.32,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -1.9409595455922495,
+        1.2073713444086838,
+        -2.0360726292314486
+      ],
+      "yaw": -1.114806603555063,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -1.5138036074551509,
+        1.2377895805293608,
+        -2.1776275815087014
+      ],
+      "yaw": 2.1506196654343377,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        -0.53,
+        0.8493921926044512,
+        -1.68
+      ],
+      "yaw": 0.47,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -1.1155562074161571,
+        1.2077336112005677,
+        -2.335933630755739
+      ],
+      "yaw": -0.34504410416924314,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -0.714350477728259,
+        1.1869605836126609,
+        -2.53973245917632
+      ],
+      "yaw": -3.0659952696663004,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        0.36,
+        0.9523971352981773,
+        -2.17
+      ],
+      "yaw": 0.52,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -0.25760743259464747,
+        1.1972887753888275,
+        -2.7958482717111615
+      ],
+      "yaw": -2.7762854411681595,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        0.13291119826029496,
+        1.1899129654353213,
+        -3.019444333740843
+      ],
+      "yaw": 2.4450377588694012,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        1.16,
+        0.9261465920759083,
+        -2.74
+      ],
+      "yaw": 0.66,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        0.4611024237356741,
+        1.1630535993664533,
+        -3.273542105078738
+      ],
+      "yaw": 0.028748052990062334,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        0.8165989279094884,
+        1.1583688005006225,
+        -3.549444688466783
+      ],
+      "yaw": -0.2532382555355661,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        1.97,
+        0.8483506436690507,
+        -3.34
+      ],
+      "yaw": 0.64,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        1.281912329318001,
+        1.2112448548779353,
+        -3.8874124198951097
+      ],
+      "yaw": -3.0535354734906166,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        1.6428554203659327,
+        1.2312285411558639,
+        -4.156150368508186
+      ],
+      "yaw": -1.716632783561017,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-wattle",
+      "position": [
+        2.78,
+        0.9150451912159052,
+        -3.94
+      ],
+      "yaw": 0.64,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        2.0919123293180006,
+        1.2113579610079994,
+        -4.487412419895111
+      ],
+      "yaw": 0.6100086078369928,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        2.4528554203659323,
+        1.1983231460512955,
+        -4.7561503685081865
+      ],
+      "yaw": 0.12030760733323564,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-runner-beans",
+      "position": [
+        -0.83,
+        0.8930853603412449,
+        -1.11
+      ],
+      "yaw": 2.308353531503912,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-runner-beans",
+      "position": [
+        -0.33,
+        0.8016338860867087,
+        -1.49
+      ],
+      "yaw": 2.627330460833353,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-runner-beans",
+      "position": [
+        0.24,
+        0.935658199713688,
+        -1.83
+      ],
+      "yaw": 3.477239000176936,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hollyhock",
+      "position": [
+        0.71,
+        0.8939627278531361,
+        -2.02
+      ],
+      "yaw": 5.312639829580179,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hollyhock",
+      "position": [
+        0.98,
+        0.8920863517018327,
+        -2.26
+      ],
+      "yaw": 0.20106988401796186,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hollyhock",
+      "position": [
+        1.21,
+        0.9141646487115964,
+        -2.45
+      ],
+      "yaw": 2.617646420303447,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hollyhock",
+      "position": [
+        -2.49,
+        0.9037876415953948,
+        -0.7
+      ],
+      "yaw": 0.7649206796853031,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.9,
+        0.895,
+        -0.28
+      ],
+      "yaw": 4.8977891870540065,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.81,
+        0.895,
+        -0.49
+      ],
+      "yaw": 1.0358292559956612,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.65,
+        0.895,
+        -0.85
+      ],
+      "yaw": 3.808954645781617,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.32,
+        0.895,
+        -0.64
+      ],
+      "yaw": 2.5748805756839426,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.04,
+        0.895,
+        0.91
+      ],
+      "yaw": 0.37968271532707343,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -0.88,
+        0.895,
+        -0.74
+      ],
+      "yaw": 3.763606306740894,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -0.19,
+        0.545,
+        -1.04
+      ],
+      "yaw": 3.284464367755713,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -0.11,
+        0.545,
+        -0.72
+      ],
+      "yaw": 1.9046758514067372,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.42,
+        0.545,
+        0.94
+      ],
+      "yaw": 5.8310706628373135,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.56,
+        0.545,
+        0.86
+      ],
+      "yaw": 5.158586833244868,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.65,
+        0.245,
+        -0.85
+      ],
+      "yaw": 3.319287061013181,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.34,
+        0.245,
+        -0.82
+      ],
+      "yaw": 0.46430439526041134,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.49,
+        0.245,
+        0.64
+      ],
+      "yaw": 1.56838719846304,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.45,
+        0.245,
+        0.94
+      ],
+      "yaw": 0.6669021041723956,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.38,
+        0.245,
+        1.1
+      ],
+      "yaw": 0.17969349994714226,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.7,
+        0.895,
+        1.14
+      ],
+      "yaw": 5.040875197782225,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.94,
+        0.895,
+        1.05
+      ],
+      "yaw": 5.4092728082151735,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.11,
+        0.895,
+        1.34
+      ],
+      "yaw": 0.870649650795374,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        -1.18,
+        0.895,
+        1.25
+      ],
+      "yaw": 4.322112109131694,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.2750573312788039,
+        0.5720617516465857,
+        -1.231213201688624
+      ],
+      "yaw": -1.8204468233336295,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.33707907092573136,
+        0.5129437416992365,
+        -1.1066650957891881
+      ],
+      "yaw": 0.6484747055890896,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        0.46665743605184223,
+        0.5224492719495519,
+        -1.1532994067291304
+      ],
+      "yaw": 2.3889439588171006,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.5197166099705472,
+        0.5286409587200609,
+        -1.172699935233802
+      ],
+      "yaw": -2.1774393526739244,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.637059721674566,
+        0.3018305590948853,
+        -1.2332700472178597
+      ],
+      "yaw": 0.44499274045022164,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.6792907487167772,
+        0.2859513310477406,
+        -1.2185970080026367
+      ],
+      "yaw": 0.09021443245284422,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.7771024041721197,
+        0.32850573891007484,
+        -1.2591701116604777
+      ],
+      "yaw": -2.940075141679819,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.8200209565944637,
+        0.5108175232638251,
+        -1.3914759196668007
+      ],
+      "yaw": -2.992050960637717,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.9529134449585145,
+        0.5243726885128008,
+        -1.4041855954176596
+      ],
+      "yaw": -2.920326407532624,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        0.9886876369174861,
+        0.5204830394692284,
+        -1.401890779932867
+      ],
+      "yaw": -0.6342516515924932,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.03512187543945,
+        0.403970517892691,
+        -1.3173540258365029
+      ],
+      "yaw": 1.6860925976219008,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        1.163811990614672,
+        0.5718041523137916,
+        -1.4343783242862798
+      ],
+      "yaw": 3.0145153655562593,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.2594947108146513,
+        0.5911360863095416,
+        -1.443647123168767
+      ],
+      "yaw": 0.022171236877737144,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.3683536743459566,
+        0.6539692665162878,
+        -1.482289732290519
+      ],
+      "yaw": -0.1397880837281158,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.4325791734136988,
+        0.6980333425826792,
+        -1.5106936134134699
+      ],
+      "yaw": -3.012672045431962,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.4690843956894148,
+        0.6513115296580818,
+        -1.472640143926457
+      ],
+      "yaw": 0.12395786993172164,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.5786469011277793,
+        0.6681673561908932,
+        -1.5150483664046273
+      ],
+      "yaw": 1.948890177750811,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.652556472717032,
+        0.8784029199559524,
+        -1.6826825776013932
+      ],
+      "yaw": -1.93897445717877,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        1.7617271717131362,
+        0.6814549479908799,
+        -1.513177828086802
+      ],
+      "yaw": 2.9056119066712016,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.8026731229461468,
+        0.7506966535527801,
+        -1.55738098262335
+      ],
+      "yaw": -1.9892938138119551,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        1.992498814588638,
+        0.8907253022166652,
+        -1.7412289384732296
+      ],
+      "yaw": 2.816204912216202,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flower-border",
+      "position": [
+        2.084782096202817,
+        0.8894017438289438,
+        -1.8190751504023115
+      ],
+      "yaw": 0.16824542342019866,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-tuft",
+      "position": [
+        2.092093601471675,
+        0.8429266193324477,
+        -1.6260892823521198
+      ],
+      "yaw": -1.580449876695136,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-rockery",
+      "position": [
+        -1.91,
+        0.855,
+        -0.47
+      ],
+      "yaw": 1.5683659272283244,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-rockery",
+      "position": [
+        -1.29,
+        0.855,
+        -0.73
+      ],
+      "yaw": 0.5392897102541365,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-rockery",
+      "position": [
+        -0.14,
+        0.505,
+        -0.92
+      ],
+      "yaw": -2.0321044332785005,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-rockery",
+      "position": [
+        0.25,
+        0.505,
+        -0.98
+      ],
+      "yaw": 2.3818789487311998,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-rockery",
+      "position": [
+        1.4,
+        0.20500000000000002,
+        -0.88
+      ],
+      "yaw": -2.913023224096588,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-rockery",
+      "position": [
+        1.45,
+        0.20500000000000002,
+        0.59
+      ],
+      "yaw": 2.8009274550328582,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-rockery",
+      "position": [
+        0.25,
+        0.5051246611778116,
+        1.04
+      ],
+      "yaw": 2.9441141384393825,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "stone",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -2.82,
+        1.1833048545978788,
+        -2.1372
+      ],
+      "yaw": 1.2277234869400164,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -2.33,
+        1.1475886901185715,
+        -2.4017999999999997
+      ],
+      "yaw": 0.02677789618568127,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -1.8399999999999999,
+        1.180331020525569,
+        -2.6664000000000003
+      ],
+      "yaw": 0.3086898138492358,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -1.3499999999999999,
+        1.1958821892620946,
+        -2.931
+      ],
+      "yaw": 0.6527251337144682,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -0.8599999999999999,
+        1.2222848530549626,
+        -3.1956
+      ],
+      "yaw": -1.1642291192201806,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        -0.36999999999999966,
+        1.255606081686019,
+        -3.4602000000000004
+      ],
+      "yaw": 1.6090182922797078,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        0.1200000000000001,
+        1.2212746141714454,
+        -3.7248
+      ],
+      "yaw": 0.07945280153576739,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        0.6099999999999999,
+        1.190886242086668,
+        -3.9894000000000003
+      ],
+      "yaw": 0.24898985615320424,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        1.1,
+        1.2296210401399417,
+        -4.2540000000000004
+      ],
+      "yaw": 2.9391249815538947,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        1.5900000000000003,
+        1.234609406966747,
+        -4.5186
+      ],
+      "yaw": 1.5336282206502796,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        2.0800000000000005,
+        1.1932133914502046,
+        -4.783200000000001
+      ],
+      "yaw": 1.5467139193189636,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-hedge",
+      "position": [
+        2.57,
+        1.1929059351710856,
+        -5.0478000000000005
+      ],
+      "yaw": -0.2760689612578777,
+      "levels": [
+        1,
+        2,
+        3
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-terraces-1",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1
+      ],
+      "surface": "organic",
+      "role": "collisionSkin"
+    },
+    {
+      "asset": "garden-masonry-1",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        1
+      ],
+      "surface": "stone",
+      "role": "collisionSkin"
+    },
+    {
+      "asset": "garden-cabbage",
+      "position": [
+        -0.15600000000000003,
+        0.544,
+        -0.11309999999999999
+      ],
+      "yaw": 0.4818313925241716,
+      "levels": [
+        1
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-cabbage",
+      "position": [
+        -0.15600000000000003,
+        0.544,
+        0.11309999999999999
+      ],
+      "yaw": 4.494529933203822,
+      "levels": [
+        1
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flag",
+      "position": [
+        -1.3,
+        0.9,
+        -0.2
+      ],
+      "yaw": -0.22,
+      "levels": [
+        1
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flag",
+      "position": [
+        -1.1,
+        0.9,
+        -0.2
+      ],
+      "yaw": -0.22,
+      "levels": [
+        1
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flag",
+      "position": [
+        -0.9,
+        0.9,
+        -0.2
+      ],
+      "yaw": -0.22,
+      "levels": [
+        1
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flag",
+      "position": [
+        -1.3,
+        0.9,
+        0.2
+      ],
+      "yaw": -0.22,
+      "levels": [
+        1
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flag",
+      "position": [
+        -1.1,
+        0.9,
+        0.2
+      ],
+      "yaw": -0.22,
+      "levels": [
+        1
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-flag",
+      "position": [
+        -0.9,
+        0.9,
+        0.2
+      ],
+      "yaw": -0.22,
+      "levels": [
+        1
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-terraces-2",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        2
+      ],
+      "surface": "organic",
+      "role": "collisionSkin"
+    },
+    {
+      "asset": "garden-masonry-2",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        2
+      ],
+      "surface": "stone",
+      "role": "collisionSkin"
+    },
+    {
+      "asset": "garden-cabbage",
+      "position": [
+        1.244,
+        0.244,
+        -0.5881
+      ],
+      "yaw": 4.857011552107752,
+      "levels": [
+        2
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-cabbage",
+      "position": [
+        1.244,
+        0.244,
+        -0.3619
+      ],
+      "yaw": 4.201135699813006,
+      "levels": [
+        2
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-squash",
+      "position": [
+        1.244,
+        0.244,
+        0.23690000000000005
+      ],
+      "yaw": 4.30972448566912,
+      "levels": [
+        2
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-squash",
+      "position": [
+        1.244,
+        0.244,
+        0.4631
+      ],
+      "yaw": 3.252984760267718,
+      "levels": [
+        2
+      ],
+      "surface": "foliage",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-bearings",
+      "position": [
+        -0.55,
+        0.5479999999999999,
+        0.0
+      ],
+      "yaw": 0,
+      "levels": [
+        2
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    },
+    {
+      "asset": "garden-waterwheel",
+      "position": [
+        -0.55,
+        0.6,
+        0.0
+      ],
+      "yaw": 0,
+      "levels": [
+        2
+      ],
+      "surface": "wood",
+      "role": "movingReference"
+    },
+    {
+      "asset": "garden-terraces-3",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        3
+      ],
+      "surface": "organic",
+      "role": "collisionSkin"
+    },
+    {
+      "asset": "garden-masonry-3",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "yaw": 0,
+      "levels": [
+        3
+      ],
+      "surface": "stone",
+      "role": "collisionSkin"
+    },
+    {
+      "asset": "garden-boat",
+      "position": [
+        -1.55,
+        0.76,
+        -0.45
+      ],
+      "yaw": 0,
+      "levels": [
+        3
+      ],
+      "surface": "wood",
+      "role": "movingReference"
+    },
+    {
+      "asset": "garden-landing",
+      "position": [
+        -1.22,
+        0.917,
+        0.605
+      ],
+      "yaw": 0,
+      "levels": [
+        3
+      ],
+      "surface": "wood",
+      "role": "scenery"
+    }
+  ]
+}

@@ -1,0 +1,549 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "brook-creek",
+  "source": "brook-creek.glb",
+  "origin": [
+    -3.57,
+    -0.15,
+    -3.36
+  ],
+  "dimensions": [
+    240,
+    40,
+    224
+  ],
+  "cellSize": 0.03,
+  "bandWidth": 0.06,
+  "brickCount": 3937,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "River gravel",
+      "baseColorLinear": [
+        0.06057199090719223,
+        0.2477528154850006,
+        0.1901208609342575
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist",
+      "baseColorLinear": [
+        0.1285422295331955,
+        0.15484489500522614,
+        0.19067096710205078
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth",
+      "baseColorLinear": [
+        0.39708149433135986,
+        0.14300020039081573,
+        0.04380926862359047
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/13,14,15/r0.714",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.1719559031258607,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/13,14,16/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.1719559031258607,
+        0.229274769922375
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/14,15,16/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.19941489015347055,
+        0.229274769922375
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/14,15,17/r1.000",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.19941489015347055,
+        0.26159205028716875
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/13,14,15/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.1719559031258607,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/14,15,17/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.19941489015347055,
+        0.26159205028716875
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/12,14,15/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.1719559031258607,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/12,13,15/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.14683923082122904,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/12,13,14/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/13,15,16/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.19941489015347055,
+        0.229274769922375
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/11,13,14/r0.714",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/11,12,14/r0.571",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.1240040094060311,
+        0.1719559031258607
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/11,12,14/r0.714",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.1240040094060311,
+        0.1719559031258607
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/13,14,16/r0.714",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.1719559031258607,
+        0.229274769922375
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/10,12,13/r0.571",
+      "baseColorLinear": [
+        0.0849214566468118,
+        0.1240040094060311,
+        0.14683923082122904
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/10,11,13/r0.571",
+      "baseColorLinear": [
+        0.0849214566468118,
+        0.10338683447877332,
+        0.14683923082122904
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/11,12,13/r0.571",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.1240040094060311,
+        0.14683923082122904
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/11,13,14/r0.571",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/12,13,14/r0.571",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.14683923082122904,
+        0.1719559031258607
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/15,16,17/r1.000",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.229274769922375,
+        0.26159205028716875
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/21,13,7/r0.857",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/20,13,7/r0.857",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/19,12,6/r0.714",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.1240040094060311,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/20,12,7/r0.714",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/21,14,8/r1.000",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.1719559031258607,
+        0.05416457340265298
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/21,13,8/r0.857",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.05416457340265298
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/21,13,8/r1.000",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.05416457340265298
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/22,14,8/r1.000",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.1719559031258607,
+        0.05416457340265298
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/20,12,7/r0.857",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.041722573919128626
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/19,12,7/r0.714",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.1240040094060311,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/14,15,16/r1.000",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.19941489015347055,
+        0.229274769922375
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Banded schist/15,15,17/r1.000",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.19941489015347055,
+        0.26159205028716875
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/19,11,6/r0.571",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.10338683447877332,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/19,11,6/r0.714",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.10338683447877332,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/21,13,7/r1.000",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/21,14,8/r0.857",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.1719559031258607,
+        0.05416457340265298
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/19,12,6/r0.571",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.1240040094060311,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/20,13,7/r0.714",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Ochre earth/18,11,6/r0.571",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/8,17,15/r0.571",
+      "baseColorLinear": [
+        0.05416457340265298,
+        0.26159205028716875,
+        0.19941489015347055
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/8,16,15/r0.571",
+      "baseColorLinear": [
+        0.05416457340265298,
+        0.229274769922375,
+        0.19941489015347055
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/8,16,14/r0.571",
+      "baseColorLinear": [
+        0.05416457340265298,
+        0.229274769922375,
+        0.1719559031258607
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/8,17,15/r0.714",
+      "baseColorLinear": [
+        0.05416457340265298,
+        0.26159205028716875,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/7,16,14/r0.571",
+      "baseColorLinear": [
+        0.041722573919128626,
+        0.229274769922375,
+        0.1719559031258607
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/9,17,15/r0.714",
+      "baseColorLinear": [
+        0.06853841290915133,
+        0.26159205028716875,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/8,16,15/r0.714",
+      "baseColorLinear": [
+        0.05416457340265298,
+        0.229274769922375,
+        0.19941489015347055
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/9,17,15/r0.857",
+      "baseColorLinear": [
+        0.06853841290915133,
+        0.26159205028716875,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/7,16,14/r0.429",
+      "baseColorLinear": [
+        0.041722573919128626,
+        0.229274769922375,
+        0.1719559031258607
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "River gravel/10,17,15/r0.857",
+      "baseColorLinear": [
+        0.0849214566468118,
+        0.26159205028716875,
+        0.19941489015347055
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 2094873,
+  "insideNodes": 1228178
+}

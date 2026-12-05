@@ -1,0 +1,549 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "brook-copper-leaves",
+  "source": "brook-copper-leaves.glb",
+  "origin": [
+    -1.089,
+    0.39599999999999996,
+    -1.5165
+  ],
+  "dimensions": [
+    448,
+    88,
+    640
+  ],
+  "cellSize": 0.0045,
+  "bandWidth": 0.009,
+  "brickCount": 249,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Copper leaf",
+      "baseColorLinear": [
+        0.6271471977233887,
+        0.15776696801185608,
+        0.016863515600562096
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow",
+      "baseColorLinear": [
+        0.38637346029281616,
+        0.13300755620002747,
+        0.03020261600613594
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,14,4/r0.714",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/25,13,4/r0.714",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/25,14,4/r0.714",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,12,4/r0.714",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.1240040094060311,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,14,5/r0.714",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.1719559031258607,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,15,5/r0.714",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.19941489015347055,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,13,4/r0.714",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,12,3/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.1240040094060311,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,11,3/r0.571",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.10338683447877332,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/22,10,3/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.0849214566468118,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,12,3/r0.571",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.1240040094060311,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,12,3/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.1240040094060311,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,12,4/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.1240040094060311,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/27,15,5/r0.857",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.19941489015347055,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/27,15,5/r0.714",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.19941489015347055,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,15,5/r0.857",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.19941489015347055,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,11,3/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.10338683447877332,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,14,5/r0.857",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.1719559031258607,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/27,16,5/r0.857",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.229274769922375,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,14,4/r0.857",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,13,4/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/25,13,4/r0.571",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/22,11,3/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.10338683447877332,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/22,10,3/r0.429",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.0849214566468118,
+        0.009529478582354435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/21,10,2/r0.429",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.0849214566468118,
+        0.0053705373494325435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,12,3/r0.714",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.1240040094060311,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/19,11,5/r0.429",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/19,12,5/r0.429",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,5/r0.429",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,6/r0.429",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.03113008990948415
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/18,11,5/r0.286",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,6/r0.571",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,6/r0.571",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/22,10,2/r0.429",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.0849214566468118,
+        0.0053705373494325435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,12,5/r0.571",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1240040094060311,
+        0.02229888300503533
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,14,7/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.1719559031258607,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,13,7/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,7/r0.571",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/20,13,6/r0.571",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/28,16,5/r0.857",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.229274769922375,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,7/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/21,9,2/r0.429",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.06853841290915133,
+        0.0053705373494325435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/21,13,6/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/28,16,6/r0.857",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.229274769922375,
+        0.03113008990948415
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/18,11,5/r0.429",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/22,13,7/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/28,16,5/r1.000",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.229274769922375,
+        0.02229888300503533
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/25,13,4/r0.857",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Warm willow/19,11,5/r0.286",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.10338683447877332,
+        0.02229888300503533
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/25,14,4/r0.857",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 148100,
+  "insideNodes": 2752
+}

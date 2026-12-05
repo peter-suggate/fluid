@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "brook-alder-roots",
+  "source": "brook-alder-roots.glb",
+  "origin": [
+    -0.78,
+    0.528,
+    -1.3800000000000001
+  ],
+  "dimensions": [
+    152,
+    128,
+    96
+  ],
+  "cellSize": 0.012,
+  "bandWidth": 0.024,
+  "brickCount": 727,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Bark willow",
+      "baseColorLinear": [
+        0.18771091103553772,
+        0.06094864010810852,
+        0.020460540428757668
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/15,9,5/r0.857",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.06853841290915133,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/17,10,5/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/16,9,5/r0.857",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.06853841290915133,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/16,10,5/r0.857",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/17,10,6/r1.000",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.03113008990948415
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/18,10,6/r1.000",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.0849214566468118,
+        0.03113008990948415
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/17,10,5/r1.000",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/14,8,5/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.05416457340265298,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/18,10,6/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.0849214566468118,
+        0.03113008990948415
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/15,8,5/r0.857",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.05416457340265298,
+        0.02229888300503533
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/17,10,6/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
+        0.03113008990948415
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/13,8,4/r0.714",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.05416457340265298,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/13,7,4/r0.714",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/14,8,4/r0.714",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.05416457340265298,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/14,8,5/r0.714",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.05416457340265298,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/14,8,4/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.05416457340265298,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/13,8,4/r0.857",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.05416457340265298,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/15,9,5/r0.714",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.06853841290915133,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/12,7,4/r0.714",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/12,7,4/r0.571",
+      "baseColorLinear": [
+        0.1240040094060311,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/15,8,5/r0.714",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.05416457340265298,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/11,7,4/r0.571",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/11,6,4/r0.571",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.03113008990948415,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/13,8,4/r0.571",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.05416457340265298,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/13,7,4/r0.571",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/16,9,5/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.06853841290915133,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/14,8,4/r0.571",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.05416457340265298,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/11,7,4/r0.714",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.041722573919128626,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/16,9,5/r1.000",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.06853841290915133,
+        0.02229888300503533
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/16,10,5/r1.000",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/14,8,5/r0.571",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.05416457340265298,
+        0.02229888300503533
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/13,8,5/r0.714",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.05416457340265298,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/11,6,4/r0.714",
+      "baseColorLinear": [
+        0.10338683447877332,
+        0.03113008990948415,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Bark willow/16,10,5/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.0849214566468118,
+        0.02229888300503533
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 400313,
+  "insideNodes": 114608
+}

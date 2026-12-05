@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "garden-hollyhock",
+  "source": "garden-hollyhock.glb",
+  "origin": [
+    -0.19,
+    -0.03,
+    -0.16
+  ],
+  "dimensions": [
+    32,
+    96,
+    40
+  ],
+  "cellSize": 0.01,
+  "bandWidth": 0.02,
+  "brickCount": 140,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "pollen",
+      "baseColorLinear": [
+        0.8796223998069763,
+        0.46207699179649353,
+        0.06847816705703735
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "pea",
+      "baseColorLinear": [
+        0.17144110798835754,
+        0.31398871541023254,
+        0.0382043719291687
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "flower",
+      "baseColorLinear": [
+        0.8307698965072632,
+        0.20863686501979828,
+        0.30946892499923706
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    },
+    {
+      "name": "rose",
+      "baseColorLinear": [
+        0.6172065734863281,
+        0.07818742096424103,
+        0.13013647496700287
+      ],
+      "roughness": 0.8299999833106995,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 78833,
+  "insideNodes": 1176
+}

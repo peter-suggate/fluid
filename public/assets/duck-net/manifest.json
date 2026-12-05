@@ -1,0 +1,160 @@
+{
+  "collection": {
+    "id": "duck-net",
+    "label": "Duck Net"
+  },
+  "assets": [
+    {
+      "id": "brook-creek",
+      "name": "Alder beck, soil and jade gravel",
+      "mesh": "brook-creek.glb",
+      "volume": "brook-creek.fvx.gz",
+      "cellSize": 0.03,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-stones-1",
+      "name": "Bedrock for level 1",
+      "mesh": "brook-stones-1.glb",
+      "volume": "brook-stones-1.fvx.gz",
+      "cellSize": 0.008,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-stones-2",
+      "name": "Bedrock for level 2",
+      "mesh": "brook-stones-2.glb",
+      "volume": "brook-stones-2.fvx.gz",
+      "cellSize": 0.008,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-stones-3",
+      "name": "Bedrock for level 3",
+      "mesh": "brook-stones-3.glb",
+      "volume": "brook-stones-3.fvx.gz",
+      "cellSize": 0.008,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-north-rock",
+      "name": "Far-bank stone",
+      "mesh": "brook-north-rock.glb",
+      "volume": "brook-north-rock.fvx.gz",
+      "cellSize": 0.012,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-north-moss",
+      "name": "Far-bank moss",
+      "mesh": "brook-north-moss.glb",
+      "volume": "brook-north-moss.fvx.gz",
+      "cellSize": 0.012,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-south-rock",
+      "name": "Near-bank stone",
+      "mesh": "brook-south-rock.glb",
+      "volume": "brook-south-rock.fvx.gz",
+      "cellSize": 0.012,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-south-moss",
+      "name": "Near-bank moss",
+      "mesh": "brook-south-moss.glb",
+      "volume": "brook-south-moss.fvx.gz",
+      "cellSize": 0.012,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-near-herbs",
+      "name": "Near bank sedges and bracken",
+      "mesh": "brook-near-herbs.glb",
+      "volume": "brook-near-herbs.fvx.gz",
+      "cellSize": 0.006,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-far-herbs",
+      "name": "Far bank sedges and bracken",
+      "mesh": "brook-far-herbs.glb",
+      "volume": "brook-far-herbs.fvx.gz",
+      "cellSize": 0.006,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-alder-roots",
+      "name": "The divided alder",
+      "mesh": "brook-alder-roots.glb",
+      "volume": "brook-alder-roots.fvx.gz",
+      "cellSize": 0.012,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-canopy-bough",
+      "name": "Overhanging alder leaves",
+      "mesh": "brook-canopy-bough.glb",
+      "volume": "brook-canopy-bough.fvx.gz",
+      "cellSize": 0.009,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-woodland-moss",
+      "name": "Alder grove moss floor",
+      "mesh": "brook-woodland-moss.glb",
+      "volume": "brook-woodland-moss.fvx.gz",
+      "cellSize": 0.014,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-copper-leaves",
+      "name": "Scattered copper alder leaves",
+      "mesh": "brook-copper-leaves.glb",
+      "volume": "brook-copper-leaves.fvx.gz",
+      "cellSize": 0.0045,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-race-basket",
+      "name": "Willow gathering basket race-basket",
+      "mesh": "brook-race-basket.glb",
+      "volume": "brook-race-basket.fvx.gz",
+      "cellSize": 0.005384615384615384,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-collecting-basket",
+      "name": "Willow gathering basket collecting-basket",
+      "mesh": "brook-collecting-basket.glb",
+      "volume": "brook-collecting-basket.fvx.gz",
+      "cellSize": 0.00641025641025641,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-rubber-duck",
+      "name": "Bathing duck",
+      "mesh": "brook-rubber-duck.glb",
+      "volume": "brook-rubber-duck.fvx.gz",
+      "cellSize": 0.0014,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-stone-duck",
+      "name": "Carved stone duck",
+      "mesh": "brook-stone-duck.glb",
+      "volume": "brook-stone-duck.fvx.gz",
+      "cellSize": 0.0014,
+      "bandCells": 2
+    },
+    {
+      "id": "brook-net-pole",
+      "name": "Ash net pole with linen whipping",
+      "mesh": "brook-net-pole.glb",
+      "volume": "brook-net-pole.fvx.gz",
+      "cellSize": 0.0027,
+      "bandCells": 2
+    }
+  ]
+}

@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "keeper-hessian-sandbag",
+  "source": "keeper-hessian-sandbag.glb",
+  "origin": [
+    -0.0805,
+    -0.049,
+    -0.063
+  ],
+  "dimensions": [
+    48,
+    32,
+    40
+  ],
+  "cellSize": 0.0035,
+  "bandWidth": 0.007,
+  "brickCount": 115,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Hessian",
+      "baseColorLinear": [
+        0.42801323533058167,
+        0.20707590878009796,
+        0.0775383859872818
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/20,14,8/r0.714",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1719559031258607,
+        0.05416457340265298
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/20,14,9/r0.714",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1719559031258607,
+        0.06853841290915133
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/22,16,10/r0.857",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.229274769922375,
+        0.0849214566468118
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/20,14,9/r0.857",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1719559031258607,
+        0.06853841290915133
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/23,17,10/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.26159205028716875,
+        0.0849214566468118
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/21,15,9/r0.857",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.19941489015347055,
+        0.06853841290915133
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/20,15,9/r0.857",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.19941489015347055,
+        0.06853841290915133
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/23,16,10/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.229274769922375,
+        0.0849214566468118
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/21,15,9/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.19941489015347055,
+        0.06853841290915133
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/20,15,9/r0.714",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.19941489015347055,
+        0.06853841290915133
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/21,15,10/r0.857",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.19941489015347055,
+        0.0849214566468118
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/22,15,10/r0.857",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.19941489015347055,
+        0.0849214566468118
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/21,15,10/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.19941489015347055,
+        0.0849214566468118
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/23,17,11/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.26159205028716875,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/21,16,10/r0.857",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.229274769922375,
+        0.0849214566468118
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/22,16,10/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.229274769922375,
+        0.0849214566468118
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/22,15,10/r0.714",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.19941489015347055,
+        0.0849214566468118
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/23,16,11/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.229274769922375,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/24,17,11/r0.857",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.26159205028716875,
+        0.10338683447877332
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/21,16,10/r0.714",
+      "baseColorLinear": [
+        0.41650253270397164,
+        0.229274769922375,
+        0.0849214566468118
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Hessian/20,14,8/r0.857",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.1719559031258607,
+        0.05416457340265298
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 63737,
+  "insideNodes": 19270
+}

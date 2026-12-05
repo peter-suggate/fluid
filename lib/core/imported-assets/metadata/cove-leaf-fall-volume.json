@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "cove-leaf-fall",
+  "source": "cove-leaf-fall.glb",
+  "origin": [
+    -0.36,
+    -0.036000000000000004,
+    -0.3
+  ],
+  "dimensions": [
+    104,
+    16,
+    64
+  ],
+  "cellSize": 0.012,
+  "bandWidth": 0.024,
+  "brickCount": 66,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Copper leaf",
+      "baseColorLinear": [
+        0.5601806044578552,
+        0.13058775663375854,
+        0.012749122455716133
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber",
+      "baseColorLinear": [
+        0.6994340419769287,
+        0.1918872743844986,
+        0.015999600291252136
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/22,11,3/r0.571",
+      "baseColorLinear": [
+        0.461893589520877,
+        0.10338683447877332,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,11,3/r0.571",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.10338683447877332,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,12,3/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.1240040094060311,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,12,4/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.1240040094060311,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/23,11,3/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.10338683447877332,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,12,4/r0.714",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.1240040094060311,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/26,14,4/r0.571",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/26,14,4/r0.714",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/25,14,4/r0.571",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/25,13,4/r0.571",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/24,13,4/r0.714",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/25,13,3/r0.571",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.14683923082122904,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/25,13,4/r0.714",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/24,13,3/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.14683923082122904,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,14,4/r0.857",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.1719559031258607,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/25,13,4/r0.857",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/26,15,4/r0.714",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.19941489015347055,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/24,12,3/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.1240040094060311,
+        0.009529478582354435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/24,13,4/r0.571",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Copper leaf/26,13,4/r0.857",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.14683923082122904,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/27,15,4/r0.714",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.19941489015347055,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Leaf amber/27,16,4/r0.714",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.229274769922375,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 38922,
+  "insideNodes": 542
+}

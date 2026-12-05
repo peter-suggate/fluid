@@ -1,0 +1,429 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "brook-rubber-duck",
+  "source": "brook-rubber-duck.glb",
+  "origin": [
+    -0.047599999999999996,
+    -0.0378,
+    -0.0406
+  ],
+  "dimensions": [
+    72,
+    56,
+    64
+  ],
+  "cellSize": 0.0014,
+  "bandWidth": 0.0028,
+  "brickCount": 282,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Butter yellow",
+      "baseColorLinear": [
+        0.9508333802223206,
+        0.5955123901367188,
+        0.009822293184697628
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Wet jet",
+      "baseColorLinear": [
+        0.005928602535277605,
+        0.006026914343237877,
+        0.004419050179421902
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine",
+      "baseColorLinear": [
+        0.7734578251838684,
+        0.0874050036072731,
+        0.0038297276478260756
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,23,2/r0.143",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.5100464056783279,
+        0.0053705373494325435
+      ],
+      "roughness": 0.14285714285714285,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,22,2/r0.143",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.461893589520877,
+        0.0053705373494325435
+      ],
+      "roughness": 0.14285714285714285,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,24,3/r0.286",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.5610070143871524,
+        0.009529478582354435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,25,3/r0.286",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.6148203434699,
+        0.009529478582354435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,24,2/r0.286",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.5610070143871524,
+        0.0053705373494325435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,25,3/r0.429",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.6148203434699,
+        0.009529478582354435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/31,25,3/r0.429",
+      "baseColorLinear": [
+        1.0,
+        0.6148203434699,
+        0.009529478582354435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,24,3/r0.429",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.5610070143871524,
+        0.009529478582354435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/31,26,4/r0.429",
+      "baseColorLinear": [
+        1.0,
+        0.6715302834483289,
+        0.01513350723396306
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,23,2/r0.286",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.5100464056783279,
+        0.0053705373494325435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/31,26,3/r0.429",
+      "baseColorLinear": [
+        1.0,
+        0.6715302834483289,
+        0.009529478582354435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/29,22,2/r0.143",
+      "baseColorLinear": [
+        0.8594643671088052,
+        0.461893589520877,
+        0.0053705373494325435
+      ],
+      "roughness": 0.14285714285714285,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/31,26,4/r0.571",
+      "baseColorLinear": [
+        1.0,
+        0.6715302834483289,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/31,27,4/r0.571",
+      "baseColorLinear": [
+        1.0,
+        0.7311797490658588,
+        0.01513350723396306
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,24,2/r0.143",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.5610070143871524,
+        0.0053705373494325435
+      ],
+      "roughness": 0.14285714285714285,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/31,25,3/r0.286",
+      "baseColorLinear": [
+        1.0,
+        0.6148203434699,
+        0.009529478582354435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Butter yellow/30,24,3/r0.143",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.5610070143871524,
+        0.009529478582354435
+      ],
+      "roughness": 0.14285714285714285,
+      "metallic": 0.0
+    },
+    {
+      "name": "Wet jet/2,2,2/r0.286",
+      "baseColorLinear": [
+        0.0053705373494325435,
+        0.0053705373494325435,
+        0.0053705373494325435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Wet jet/2,2,2/r0.143",
+      "baseColorLinear": [
+        0.0053705373494325435,
+        0.0053705373494325435,
+        0.0053705373494325435
+      ],
+      "roughness": 0.14285714285714285,
+      "metallic": 0.0
+    },
+    {
+      "name": "Wet jet/2,2,1/r0.143",
+      "baseColorLinear": [
+        0.0053705373494325435,
+        0.0053705373494325435,
+        0.0024967542195146308
+      ],
+      "roughness": 0.14285714285714285,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/27,9,1/r0.286",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.06853841290915133,
+        0.0024967542195146308
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/26,8,1/r0.286",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.05416457340265298,
+        0.0024967542195146308
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/26,9,1/r0.286",
+      "baseColorLinear": [
+        0.6715302834483289,
+        0.06853841290915133,
+        0.0024967542195146308
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/27,10,1/r0.286",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.0849214566468118,
+        0.0024967542195146308
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/28,11,2/r0.429",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.10338683447877332,
+        0.0053705373494325435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/29,11,2/r0.429",
+      "baseColorLinear": [
+        0.8594643671088052,
+        0.10338683447877332,
+        0.0053705373494325435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/28,10,2/r0.286",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.0849214566468118,
+        0.0053705373494325435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/29,12,2/r0.429",
+      "baseColorLinear": [
+        0.8594643671088052,
+        0.1240040094060311,
+        0.0053705373494325435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/28,10,2/r0.429",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.0849214566468118,
+        0.0053705373494325435
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/28,11,2/r0.286",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.10338683447877332,
+        0.0053705373494325435
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/28,10,1/r0.286",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.0849214566468118,
+        0.0024967542195146308
+      ],
+      "roughness": 0.2857142857142857,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/28,10,1/r0.429",
+      "baseColorLinear": [
+        0.7938107350904249,
+        0.0849214566468118,
+        0.0024967542195146308
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/29,12,2/r0.571",
+      "baseColorLinear": [
+        0.8594643671088052,
+        0.1240040094060311,
+        0.0053705373494325435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/30,13,2/r0.571",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.14683923082122904,
+        0.0053705373494325435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/30,12,2/r0.571",
+      "baseColorLinear": [
+        0.928180947914277,
+        0.1240040094060311,
+        0.0053705373494325435
+      ],
+      "roughness": 0.5714285714285714,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/27,10,1/r0.429",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.0849214566468118,
+        0.0024967542195146308
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    },
+    {
+      "name": "Tangerine/27,9,1/r0.429",
+      "baseColorLinear": [
+        0.7311797490658588,
+        0.06853841290915133,
+        0.0024967542195146308
+      ],
+      "roughness": 0.42857142857142855,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 154369,
+  "insideNodes": 53400
+}

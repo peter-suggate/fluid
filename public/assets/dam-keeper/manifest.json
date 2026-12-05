@@ -1,0 +1,128 @@
+{
+  "collection": {
+    "id": "dam-keeper",
+    "label": "Dam Keeper"
+  },
+  "assets": [
+    {
+      "id": "keeper-weir",
+      "name": "Dressed slate weir",
+      "mesh": "keeper-weir.glb",
+      "volume": "keeper-weir.fvx.gz",
+      "cellSize": 0.013,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-valley",
+      "name": "Reservoir bed, meadow paths and stepped village green",
+      "mesh": "keeper-valley.glb",
+      "volume": "keeper-valley.fvx.gz",
+      "cellSize": 0.029,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-garden",
+      "name": "Outer wooded garden",
+      "mesh": "keeper-garden.glb",
+      "volume": "keeper-garden.fvx.gz",
+      "cellSize": 0.065,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-keeper-cottage",
+      "name": "Valley keeper cottage",
+      "mesh": "keeper-keeper-cottage.glb",
+      "volume": "keeper-keeper-cottage.fvx.gz",
+      "cellSize": 0.008,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-timbered-cottage",
+      "name": "Half-timbered cottage",
+      "mesh": "keeper-timbered-cottage.glb",
+      "volume": "keeper-timbered-cottage.fvx.gz",
+      "cellSize": 0.008,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-pump-cottage",
+      "name": "Pumphouse cottage",
+      "mesh": "keeper-pump-cottage.glb",
+      "volume": "keeper-pump-cottage.fvx.gz",
+      "cellSize": 0.008,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-hornbeam",
+      "name": "Low hornbeam along the reservoir",
+      "mesh": "keeper-hornbeam.glb",
+      "volume": "keeper-hornbeam.fvx.gz",
+      "cellSize": 0.012,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-sedge",
+      "name": "Yellow flag sedge",
+      "mesh": "keeper-sedge.glb",
+      "volume": "keeper-sedge.fvx.gz",
+      "cellSize": 0.0055,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-campion",
+      "name": "Woodland white campion",
+      "mesh": "keeper-campion.glb",
+      "volume": "keeper-campion.fvx.gz",
+      "cellSize": 0.0038,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-moss-slate",
+      "name": "Mossy slate outcrop",
+      "mesh": "keeper-moss-slate.glb",
+      "volume": "keeper-moss-slate.fvx.gz",
+      "cellSize": 0.009,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-alder",
+      "name": "Garden alder, branching trunk and canopy",
+      "mesh": "keeper-alder.glb",
+      "volume": "keeper-alder.fvx.gz",
+      "cellSize": 0.024,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-pool-margin",
+      "name": "Pebbled reedbed margin",
+      "mesh": "keeper-pool-margin.glb",
+      "volume": "keeper-pool-margin.fvx.gz",
+      "cellSize": 0.009,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-hessian-sandbag",
+      "name": "Hand-stitched hessian sandbag",
+      "mesh": "keeper-hessian-sandbag.glb",
+      "volume": "keeper-hessian-sandbag.fvx.gz",
+      "cellSize": 0.0035,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-thyme-verge",
+      "name": "Creeping thyme and grass shoulder",
+      "mesh": "keeper-thyme-verge.glb",
+      "volume": "keeper-thyme-verge.fvx.gz",
+      "cellSize": 0.0045,
+      "bandCells": 2
+    },
+    {
+      "id": "keeper-flowering-verge",
+      "name": "Flowering meadow shoulder",
+      "mesh": "keeper-flowering-verge.glb",
+      "volume": "keeper-flowering-verge.fvx.gz",
+      "cellSize": 0.0045,
+      "bandCells": 2
+    }
+  ]
+}

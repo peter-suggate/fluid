@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "units": "metres",
+  "upAxis": "Y",
+  "asset": "brook-woodland-moss",
+  "source": "brook-woodland-moss.glb",
+  "origin": [
+    -2.016,
+    0.518,
+    -1.778
+  ],
+  "dimensions": [
+    240,
+    24,
+    224
+  ],
+  "cellSize": 0.014,
+  "bandWidth": 0.028,
+  "brickCount": 554,
+  "brickCells": 8,
+  "nodeStrideBytes": 16,
+  "materials": [
+    {
+      "name": "Moss and leaf mould.002",
+      "baseColorLinear": [
+        0.25354570150375366,
+        0.3084511160850525,
+        0.014128612354397774
+      ],
+      "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/17,18,4/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/16,18,4/r0.857",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/15,17,4/r0.857",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.26159205028716875,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/18,19,4/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.33381557452228633,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/17,19,4/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.33381557452228633,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/16,17,4/r0.857",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.26159205028716875,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/14,16,3/r0.714",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.229274769922375,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/15,17,3/r0.857",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.26159205028716875,
+        0.009529478582354435
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/15,17,3/r0.714",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.26159205028716875,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/18,19,4/r1.000",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.33381557452228633,
+        0.01513350723396306
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/19,20,4/r1.000",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.373826020963952,
+        0.01513350723396306
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/18,20,4/r1.000",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.373826020963952,
+        0.01513350723396306
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/17,19,4/r1.000",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.33381557452228633,
+        0.01513350723396306
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/16,18,4/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/14,17,3/r0.714",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.26159205028716875,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/15,17,4/r0.714",
+      "baseColorLinear": [
+        0.19941489015347055,
+        0.26159205028716875,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/13,16,3/r0.714",
+      "baseColorLinear": [
+        0.14683923082122904,
+        0.229274769922375,
+        0.009529478582354435
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/17,18,4/r1.000",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.29642135334252967,
+        0.01513350723396306
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/19,20,5/r1.000",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.373826020963952,
+        0.02229888300503533
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/20,21,5/r1.000",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.41650253270397164,
+        0.02229888300503533
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/19,21,5/r1.000",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.41650253270397164,
+        0.02229888300503533
+      ],
+      "roughness": 1.0,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/16,17,4/r0.714",
+      "baseColorLinear": [
+        0.229274769922375,
+        0.26159205028716875,
+        0.01513350723396306
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/18,20,4/r0.857",
+      "baseColorLinear": [
+        0.29642135334252967,
+        0.373826020963952,
+        0.01513350723396306
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/14,17,3/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.26159205028716875,
+        0.009529478582354435
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Moss and leaf mould.002/14,16,3/r0.857",
+      "baseColorLinear": [
+        0.1719559031258607,
+        0.229274769922375,
+        0.009529478582354435
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    }
+  ],
+  "sign": "negative-inside",
+  "solidRule": "even-odd",
+  "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
+  "uniqueNodes": 310226,
+  "insideNodes": 41417
+}

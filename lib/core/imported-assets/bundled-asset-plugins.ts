@@ -11,101 +11,173 @@ import header6 from "./metadata/beach-sand-volume.json";
 import header7 from "./metadata/beach-dunes-volume.json";
 import header8 from "./metadata/beach-palm-volume.json";
 import header9 from "./metadata/beach-rocks-volume.json";
-import header10 from "./metadata/forest-fern-0-volume.json";
-import header11 from "./metadata/forest-fern-1-volume.json";
-import header12 from "./metadata/forest-fern-2-volume.json";
-import header13 from "./metadata/forest-broadleaf-0-volume.json";
-import header14 from "./metadata/forest-broadleaf-1-volume.json";
-import header15 from "./metadata/forest-sedge-volume.json";
-import header16 from "./metadata/forest-ivy-volume.json";
-import header17 from "./metadata/forest-rock-0-volume.json";
-import header18 from "./metadata/forest-rock-1-volume.json";
-import header19 from "./metadata/forest-rock-2-volume.json";
-import header20 from "./metadata/forest-rock-3-volume.json";
-import header21 from "./metadata/forest-cascade-ledge-0-volume.json";
-import header22 from "./metadata/forest-cascade-ledge-1-volume.json";
-import header23 from "./metadata/forest-cascade-ledge-2-volume.json";
-import header24 from "./metadata/forest-cascade-ledge-3-volume.json";
-import header25 from "./metadata/forest-cascade-ledge-4-volume.json";
-import header26 from "./metadata/forest-fallen-log-volume.json";
-import header27 from "./metadata/forest-tree-0-volume.json";
-import header28 from "./metadata/forest-tree-1-volume.json";
-import header29 from "./metadata/forest-tree-2-volume.json";
-import header30 from "./metadata/forest-alder-0-volume.json";
-import header31 from "./metadata/forest-alder-1-volume.json";
-import header32 from "./metadata/forest-cedar-0-volume.json";
-import header33 from "./metadata/forest-cedar-1-volume.json";
-import header34 from "./metadata/sailing-galleon-volume.json";
-import header35 from "./metadata/hero-pond-and-ground-volume.json";
-import header36 from "./metadata/hero-ground-tile-volume.json";
-import header37 from "./metadata/hero-ground-surround-volume.json";
-import header38 from "./metadata/hero-boulder-0-volume.json";
-import header39 from "./metadata/hero-boulder-1-volume.json";
-import header40 from "./metadata/hero-boulder-2-volume.json";
-import header41 from "./metadata/hero-boulder-3-volume.json";
-import header42 from "./metadata/hero-stepping-0-volume.json";
-import header43 from "./metadata/hero-stepping-1-volume.json";
-import header44 from "./metadata/hero-stepping-2-volume.json";
-import header45 from "./metadata/hero-stepping-3-volume.json";
-import header46 from "./metadata/hero-stepping-4-volume.json";
-import header47 from "./metadata/hero-pebble-0-volume.json";
-import header48 from "./metadata/hero-pebble-1-volume.json";
-import header49 from "./metadata/hero-pebble-2-volume.json";
-import header50 from "./metadata/hero-pebble-3-volume.json";
-import header51 from "./metadata/hero-oak-volume.json";
-import header52 from "./metadata/hero-birch-volume.json";
-import header53 from "./metadata/hero-pine-volume.json";
-import header54 from "./metadata/hero-willow-volume.json";
-import header55 from "./metadata/hero-azalea-volume.json";
-import header56 from "./metadata/hero-juniper-volume.json";
-import header57 from "./metadata/hero-boxwood-volume.json";
-import header58 from "./metadata/hero-hebe-volume.json";
-import header59 from "./metadata/hero-grass-volume.json";
-import header60 from "./metadata/hero-rosette-volume.json";
-import header61 from "./metadata/hero-hose-and-nozzle-volume.json";
-import header62 from "./metadata/terrace-host-volume.json";
-import header63 from "./metadata/terrace-reader-volume.json";
-import header64 from "./metadata/garden-pavilion-volume.json";
-import header65 from "./metadata/neighbor-cottage-volume.json";
-import header66 from "./metadata/neighborhood-ground-volume.json";
-import header67 from "./metadata/wooded-horizon-volume.json";
-import header68 from "./metadata/lavender-border-volume.json";
-import header69 from "./metadata/terrace-festoon-volume.json";
-import header70 from "./metadata/valley-farmland-volume.json";
-import header71 from "./metadata/lane-bungalow-volume.json";
-import header72 from "./metadata/hill-saltbox-volume.json";
-import header73 from "./metadata/teak-lounger-volume.json";
-import header74 from "./metadata/garden-parasol-volume.json";
-import header75 from "./metadata/insulated-cooler-volume.json";
-import header76 from "./metadata/refreshment-set-volume.json";
-import header77 from "./metadata/diving-board-ladder-volume.json";
-import header78 from "./metadata/pool-stainless-ladder-volume.json";
-import header79 from "./metadata/honed-travertine-paver-volume.json";
-import header80 from "./metadata/living-turf-volume.json";
-import header81 from "./metadata/cedar-fence-panel-volume.json";
-import header82 from "./metadata/stucco-window-bay-volume.json";
-import header83 from "./metadata/limestone-coping-volume.json";
-import header84 from "./metadata/limestone-coping-corner-volume.json";
-import header85 from "./metadata/ceramic-waterline-volume.json";
-import header86 from "./metadata/teak-serving-table-volume.json";
-import header87 from "./metadata/tokyo-shopfront-left-volume.json";
-import header88 from "./metadata/tokyo-blade-left-volume.json";
-import header89 from "./metadata/tokyo-lights-left-volume.json";
-import header90 from "./metadata/tokyo-shopfront-right-volume.json";
-import header91 from "./metadata/tokyo-blade-right-volume.json";
-import header92 from "./metadata/tokyo-lights-right-volume.json";
-import header93 from "./metadata/tokyo-lantern-volume.json";
-import header94 from "./metadata/tokyo-blade-left-1-volume.json";
-import header95 from "./metadata/tokyo-blade-left-2-volume.json";
-import header96 from "./metadata/tokyo-blade-right-1-volume.json";
-import header97 from "./metadata/tokyo-blade-right-2-volume.json";
-import header98 from "./metadata/tokyo-shopfront-closed-right-volume.json";
-import header99 from "./metadata/tokyo-cyclist-volume.json";
-import header100 from "./metadata/tokyo-vending-volume.json";
-import header101 from "./metadata/blue-moulin-volume.json";
-import header102 from "./metadata/heron-sand-mould-volume.json";
-import header103 from "./metadata/sandstone-baori-volume.json";
-import header104 from "./metadata/tidal-causeway-volume.json";
+import header10 from "./metadata/cove-headlands-volume.json";
+import header11 from "./metadata/cove-north-shore-volume.json";
+import header12 from "./metadata/cove-east-shore-volume.json";
+import header13 from "./metadata/cove-south-shore-volume.json";
+import header14 from "./metadata/cove-west-shore-volume.json";
+import header15 from "./metadata/cove-wind-oak-volume.json";
+import header16 from "./metadata/cove-outcrop-volume.json";
+import header17 from "./metadata/cove-sea-lily-volume.json";
+import header18 from "./metadata/cove-wind-oak-72-volume.json";
+import header19 from "./metadata/cove-wind-oak-135-volume.json";
+import header20 from "./metadata/cove-outcrop-72-volume.json";
+import header21 from "./metadata/cove-sea-lily-145-volume.json";
+import header22 from "./metadata/cove-rockrose-volume.json";
+import header23 from "./metadata/cove-leaf-fall-volume.json";
+import header24 from "./metadata/cove-jetty-volume.json";
+import header25 from "./metadata/cove-daymark-volume.json";
+import header26 from "./metadata/garden-ground-volume.json";
+import header27 from "./metadata/garden-cabbage-volume.json";
+import header28 from "./metadata/garden-squash-volume.json";
+import header29 from "./metadata/garden-tuft-volume.json";
+import header30 from "./metadata/garden-runner-beans-volume.json";
+import header31 from "./metadata/garden-hollyhock-volume.json";
+import header32 from "./metadata/garden-wattle-volume.json";
+import header33 from "./metadata/garden-hedge-volume.json";
+import header34 from "./metadata/garden-waterwheel-volume.json";
+import header35 from "./metadata/garden-boat-volume.json";
+import header36 from "./metadata/garden-apple-bough-volume.json";
+import header37 from "./metadata/garden-flower-border-volume.json";
+import header38 from "./metadata/garden-bearings-volume.json";
+import header39 from "./metadata/garden-landing-volume.json";
+import header40 from "./metadata/garden-flag-volume.json";
+import header41 from "./metadata/garden-rockery-volume.json";
+import header42 from "./metadata/garden-terraces-1-volume.json";
+import header43 from "./metadata/garden-masonry-1-volume.json";
+import header44 from "./metadata/garden-terraces-2-volume.json";
+import header45 from "./metadata/garden-masonry-2-volume.json";
+import header46 from "./metadata/garden-terraces-3-volume.json";
+import header47 from "./metadata/garden-masonry-3-volume.json";
+import header48 from "./metadata/keeper-weir-volume.json";
+import header49 from "./metadata/keeper-valley-volume.json";
+import header50 from "./metadata/keeper-garden-volume.json";
+import header51 from "./metadata/keeper-keeper-cottage-volume.json";
+import header52 from "./metadata/keeper-timbered-cottage-volume.json";
+import header53 from "./metadata/keeper-pump-cottage-volume.json";
+import header54 from "./metadata/keeper-hornbeam-volume.json";
+import header55 from "./metadata/keeper-sedge-volume.json";
+import header56 from "./metadata/keeper-campion-volume.json";
+import header57 from "./metadata/keeper-moss-slate-volume.json";
+import header58 from "./metadata/keeper-alder-volume.json";
+import header59 from "./metadata/keeper-pool-margin-volume.json";
+import header60 from "./metadata/keeper-hessian-sandbag-volume.json";
+import header61 from "./metadata/keeper-thyme-verge-volume.json";
+import header62 from "./metadata/keeper-flowering-verge-volume.json";
+import header63 from "./metadata/brook-creek-volume.json";
+import header64 from "./metadata/brook-stones-1-volume.json";
+import header65 from "./metadata/brook-stones-2-volume.json";
+import header66 from "./metadata/brook-stones-3-volume.json";
+import header67 from "./metadata/brook-north-rock-volume.json";
+import header68 from "./metadata/brook-north-moss-volume.json";
+import header69 from "./metadata/brook-south-rock-volume.json";
+import header70 from "./metadata/brook-south-moss-volume.json";
+import header71 from "./metadata/brook-near-herbs-volume.json";
+import header72 from "./metadata/brook-far-herbs-volume.json";
+import header73 from "./metadata/brook-alder-roots-volume.json";
+import header74 from "./metadata/brook-canopy-bough-volume.json";
+import header75 from "./metadata/brook-woodland-moss-volume.json";
+import header76 from "./metadata/brook-copper-leaves-volume.json";
+import header77 from "./metadata/brook-race-basket-volume.json";
+import header78 from "./metadata/brook-collecting-basket-volume.json";
+import header79 from "./metadata/brook-rubber-duck-volume.json";
+import header80 from "./metadata/brook-stone-duck-volume.json";
+import header81 from "./metadata/brook-net-pole-volume.json";
+import header82 from "./metadata/forest-fern-0-volume.json";
+import header83 from "./metadata/forest-fern-1-volume.json";
+import header84 from "./metadata/forest-fern-2-volume.json";
+import header85 from "./metadata/forest-broadleaf-0-volume.json";
+import header86 from "./metadata/forest-broadleaf-1-volume.json";
+import header87 from "./metadata/forest-sedge-volume.json";
+import header88 from "./metadata/forest-ivy-volume.json";
+import header89 from "./metadata/forest-rock-0-volume.json";
+import header90 from "./metadata/forest-rock-1-volume.json";
+import header91 from "./metadata/forest-rock-2-volume.json";
+import header92 from "./metadata/forest-rock-3-volume.json";
+import header93 from "./metadata/forest-cascade-ledge-0-volume.json";
+import header94 from "./metadata/forest-cascade-ledge-1-volume.json";
+import header95 from "./metadata/forest-cascade-ledge-2-volume.json";
+import header96 from "./metadata/forest-cascade-ledge-3-volume.json";
+import header97 from "./metadata/forest-cascade-ledge-4-volume.json";
+import header98 from "./metadata/forest-fallen-log-volume.json";
+import header99 from "./metadata/forest-tree-0-volume.json";
+import header100 from "./metadata/forest-tree-1-volume.json";
+import header101 from "./metadata/forest-tree-2-volume.json";
+import header102 from "./metadata/forest-alder-0-volume.json";
+import header103 from "./metadata/forest-alder-1-volume.json";
+import header104 from "./metadata/forest-cedar-0-volume.json";
+import header105 from "./metadata/forest-cedar-1-volume.json";
+import header106 from "./metadata/sailing-galleon-volume.json";
+import header107 from "./metadata/hero-pond-and-ground-volume.json";
+import header108 from "./metadata/hero-ground-tile-volume.json";
+import header109 from "./metadata/hero-ground-surround-volume.json";
+import header110 from "./metadata/hero-boulder-0-volume.json";
+import header111 from "./metadata/hero-boulder-1-volume.json";
+import header112 from "./metadata/hero-boulder-2-volume.json";
+import header113 from "./metadata/hero-boulder-3-volume.json";
+import header114 from "./metadata/hero-stepping-0-volume.json";
+import header115 from "./metadata/hero-stepping-1-volume.json";
+import header116 from "./metadata/hero-stepping-2-volume.json";
+import header117 from "./metadata/hero-stepping-3-volume.json";
+import header118 from "./metadata/hero-stepping-4-volume.json";
+import header119 from "./metadata/hero-pebble-0-volume.json";
+import header120 from "./metadata/hero-pebble-1-volume.json";
+import header121 from "./metadata/hero-pebble-2-volume.json";
+import header122 from "./metadata/hero-pebble-3-volume.json";
+import header123 from "./metadata/hero-oak-volume.json";
+import header124 from "./metadata/hero-birch-volume.json";
+import header125 from "./metadata/hero-pine-volume.json";
+import header126 from "./metadata/hero-willow-volume.json";
+import header127 from "./metadata/hero-azalea-volume.json";
+import header128 from "./metadata/hero-juniper-volume.json";
+import header129 from "./metadata/hero-boxwood-volume.json";
+import header130 from "./metadata/hero-hebe-volume.json";
+import header131 from "./metadata/hero-grass-volume.json";
+import header132 from "./metadata/hero-rosette-volume.json";
+import header133 from "./metadata/hero-hose-and-nozzle-volume.json";
+import header134 from "./metadata/terrace-host-volume.json";
+import header135 from "./metadata/terrace-reader-volume.json";
+import header136 from "./metadata/garden-pavilion-volume.json";
+import header137 from "./metadata/neighbor-cottage-volume.json";
+import header138 from "./metadata/neighborhood-ground-volume.json";
+import header139 from "./metadata/wooded-horizon-volume.json";
+import header140 from "./metadata/lavender-border-volume.json";
+import header141 from "./metadata/terrace-festoon-volume.json";
+import header142 from "./metadata/valley-farmland-volume.json";
+import header143 from "./metadata/lane-bungalow-volume.json";
+import header144 from "./metadata/hill-saltbox-volume.json";
+import header145 from "./metadata/teak-lounger-volume.json";
+import header146 from "./metadata/garden-parasol-volume.json";
+import header147 from "./metadata/insulated-cooler-volume.json";
+import header148 from "./metadata/refreshment-set-volume.json";
+import header149 from "./metadata/diving-board-ladder-volume.json";
+import header150 from "./metadata/pool-stainless-ladder-volume.json";
+import header151 from "./metadata/honed-travertine-paver-volume.json";
+import header152 from "./metadata/living-turf-volume.json";
+import header153 from "./metadata/cedar-fence-panel-volume.json";
+import header154 from "./metadata/stucco-window-bay-volume.json";
+import header155 from "./metadata/limestone-coping-volume.json";
+import header156 from "./metadata/limestone-coping-corner-volume.json";
+import header157 from "./metadata/ceramic-waterline-volume.json";
+import header158 from "./metadata/teak-serving-table-volume.json";
+import header159 from "./metadata/tokyo-shopfront-left-volume.json";
+import header160 from "./metadata/tokyo-blade-left-volume.json";
+import header161 from "./metadata/tokyo-lights-left-volume.json";
+import header162 from "./metadata/tokyo-shopfront-right-volume.json";
+import header163 from "./metadata/tokyo-blade-right-volume.json";
+import header164 from "./metadata/tokyo-lights-right-volume.json";
+import header165 from "./metadata/tokyo-lantern-volume.json";
+import header166 from "./metadata/tokyo-blade-left-1-volume.json";
+import header167 from "./metadata/tokyo-blade-left-2-volume.json";
+import header168 from "./metadata/tokyo-blade-right-1-volume.json";
+import header169 from "./metadata/tokyo-blade-right-2-volume.json";
+import header170 from "./metadata/tokyo-shopfront-closed-right-volume.json";
+import header171 from "./metadata/tokyo-cyclist-volume.json";
+import header172 from "./metadata/tokyo-vending-volume.json";
+import header173 from "./metadata/blue-moulin-volume.json";
+import header174 from "./metadata/heron-sand-mould-volume.json";
+import header175 from "./metadata/sandstone-baori-volume.json";
+import header176 from "./metadata/tidal-causeway-volume.json";
 
 export const bundledAssetPlugins = [
   { id: "alpine-lake", label: "Alpine Lake", sources: ["assets/alpine-lake/alpine-runtime.blend","assets/alpine-lake/alpine-shore-scree.blend"], assets: [
@@ -125,76 +197,150 @@ export const bundledAssetPlugins = [
       { "id":"beach-rocks","name":"Beach Rocks","meshUrl":"/assets/beach/beach-rocks.glb","sourceFiles":["assets/beach/beach.blend"], volume: { url: "/assets/beach/beach-rocks.fvx.gz", header: header9 as unknown as MeshVolumeHeader } },
       { "id":"beach-seaweed","name":"Beach Seaweed","meshUrl":"/assets/beach/beach-seaweed.glb","sourceFiles":["assets/beach/beach.blend"] },
     ] },
-  { id: "canal-digger", label: "Canal Digger", sources: ["assets/canal-digger/canal-digger.blend"], assets: [
-      { "id":"farm-props","name":"Farm Props","meshUrl":"/assets/canal-digger/farm-props.glb","sourceFiles":["assets/canal-digger/canal-digger.blend"] },
+  { id: "broadside", label: "Lantern Cove", sources: ["assets/broadside/lantern-cove.blend"], assets: [
+      { "id":"cove-headlands","name":"Wooded headlands with central footpath","meshUrl":"/assets/broadside/cove-headlands.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-headlands.fvx.gz", header: header10 as unknown as MeshVolumeHeader } },
+      { "id":"cove-north-shore","name":"Tide-worn slate 1","meshUrl":"/assets/broadside/cove-north-shore.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-north-shore.fvx.gz", header: header11 as unknown as MeshVolumeHeader } },
+      { "id":"cove-east-shore","name":"Tide-worn slate 2","meshUrl":"/assets/broadside/cove-east-shore.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-east-shore.fvx.gz", header: header12 as unknown as MeshVolumeHeader } },
+      { "id":"cove-south-shore","name":"Tide-worn slate 3","meshUrl":"/assets/broadside/cove-south-shore.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-south-shore.fvx.gz", header: header13 as unknown as MeshVolumeHeader } },
+      { "id":"cove-west-shore","name":"Tide-worn slate 4","meshUrl":"/assets/broadside/cove-west-shore.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-west-shore.fvx.gz", header: header14 as unknown as MeshVolumeHeader } },
+      { "id":"cove-wind-oak","name":"Wind-pruned coast oak","meshUrl":"/assets/broadside/cove-wind-oak.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-wind-oak.fvx.gz", header: header15 as unknown as MeshVolumeHeader } },
+      { "id":"cove-outcrop","name":"Stratified moss outcrop","meshUrl":"/assets/broadside/cove-outcrop.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-outcrop.fvx.gz", header: header16 as unknown as MeshVolumeHeader } },
+      { "id":"cove-sea-lily","name":"Coastal sea lily","meshUrl":"/assets/broadside/cove-sea-lily.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-sea-lily.fvx.gz", header: header17 as unknown as MeshVolumeHeader } },
+      { "id":"cove-wind-oak-72","name":"Wind-pruned coast oak 72%","meshUrl":"/assets/broadside/cove-wind-oak-72.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-wind-oak-72.fvx.gz", header: header18 as unknown as MeshVolumeHeader } },
+      { "id":"cove-wind-oak-135","name":"Wind-pruned coast oak 135%","meshUrl":"/assets/broadside/cove-wind-oak-135.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-wind-oak-135.fvx.gz", header: header19 as unknown as MeshVolumeHeader } },
+      { "id":"cove-outcrop-72","name":"Stratified moss outcrop 72%","meshUrl":"/assets/broadside/cove-outcrop-72.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-outcrop-72.fvx.gz", header: header20 as unknown as MeshVolumeHeader } },
+      { "id":"cove-sea-lily-145","name":"Coastal sea lily 145%","meshUrl":"/assets/broadside/cove-sea-lily-145.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-sea-lily-145.fvx.gz", header: header21 as unknown as MeshVolumeHeader } },
+      { "id":"cove-rockrose","name":"Creeping thyme and young sea flax","meshUrl":"/assets/broadside/cove-rockrose.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-rockrose.fvx.gz", header: header22 as unknown as MeshVolumeHeader } },
+      { "id":"cove-leaf-fall","name":"Autumn leaves on the slipway path","meshUrl":"/assets/broadside/cove-leaf-fall.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-leaf-fall.fvx.gz", header: header23 as unknown as MeshVolumeHeader } },
+      { "id":"cove-jetty","name":"Oak launching jetty and mooring lines","meshUrl":"/assets/broadside/cove-jetty.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-jetty.fvx.gz", header: header24 as unknown as MeshVolumeHeader } },
+      { "id":"cove-daymark","name":"Limewashed daymark and copper lantern","meshUrl":"/assets/broadside/cove-daymark.glb","sourceFiles":["assets/broadside/lantern-cove.blend"], volume: { url: "/assets/broadside/cove-daymark.fvx.gz", header: header25 as unknown as MeshVolumeHeader } },
+    ] },
+  { id: "canal-digger", label: "Canal Digger", sources: ["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], assets: [
+      { "id":"garden-ground","name":"Beyond the kitchen garden","meshUrl":"/assets/canal-digger/garden-ground.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-ground.fvx.gz", header: header26 as unknown as MeshVolumeHeader } },
+      { "id":"garden-cabbage","name":"January King cabbage","meshUrl":"/assets/canal-digger/garden-cabbage.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-cabbage.fvx.gz", header: header27 as unknown as MeshVolumeHeader } },
+      { "id":"garden-squash","name":"Winter squash and trailing vine","meshUrl":"/assets/canal-digger/garden-squash.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-squash.fvx.gz", header: header28 as unknown as MeshVolumeHeader } },
+      { "id":"garden-tuft","name":"Yorkshire fog grass tussock","meshUrl":"/assets/canal-digger/garden-tuft.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-tuft.fvx.gz", header: header29 as unknown as MeshVolumeHeader } },
+      { "id":"garden-runner-beans","name":"Tied hazel bean pyramid","meshUrl":"/assets/canal-digger/garden-runner-beans.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-runner-beans.fvx.gz", header: header30 as unknown as MeshVolumeHeader } },
+      { "id":"garden-hollyhock","name":"Double rose hollyhocks","meshUrl":"/assets/canal-digger/garden-hollyhock.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-hollyhock.fvx.gz", header: header31 as unknown as MeshVolumeHeader } },
+      { "id":"garden-wattle","name":"Interwoven willow hurdles","meshUrl":"/assets/canal-digger/garden-wattle.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-wattle.fvx.gz", header: header32 as unknown as MeshVolumeHeader } },
+      { "id":"garden-hedge","name":"Mixed garden hedge","meshUrl":"/assets/canal-digger/garden-hedge.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-hedge.fvx.gz", header: header33 as unknown as MeshVolumeHeader } },
+      { "id":"garden-waterwheel","name":"Oak toy waterwheel","meshUrl":"/assets/canal-digger/garden-waterwheel.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-waterwheel.fvx.gz", header: header34 as unknown as MeshVolumeHeader } },
+      { "id":"garden-boat","name":"Painted garden skiff","meshUrl":"/assets/canal-digger/garden-boat.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-boat.fvx.gz", header: header35 as unknown as MeshVolumeHeader } },
+      { "id":"garden-apple-bough","name":"Overhanging apple branch","meshUrl":"/assets/canal-digger/garden-apple-bough.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-apple-bough.fvx.gz", header: header36 as unknown as MeshVolumeHeader } },
+      { "id":"garden-flower-border","name":"Hosta and nodding campion","meshUrl":"/assets/canal-digger/garden-flower-border.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-flower-border.fvx.gz", header: header37 as unknown as MeshVolumeHeader } },
+      { "id":"garden-bearings","name":"Wheel standards and bearings","meshUrl":"/assets/canal-digger/garden-bearings.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-bearings.fvx.gz", header: header38 as unknown as MeshVolumeHeader } },
+      { "id":"garden-landing","name":"Skiff landing","meshUrl":"/assets/canal-digger/garden-landing.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-landing.fvx.gz", header: header39 as unknown as MeshVolumeHeader } },
+      { "id":"garden-flag","name":"Ochre linen guide flag","meshUrl":"/assets/canal-digger/garden-flag.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-flag.fvx.gz", header: header40 as unknown as MeshVolumeHeader } },
+      { "id":"garden-rockery","name":"Mossy garden rockery","meshUrl":"/assets/canal-digger/garden-rockery.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-rockery.fvx.gz", header: header41 as unknown as MeshVolumeHeader } },
+      { "id":"garden-terraces-1","name":"Irrigation earthworks 1","meshUrl":"/assets/canal-digger/garden-terraces-1.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-terraces-1.fvx.gz", header: header42 as unknown as MeshVolumeHeader } },
+      { "id":"garden-masonry-1","name":"Garden masonry 1","meshUrl":"/assets/canal-digger/garden-masonry-1.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-masonry-1.fvx.gz", header: header43 as unknown as MeshVolumeHeader } },
+      { "id":"garden-terraces-2","name":"Irrigation earthworks 2","meshUrl":"/assets/canal-digger/garden-terraces-2.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-terraces-2.fvx.gz", header: header44 as unknown as MeshVolumeHeader } },
+      { "id":"garden-masonry-2","name":"Garden masonry 2","meshUrl":"/assets/canal-digger/garden-masonry-2.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-masonry-2.fvx.gz", header: header45 as unknown as MeshVolumeHeader } },
+      { "id":"garden-terraces-3","name":"Irrigation earthworks 3","meshUrl":"/assets/canal-digger/garden-terraces-3.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-terraces-3.fvx.gz", header: header46 as unknown as MeshVolumeHeader } },
+      { "id":"garden-masonry-3","name":"Garden masonry 3","meshUrl":"/assets/canal-digger/garden-masonry-3.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"], volume: { url: "/assets/canal-digger/garden-masonry-3.fvx.gz", header: header47 as unknown as MeshVolumeHeader } },
+      { "id":"farm-props","name":"Farm Props","meshUrl":"/assets/canal-digger/farm-props.glb","sourceFiles":["assets/canal-digger/canal-digger.blend","assets/canal-digger/kitchen-garden.blend"] },
     ] },
   { id: "characters", label: "Characters", sources: ["assets/characters/bub.blend"], assets: [
       { "id":"bub","name":"Bub","meshUrl":"/assets/characters/bub.glb","sourceFiles":["assets/characters/bub.blend"] },
     ] },
-  { id: "dam-keeper", label: "Dam Keeper", sources: ["assets/dam-keeper/dam-keeper.blend"], assets: [
-      { "id":"valley-props","name":"Valley Props","meshUrl":"/assets/dam-keeper/valley-props.glb","sourceFiles":["assets/dam-keeper/dam-keeper.blend"] },
+  { id: "dam-keeper", label: "Dam Keeper", sources: ["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], assets: [
+      { "id":"keeper-weir","name":"Dressed slate weir","meshUrl":"/assets/dam-keeper/keeper-weir.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-weir.fvx.gz", header: header48 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-valley","name":"Reservoir bed, meadow paths and stepped village green","meshUrl":"/assets/dam-keeper/keeper-valley.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-valley.fvx.gz", header: header49 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-garden","name":"Outer wooded garden","meshUrl":"/assets/dam-keeper/keeper-garden.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-garden.fvx.gz", header: header50 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-keeper-cottage","name":"Valley keeper cottage","meshUrl":"/assets/dam-keeper/keeper-keeper-cottage.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-keeper-cottage.fvx.gz", header: header51 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-timbered-cottage","name":"Half-timbered cottage","meshUrl":"/assets/dam-keeper/keeper-timbered-cottage.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-timbered-cottage.fvx.gz", header: header52 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-pump-cottage","name":"Pumphouse cottage","meshUrl":"/assets/dam-keeper/keeper-pump-cottage.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-pump-cottage.fvx.gz", header: header53 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-hornbeam","name":"Low hornbeam along the reservoir","meshUrl":"/assets/dam-keeper/keeper-hornbeam.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-hornbeam.fvx.gz", header: header54 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-sedge","name":"Yellow flag sedge","meshUrl":"/assets/dam-keeper/keeper-sedge.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-sedge.fvx.gz", header: header55 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-campion","name":"Woodland white campion","meshUrl":"/assets/dam-keeper/keeper-campion.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-campion.fvx.gz", header: header56 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-moss-slate","name":"Mossy slate outcrop","meshUrl":"/assets/dam-keeper/keeper-moss-slate.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-moss-slate.fvx.gz", header: header57 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-alder","name":"Garden alder, branching trunk and canopy","meshUrl":"/assets/dam-keeper/keeper-alder.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-alder.fvx.gz", header: header58 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-pool-margin","name":"Pebbled reedbed margin","meshUrl":"/assets/dam-keeper/keeper-pool-margin.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-pool-margin.fvx.gz", header: header59 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-hessian-sandbag","name":"Hand-stitched hessian sandbag","meshUrl":"/assets/dam-keeper/keeper-hessian-sandbag.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-hessian-sandbag.fvx.gz", header: header60 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-thyme-verge","name":"Creeping thyme and grass shoulder","meshUrl":"/assets/dam-keeper/keeper-thyme-verge.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-thyme-verge.fvx.gz", header: header61 as unknown as MeshVolumeHeader } },
+      { "id":"keeper-flowering-verge","name":"Flowering meadow shoulder","meshUrl":"/assets/dam-keeper/keeper-flowering-verge.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"], volume: { url: "/assets/dam-keeper/keeper-flowering-verge.fvx.gz", header: header62 as unknown as MeshVolumeHeader } },
+      { "id":"valley-props","name":"Valley Props","meshUrl":"/assets/dam-keeper/valley-props.glb","sourceFiles":["assets/dam-keeper/bracken-weir.blend","assets/dam-keeper/dam-keeper.blend"] },
     ] },
-  { id: "duck-net", label: "Duck Net", sources: ["assets/duck-net/duck-net.blend"], assets: [
-      { "id":"creek-props","name":"Creek Props","meshUrl":"/assets/duck-net/creek-props.glb","sourceFiles":["assets/duck-net/duck-net.blend"] },
-      { "id":"rubber-duck","name":"Rubber Duck","meshUrl":"/assets/duck-net/rubber-duck.glb","sourceFiles":["assets/duck-net/duck-net.blend"] },
+  { id: "duck-net", label: "Duck Net", sources: ["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], assets: [
+      { "id":"brook-creek","name":"Alder beck, soil and jade gravel","meshUrl":"/assets/duck-net/brook-creek.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-creek.fvx.gz", header: header63 as unknown as MeshVolumeHeader } },
+      { "id":"brook-stones-1","name":"Bedrock for level 1","meshUrl":"/assets/duck-net/brook-stones-1.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-stones-1.fvx.gz", header: header64 as unknown as MeshVolumeHeader } },
+      { "id":"brook-stones-2","name":"Bedrock for level 2","meshUrl":"/assets/duck-net/brook-stones-2.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-stones-2.fvx.gz", header: header65 as unknown as MeshVolumeHeader } },
+      { "id":"brook-stones-3","name":"Bedrock for level 3","meshUrl":"/assets/duck-net/brook-stones-3.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-stones-3.fvx.gz", header: header66 as unknown as MeshVolumeHeader } },
+      { "id":"brook-north-rock","name":"Far-bank stone","meshUrl":"/assets/duck-net/brook-north-rock.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-north-rock.fvx.gz", header: header67 as unknown as MeshVolumeHeader } },
+      { "id":"brook-north-moss","name":"Far-bank moss","meshUrl":"/assets/duck-net/brook-north-moss.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-north-moss.fvx.gz", header: header68 as unknown as MeshVolumeHeader } },
+      { "id":"brook-south-rock","name":"Near-bank stone","meshUrl":"/assets/duck-net/brook-south-rock.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-south-rock.fvx.gz", header: header69 as unknown as MeshVolumeHeader } },
+      { "id":"brook-south-moss","name":"Near-bank moss","meshUrl":"/assets/duck-net/brook-south-moss.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-south-moss.fvx.gz", header: header70 as unknown as MeshVolumeHeader } },
+      { "id":"brook-near-herbs","name":"Near bank sedges and bracken","meshUrl":"/assets/duck-net/brook-near-herbs.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-near-herbs.fvx.gz", header: header71 as unknown as MeshVolumeHeader } },
+      { "id":"brook-far-herbs","name":"Far bank sedges and bracken","meshUrl":"/assets/duck-net/brook-far-herbs.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-far-herbs.fvx.gz", header: header72 as unknown as MeshVolumeHeader } },
+      { "id":"brook-alder-roots","name":"The divided alder","meshUrl":"/assets/duck-net/brook-alder-roots.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-alder-roots.fvx.gz", header: header73 as unknown as MeshVolumeHeader } },
+      { "id":"brook-canopy-bough","name":"Overhanging alder leaves","meshUrl":"/assets/duck-net/brook-canopy-bough.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-canopy-bough.fvx.gz", header: header74 as unknown as MeshVolumeHeader } },
+      { "id":"brook-woodland-moss","name":"Alder grove moss floor","meshUrl":"/assets/duck-net/brook-woodland-moss.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-woodland-moss.fvx.gz", header: header75 as unknown as MeshVolumeHeader } },
+      { "id":"brook-copper-leaves","name":"Scattered copper alder leaves","meshUrl":"/assets/duck-net/brook-copper-leaves.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-copper-leaves.fvx.gz", header: header76 as unknown as MeshVolumeHeader } },
+      { "id":"brook-race-basket","name":"Willow gathering basket race-basket","meshUrl":"/assets/duck-net/brook-race-basket.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-race-basket.fvx.gz", header: header77 as unknown as MeshVolumeHeader } },
+      { "id":"brook-collecting-basket","name":"Willow gathering basket collecting-basket","meshUrl":"/assets/duck-net/brook-collecting-basket.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-collecting-basket.fvx.gz", header: header78 as unknown as MeshVolumeHeader } },
+      { "id":"brook-rubber-duck","name":"Bathing duck","meshUrl":"/assets/duck-net/brook-rubber-duck.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-rubber-duck.fvx.gz", header: header79 as unknown as MeshVolumeHeader } },
+      { "id":"brook-stone-duck","name":"Carved stone duck","meshUrl":"/assets/duck-net/brook-stone-duck.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-stone-duck.fvx.gz", header: header80 as unknown as MeshVolumeHeader } },
+      { "id":"brook-net-pole","name":"Ash net pole with linen whipping","meshUrl":"/assets/duck-net/brook-net-pole.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"], volume: { url: "/assets/duck-net/brook-net-pole.fvx.gz", header: header81 as unknown as MeshVolumeHeader } },
+      { "id":"creek-props","name":"Creek Props","meshUrl":"/assets/duck-net/creek-props.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"] },
+      { "id":"rubber-duck","name":"Rubber Duck","meshUrl":"/assets/duck-net/rubber-duck.glb","sourceFiles":["assets/duck-net/duck-net.blend","assets/duck-net/woodland-brook.blend"] },
     ] },
   { id: "forest-waterfall", label: "Forest waterfall", sources: ["assets/forest-waterfall/forest-waterfall-runtime.blend","assets/forest-waterfall/stillwater-grove.blend"], assets: [
-      { "id":"forest-fern-0","name":"Forest Fern 0","meshUrl":"/assets/forest-waterfall/forest-fern-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-0.fvx.gz", header: header10 as unknown as MeshVolumeHeader } },
-      { "id":"forest-fern-1","name":"Forest Fern 1","meshUrl":"/assets/forest-waterfall/forest-fern-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-1.fvx.gz", header: header11 as unknown as MeshVolumeHeader } },
-      { "id":"forest-fern-2","name":"Forest Fern 2","meshUrl":"/assets/forest-waterfall/forest-fern-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-2.fvx.gz", header: header12 as unknown as MeshVolumeHeader } },
-      { "id":"forest-broadleaf-0","name":"Forest Broadleaf 0","meshUrl":"/assets/forest-waterfall/forest-broadleaf-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-broadleaf-0.fvx.gz", header: header13 as unknown as MeshVolumeHeader } },
-      { "id":"forest-broadleaf-1","name":"Forest Broadleaf 1","meshUrl":"/assets/forest-waterfall/forest-broadleaf-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-broadleaf-1.fvx.gz", header: header14 as unknown as MeshVolumeHeader } },
-      { "id":"forest-sedge","name":"Forest Sedge","meshUrl":"/assets/forest-waterfall/forest-sedge.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-sedge.fvx.gz", header: header15 as unknown as MeshVolumeHeader } },
-      { "id":"forest-ivy","name":"Forest Ivy","meshUrl":"/assets/forest-waterfall/forest-ivy.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-ivy.fvx.gz", header: header16 as unknown as MeshVolumeHeader } },
-      { "id":"forest-rock-0","name":"Forest Rock 0","meshUrl":"/assets/forest-waterfall/forest-rock-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-0.fvx.gz", header: header17 as unknown as MeshVolumeHeader } },
-      { "id":"forest-rock-1","name":"Forest Rock 1","meshUrl":"/assets/forest-waterfall/forest-rock-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-1.fvx.gz", header: header18 as unknown as MeshVolumeHeader } },
-      { "id":"forest-rock-2","name":"Forest Rock 2","meshUrl":"/assets/forest-waterfall/forest-rock-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-2.fvx.gz", header: header19 as unknown as MeshVolumeHeader } },
-      { "id":"forest-rock-3","name":"Forest Rock 3","meshUrl":"/assets/forest-waterfall/forest-rock-3.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-3.fvx.gz", header: header20 as unknown as MeshVolumeHeader } },
-      { "id":"forest-cascade-ledge-0","name":"Forest Cascade Ledge 0","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-0.fvx.gz", header: header21 as unknown as MeshVolumeHeader } },
-      { "id":"forest-cascade-ledge-1","name":"Forest Cascade Ledge 1","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-1.fvx.gz", header: header22 as unknown as MeshVolumeHeader } },
-      { "id":"forest-cascade-ledge-2","name":"Forest Cascade Ledge 2","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-2.fvx.gz", header: header23 as unknown as MeshVolumeHeader } },
-      { "id":"forest-cascade-ledge-3","name":"Forest Cascade Ledge 3","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-3.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-3.fvx.gz", header: header24 as unknown as MeshVolumeHeader } },
-      { "id":"forest-cascade-ledge-4","name":"Forest Cascade Ledge 4","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-4.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-4.fvx.gz", header: header25 as unknown as MeshVolumeHeader } },
-      { "id":"forest-fallen-log","name":"Forest Fallen Log","meshUrl":"/assets/forest-waterfall/forest-fallen-log.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fallen-log.fvx.gz", header: header26 as unknown as MeshVolumeHeader } },
-      { "id":"forest-tree-0","name":"Forest Tree 0","meshUrl":"/assets/forest-waterfall/forest-tree-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-tree-0.fvx.gz", header: header27 as unknown as MeshVolumeHeader } },
-      { "id":"forest-tree-1","name":"Forest Tree 1","meshUrl":"/assets/forest-waterfall/forest-tree-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-tree-1.fvx.gz", header: header28 as unknown as MeshVolumeHeader } },
-      { "id":"forest-tree-2","name":"Forest Tree 2","meshUrl":"/assets/forest-waterfall/forest-tree-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-tree-2.fvx.gz", header: header29 as unknown as MeshVolumeHeader } },
-      { "id":"forest-alder-0","name":"Forest Alder 0","meshUrl":"/assets/forest-waterfall/forest-alder-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-alder-0.fvx.gz", header: header30 as unknown as MeshVolumeHeader } },
-      { "id":"forest-alder-1","name":"Forest Alder 1","meshUrl":"/assets/forest-waterfall/forest-alder-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-alder-1.fvx.gz", header: header31 as unknown as MeshVolumeHeader } },
-      { "id":"forest-cedar-0","name":"Forest Cedar 0","meshUrl":"/assets/forest-waterfall/forest-cedar-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cedar-0.fvx.gz", header: header32 as unknown as MeshVolumeHeader } },
-      { "id":"forest-cedar-1","name":"Forest Cedar 1","meshUrl":"/assets/forest-waterfall/forest-cedar-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cedar-1.fvx.gz", header: header33 as unknown as MeshVolumeHeader } },
+      { "id":"forest-fern-0","name":"Forest Fern 0","meshUrl":"/assets/forest-waterfall/forest-fern-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-0.fvx.gz", header: header82 as unknown as MeshVolumeHeader } },
+      { "id":"forest-fern-1","name":"Forest Fern 1","meshUrl":"/assets/forest-waterfall/forest-fern-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-1.fvx.gz", header: header83 as unknown as MeshVolumeHeader } },
+      { "id":"forest-fern-2","name":"Forest Fern 2","meshUrl":"/assets/forest-waterfall/forest-fern-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-2.fvx.gz", header: header84 as unknown as MeshVolumeHeader } },
+      { "id":"forest-broadleaf-0","name":"Forest Broadleaf 0","meshUrl":"/assets/forest-waterfall/forest-broadleaf-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-broadleaf-0.fvx.gz", header: header85 as unknown as MeshVolumeHeader } },
+      { "id":"forest-broadleaf-1","name":"Forest Broadleaf 1","meshUrl":"/assets/forest-waterfall/forest-broadleaf-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-broadleaf-1.fvx.gz", header: header86 as unknown as MeshVolumeHeader } },
+      { "id":"forest-sedge","name":"Forest Sedge","meshUrl":"/assets/forest-waterfall/forest-sedge.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-sedge.fvx.gz", header: header87 as unknown as MeshVolumeHeader } },
+      { "id":"forest-ivy","name":"Forest Ivy","meshUrl":"/assets/forest-waterfall/forest-ivy.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-ivy.fvx.gz", header: header88 as unknown as MeshVolumeHeader } },
+      { "id":"forest-rock-0","name":"Forest Rock 0","meshUrl":"/assets/forest-waterfall/forest-rock-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-0.fvx.gz", header: header89 as unknown as MeshVolumeHeader } },
+      { "id":"forest-rock-1","name":"Forest Rock 1","meshUrl":"/assets/forest-waterfall/forest-rock-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-1.fvx.gz", header: header90 as unknown as MeshVolumeHeader } },
+      { "id":"forest-rock-2","name":"Forest Rock 2","meshUrl":"/assets/forest-waterfall/forest-rock-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-2.fvx.gz", header: header91 as unknown as MeshVolumeHeader } },
+      { "id":"forest-rock-3","name":"Forest Rock 3","meshUrl":"/assets/forest-waterfall/forest-rock-3.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-rock-3.fvx.gz", header: header92 as unknown as MeshVolumeHeader } },
+      { "id":"forest-cascade-ledge-0","name":"Forest Cascade Ledge 0","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-0.fvx.gz", header: header93 as unknown as MeshVolumeHeader } },
+      { "id":"forest-cascade-ledge-1","name":"Forest Cascade Ledge 1","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-1.fvx.gz", header: header94 as unknown as MeshVolumeHeader } },
+      { "id":"forest-cascade-ledge-2","name":"Forest Cascade Ledge 2","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-2.fvx.gz", header: header95 as unknown as MeshVolumeHeader } },
+      { "id":"forest-cascade-ledge-3","name":"Forest Cascade Ledge 3","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-3.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-3.fvx.gz", header: header96 as unknown as MeshVolumeHeader } },
+      { "id":"forest-cascade-ledge-4","name":"Forest Cascade Ledge 4","meshUrl":"/assets/forest-waterfall/forest-cascade-ledge-4.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cascade-ledge-4.fvx.gz", header: header97 as unknown as MeshVolumeHeader } },
+      { "id":"forest-fallen-log","name":"Forest Fallen Log","meshUrl":"/assets/forest-waterfall/forest-fallen-log.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fallen-log.fvx.gz", header: header98 as unknown as MeshVolumeHeader } },
+      { "id":"forest-tree-0","name":"Forest Tree 0","meshUrl":"/assets/forest-waterfall/forest-tree-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-tree-0.fvx.gz", header: header99 as unknown as MeshVolumeHeader } },
+      { "id":"forest-tree-1","name":"Forest Tree 1","meshUrl":"/assets/forest-waterfall/forest-tree-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-tree-1.fvx.gz", header: header100 as unknown as MeshVolumeHeader } },
+      { "id":"forest-tree-2","name":"Forest Tree 2","meshUrl":"/assets/forest-waterfall/forest-tree-2.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-tree-2.fvx.gz", header: header101 as unknown as MeshVolumeHeader } },
+      { "id":"forest-alder-0","name":"Forest Alder 0","meshUrl":"/assets/forest-waterfall/forest-alder-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-alder-0.fvx.gz", header: header102 as unknown as MeshVolumeHeader } },
+      { "id":"forest-alder-1","name":"Forest Alder 1","meshUrl":"/assets/forest-waterfall/forest-alder-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-alder-1.fvx.gz", header: header103 as unknown as MeshVolumeHeader } },
+      { "id":"forest-cedar-0","name":"Forest Cedar 0","meshUrl":"/assets/forest-waterfall/forest-cedar-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cedar-0.fvx.gz", header: header104 as unknown as MeshVolumeHeader } },
+      { "id":"forest-cedar-1","name":"Forest Cedar 1","meshUrl":"/assets/forest-waterfall/forest-cedar-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-cedar-1.fvx.gz", header: header105 as unknown as MeshVolumeHeader } },
     ] },
   { id: "galleons", label: "Pirate galleons", sources: ["assets/galleons/broadside.blend"], assets: [
-      { "id":"sailing-galleon","name":"Sailing Galleon","meshUrl":"/assets/galleons/sailing-galleon.glb","sourceFiles":["assets/galleons/broadside.blend"], volume: { url: "/assets/galleons/sailing-galleon.fvx.gz", header: header34 as unknown as MeshVolumeHeader } },
+      { "id":"sailing-galleon","name":"Sailing Galleon","meshUrl":"/assets/galleons/sailing-galleon.glb","sourceFiles":["assets/galleons/broadside.blend"], volume: { url: "/assets/galleons/sailing-galleon.fvx.gz", header: header106 as unknown as MeshVolumeHeader } },
     ] },
   { id: "hero-garden-blender", label: "Hero Garden Blender", sources: ["assets/hero-garden-blender/hero-garden.blend"], assets: [
-      { "id":"hero-pond-and-ground","name":"Hero Pond And Ground","meshUrl":"/assets/hero-garden-blender/hero-pond-and-ground.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pond-and-ground.fvx.gz", header: header35 as unknown as MeshVolumeHeader } },
-      { "id":"hero-ground-tile","name":"Hero Ground Tile","meshUrl":"/assets/hero-garden-blender/hero-ground-tile.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-ground-tile.fvx.gz", header: header36 as unknown as MeshVolumeHeader } },
-      { "id":"hero-ground-surround","name":"Hero Ground Surround","meshUrl":"/assets/hero-garden-blender/hero-ground-surround.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-ground-surround.fvx.gz", header: header37 as unknown as MeshVolumeHeader } },
-      { "id":"hero-boulder-0","name":"Hero Boulder 0","meshUrl":"/assets/hero-garden-blender/hero-boulder-0.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-0.fvx.gz", header: header38 as unknown as MeshVolumeHeader } },
-      { "id":"hero-boulder-1","name":"Hero Boulder 1","meshUrl":"/assets/hero-garden-blender/hero-boulder-1.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-1.fvx.gz", header: header39 as unknown as MeshVolumeHeader } },
-      { "id":"hero-boulder-2","name":"Hero Boulder 2","meshUrl":"/assets/hero-garden-blender/hero-boulder-2.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-2.fvx.gz", header: header40 as unknown as MeshVolumeHeader } },
-      { "id":"hero-boulder-3","name":"Hero Boulder 3","meshUrl":"/assets/hero-garden-blender/hero-boulder-3.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-3.fvx.gz", header: header41 as unknown as MeshVolumeHeader } },
-      { "id":"hero-stepping-0","name":"Hero Stepping 0","meshUrl":"/assets/hero-garden-blender/hero-stepping-0.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-0.fvx.gz", header: header42 as unknown as MeshVolumeHeader } },
-      { "id":"hero-stepping-1","name":"Hero Stepping 1","meshUrl":"/assets/hero-garden-blender/hero-stepping-1.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-1.fvx.gz", header: header43 as unknown as MeshVolumeHeader } },
-      { "id":"hero-stepping-2","name":"Hero Stepping 2","meshUrl":"/assets/hero-garden-blender/hero-stepping-2.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-2.fvx.gz", header: header44 as unknown as MeshVolumeHeader } },
-      { "id":"hero-stepping-3","name":"Hero Stepping 3","meshUrl":"/assets/hero-garden-blender/hero-stepping-3.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-3.fvx.gz", header: header45 as unknown as MeshVolumeHeader } },
-      { "id":"hero-stepping-4","name":"Hero Stepping 4","meshUrl":"/assets/hero-garden-blender/hero-stepping-4.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-4.fvx.gz", header: header46 as unknown as MeshVolumeHeader } },
-      { "id":"hero-pebble-0","name":"Hero Pebble 0","meshUrl":"/assets/hero-garden-blender/hero-pebble-0.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-0.fvx.gz", header: header47 as unknown as MeshVolumeHeader } },
-      { "id":"hero-pebble-1","name":"Hero Pebble 1","meshUrl":"/assets/hero-garden-blender/hero-pebble-1.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-1.fvx.gz", header: header48 as unknown as MeshVolumeHeader } },
-      { "id":"hero-pebble-2","name":"Hero Pebble 2","meshUrl":"/assets/hero-garden-blender/hero-pebble-2.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-2.fvx.gz", header: header49 as unknown as MeshVolumeHeader } },
-      { "id":"hero-pebble-3","name":"Hero Pebble 3","meshUrl":"/assets/hero-garden-blender/hero-pebble-3.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-3.fvx.gz", header: header50 as unknown as MeshVolumeHeader } },
-      { "id":"hero-oak","name":"Hero Oak","meshUrl":"/assets/hero-garden-blender/hero-oak.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-oak.fvx.gz", header: header51 as unknown as MeshVolumeHeader } },
-      { "id":"hero-birch","name":"Hero Birch","meshUrl":"/assets/hero-garden-blender/hero-birch.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-birch.fvx.gz", header: header52 as unknown as MeshVolumeHeader } },
-      { "id":"hero-pine","name":"Hero Pine","meshUrl":"/assets/hero-garden-blender/hero-pine.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pine.fvx.gz", header: header53 as unknown as MeshVolumeHeader } },
-      { "id":"hero-willow","name":"Hero Willow","meshUrl":"/assets/hero-garden-blender/hero-willow.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-willow.fvx.gz", header: header54 as unknown as MeshVolumeHeader } },
-      { "id":"hero-azalea","name":"Hero Azalea","meshUrl":"/assets/hero-garden-blender/hero-azalea.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-azalea.fvx.gz", header: header55 as unknown as MeshVolumeHeader } },
-      { "id":"hero-juniper","name":"Hero Juniper","meshUrl":"/assets/hero-garden-blender/hero-juniper.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-juniper.fvx.gz", header: header56 as unknown as MeshVolumeHeader } },
-      { "id":"hero-boxwood","name":"Hero Boxwood","meshUrl":"/assets/hero-garden-blender/hero-boxwood.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boxwood.fvx.gz", header: header57 as unknown as MeshVolumeHeader } },
-      { "id":"hero-hebe","name":"Hero Hebe","meshUrl":"/assets/hero-garden-blender/hero-hebe.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-hebe.fvx.gz", header: header58 as unknown as MeshVolumeHeader } },
-      { "id":"hero-grass","name":"Hero Grass","meshUrl":"/assets/hero-garden-blender/hero-grass.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-grass.fvx.gz", header: header59 as unknown as MeshVolumeHeader } },
-      { "id":"hero-rosette","name":"Hero Rosette","meshUrl":"/assets/hero-garden-blender/hero-rosette.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-rosette.fvx.gz", header: header60 as unknown as MeshVolumeHeader } },
-      { "id":"hero-hose-and-nozzle","name":"Hero Hose And Nozzle","meshUrl":"/assets/hero-garden-blender/hero-hose-and-nozzle.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-hose-and-nozzle.fvx.gz", header: header61 as unknown as MeshVolumeHeader } },
+      { "id":"hero-pond-and-ground","name":"Hero Pond And Ground","meshUrl":"/assets/hero-garden-blender/hero-pond-and-ground.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pond-and-ground.fvx.gz", header: header107 as unknown as MeshVolumeHeader } },
+      { "id":"hero-ground-tile","name":"Hero Ground Tile","meshUrl":"/assets/hero-garden-blender/hero-ground-tile.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-ground-tile.fvx.gz", header: header108 as unknown as MeshVolumeHeader } },
+      { "id":"hero-ground-surround","name":"Hero Ground Surround","meshUrl":"/assets/hero-garden-blender/hero-ground-surround.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-ground-surround.fvx.gz", header: header109 as unknown as MeshVolumeHeader } },
+      { "id":"hero-boulder-0","name":"Hero Boulder 0","meshUrl":"/assets/hero-garden-blender/hero-boulder-0.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-0.fvx.gz", header: header110 as unknown as MeshVolumeHeader } },
+      { "id":"hero-boulder-1","name":"Hero Boulder 1","meshUrl":"/assets/hero-garden-blender/hero-boulder-1.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-1.fvx.gz", header: header111 as unknown as MeshVolumeHeader } },
+      { "id":"hero-boulder-2","name":"Hero Boulder 2","meshUrl":"/assets/hero-garden-blender/hero-boulder-2.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-2.fvx.gz", header: header112 as unknown as MeshVolumeHeader } },
+      { "id":"hero-boulder-3","name":"Hero Boulder 3","meshUrl":"/assets/hero-garden-blender/hero-boulder-3.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boulder-3.fvx.gz", header: header113 as unknown as MeshVolumeHeader } },
+      { "id":"hero-stepping-0","name":"Hero Stepping 0","meshUrl":"/assets/hero-garden-blender/hero-stepping-0.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-0.fvx.gz", header: header114 as unknown as MeshVolumeHeader } },
+      { "id":"hero-stepping-1","name":"Hero Stepping 1","meshUrl":"/assets/hero-garden-blender/hero-stepping-1.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-1.fvx.gz", header: header115 as unknown as MeshVolumeHeader } },
+      { "id":"hero-stepping-2","name":"Hero Stepping 2","meshUrl":"/assets/hero-garden-blender/hero-stepping-2.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-2.fvx.gz", header: header116 as unknown as MeshVolumeHeader } },
+      { "id":"hero-stepping-3","name":"Hero Stepping 3","meshUrl":"/assets/hero-garden-blender/hero-stepping-3.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-3.fvx.gz", header: header117 as unknown as MeshVolumeHeader } },
+      { "id":"hero-stepping-4","name":"Hero Stepping 4","meshUrl":"/assets/hero-garden-blender/hero-stepping-4.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-stepping-4.fvx.gz", header: header118 as unknown as MeshVolumeHeader } },
+      { "id":"hero-pebble-0","name":"Hero Pebble 0","meshUrl":"/assets/hero-garden-blender/hero-pebble-0.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-0.fvx.gz", header: header119 as unknown as MeshVolumeHeader } },
+      { "id":"hero-pebble-1","name":"Hero Pebble 1","meshUrl":"/assets/hero-garden-blender/hero-pebble-1.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-1.fvx.gz", header: header120 as unknown as MeshVolumeHeader } },
+      { "id":"hero-pebble-2","name":"Hero Pebble 2","meshUrl":"/assets/hero-garden-blender/hero-pebble-2.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-2.fvx.gz", header: header121 as unknown as MeshVolumeHeader } },
+      { "id":"hero-pebble-3","name":"Hero Pebble 3","meshUrl":"/assets/hero-garden-blender/hero-pebble-3.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pebble-3.fvx.gz", header: header122 as unknown as MeshVolumeHeader } },
+      { "id":"hero-oak","name":"Hero Oak","meshUrl":"/assets/hero-garden-blender/hero-oak.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-oak.fvx.gz", header: header123 as unknown as MeshVolumeHeader } },
+      { "id":"hero-birch","name":"Hero Birch","meshUrl":"/assets/hero-garden-blender/hero-birch.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-birch.fvx.gz", header: header124 as unknown as MeshVolumeHeader } },
+      { "id":"hero-pine","name":"Hero Pine","meshUrl":"/assets/hero-garden-blender/hero-pine.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-pine.fvx.gz", header: header125 as unknown as MeshVolumeHeader } },
+      { "id":"hero-willow","name":"Hero Willow","meshUrl":"/assets/hero-garden-blender/hero-willow.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-willow.fvx.gz", header: header126 as unknown as MeshVolumeHeader } },
+      { "id":"hero-azalea","name":"Hero Azalea","meshUrl":"/assets/hero-garden-blender/hero-azalea.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-azalea.fvx.gz", header: header127 as unknown as MeshVolumeHeader } },
+      { "id":"hero-juniper","name":"Hero Juniper","meshUrl":"/assets/hero-garden-blender/hero-juniper.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-juniper.fvx.gz", header: header128 as unknown as MeshVolumeHeader } },
+      { "id":"hero-boxwood","name":"Hero Boxwood","meshUrl":"/assets/hero-garden-blender/hero-boxwood.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-boxwood.fvx.gz", header: header129 as unknown as MeshVolumeHeader } },
+      { "id":"hero-hebe","name":"Hero Hebe","meshUrl":"/assets/hero-garden-blender/hero-hebe.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-hebe.fvx.gz", header: header130 as unknown as MeshVolumeHeader } },
+      { "id":"hero-grass","name":"Hero Grass","meshUrl":"/assets/hero-garden-blender/hero-grass.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-grass.fvx.gz", header: header131 as unknown as MeshVolumeHeader } },
+      { "id":"hero-rosette","name":"Hero Rosette","meshUrl":"/assets/hero-garden-blender/hero-rosette.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-rosette.fvx.gz", header: header132 as unknown as MeshVolumeHeader } },
+      { "id":"hero-hose-and-nozzle","name":"Hero Hose And Nozzle","meshUrl":"/assets/hero-garden-blender/hero-hose-and-nozzle.glb","sourceFiles":["assets/hero-garden-blender/hero-garden.blend"], volume: { url: "/assets/hero-garden-blender/hero-hose-and-nozzle.fvx.gz", header: header133 as unknown as MeshVolumeHeader } },
     ] },
   { id: "paddleboats", label: "Paddleboats", sources: ["assets/paddleboats/paddleboats.blend"], assets: [
       { "id":"paddleboat","name":"Paddleboat","meshUrl":"/assets/paddleboats/paddleboat.glb","sourceFiles":["assets/paddleboats/paddleboats.blend"] },
@@ -202,54 +348,54 @@ export const bundledAssetPlugins = [
       { "id":"test-basin","name":"Test Basin","meshUrl":"/assets/paddleboats/test-basin.glb","sourceFiles":["assets/paddleboats/paddleboats.blend"] },
     ] },
   { id: "pool-neighborhood", label: "Pool Neighborhood", sources: ["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], assets: [
-      { "id":"terrace-host","name":"Terrace Host","meshUrl":"/assets/pool-neighborhood/terrace-host.glb","sourceFiles":["assets/pool-neighborhood/terrace-host.blend"], volume: { url: "/assets/pool-neighborhood/terrace-host.fvx.gz", header: header62 as unknown as MeshVolumeHeader } },
-      { "id":"terrace-reader","name":"Terrace Reader","meshUrl":"/assets/pool-neighborhood/terrace-reader.glb","sourceFiles":["assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/terrace-reader.fvx.gz", header: header63 as unknown as MeshVolumeHeader } },
-      { "id":"garden-pavilion","name":"Garden Pavilion","meshUrl":"/assets/pool-neighborhood/garden-pavilion.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/garden-pavilion.fvx.gz", header: header64 as unknown as MeshVolumeHeader } },
-      { "id":"neighbor-cottage","name":"Neighbor Cottage","meshUrl":"/assets/pool-neighborhood/neighbor-cottage.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/neighbor-cottage.fvx.gz", header: header65 as unknown as MeshVolumeHeader } },
-      { "id":"neighborhood-ground","name":"Neighborhood Ground","meshUrl":"/assets/pool-neighborhood/neighborhood-ground.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/neighborhood-ground.fvx.gz", header: header66 as unknown as MeshVolumeHeader } },
-      { "id":"wooded-horizon","name":"Wooded Horizon","meshUrl":"/assets/pool-neighborhood/wooded-horizon.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/wooded-horizon.fvx.gz", header: header67 as unknown as MeshVolumeHeader } },
-      { "id":"lavender-border","name":"Lavender Border","meshUrl":"/assets/pool-neighborhood/lavender-border.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/lavender-border.fvx.gz", header: header68 as unknown as MeshVolumeHeader } },
-      { "id":"terrace-festoon","name":"Terrace Festoon","meshUrl":"/assets/pool-neighborhood/terrace-festoon.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/terrace-festoon.fvx.gz", header: header69 as unknown as MeshVolumeHeader } },
-      { "id":"valley-farmland","name":"Valley Farmland","meshUrl":"/assets/pool-neighborhood/valley-farmland.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/valley-farmland.fvx.gz", header: header70 as unknown as MeshVolumeHeader } },
-      { "id":"lane-bungalow","name":"Lane Bungalow","meshUrl":"/assets/pool-neighborhood/lane-bungalow.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/lane-bungalow.fvx.gz", header: header71 as unknown as MeshVolumeHeader } },
-      { "id":"hill-saltbox","name":"Hill Saltbox","meshUrl":"/assets/pool-neighborhood/hill-saltbox.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/hill-saltbox.fvx.gz", header: header72 as unknown as MeshVolumeHeader } },
+      { "id":"terrace-host","name":"Terrace Host","meshUrl":"/assets/pool-neighborhood/terrace-host.glb","sourceFiles":["assets/pool-neighborhood/terrace-host.blend"], volume: { url: "/assets/pool-neighborhood/terrace-host.fvx.gz", header: header134 as unknown as MeshVolumeHeader } },
+      { "id":"terrace-reader","name":"Terrace Reader","meshUrl":"/assets/pool-neighborhood/terrace-reader.glb","sourceFiles":["assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/terrace-reader.fvx.gz", header: header135 as unknown as MeshVolumeHeader } },
+      { "id":"garden-pavilion","name":"Garden Pavilion","meshUrl":"/assets/pool-neighborhood/garden-pavilion.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/garden-pavilion.fvx.gz", header: header136 as unknown as MeshVolumeHeader } },
+      { "id":"neighbor-cottage","name":"Neighbor Cottage","meshUrl":"/assets/pool-neighborhood/neighbor-cottage.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/neighbor-cottage.fvx.gz", header: header137 as unknown as MeshVolumeHeader } },
+      { "id":"neighborhood-ground","name":"Neighborhood Ground","meshUrl":"/assets/pool-neighborhood/neighborhood-ground.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/neighborhood-ground.fvx.gz", header: header138 as unknown as MeshVolumeHeader } },
+      { "id":"wooded-horizon","name":"Wooded Horizon","meshUrl":"/assets/pool-neighborhood/wooded-horizon.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/wooded-horizon.fvx.gz", header: header139 as unknown as MeshVolumeHeader } },
+      { "id":"lavender-border","name":"Lavender Border","meshUrl":"/assets/pool-neighborhood/lavender-border.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/lavender-border.fvx.gz", header: header140 as unknown as MeshVolumeHeader } },
+      { "id":"terrace-festoon","name":"Terrace Festoon","meshUrl":"/assets/pool-neighborhood/terrace-festoon.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/terrace-festoon.fvx.gz", header: header141 as unknown as MeshVolumeHeader } },
+      { "id":"valley-farmland","name":"Valley Farmland","meshUrl":"/assets/pool-neighborhood/valley-farmland.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/valley-farmland.fvx.gz", header: header142 as unknown as MeshVolumeHeader } },
+      { "id":"lane-bungalow","name":"Lane Bungalow","meshUrl":"/assets/pool-neighborhood/lane-bungalow.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/lane-bungalow.fvx.gz", header: header143 as unknown as MeshVolumeHeader } },
+      { "id":"hill-saltbox","name":"Hill Saltbox","meshUrl":"/assets/pool-neighborhood/hill-saltbox.glb","sourceFiles":["assets/pool-neighborhood/neighborhood.blend","assets/pool-neighborhood/terrace-host.blend","assets/pool-neighborhood/terrace-reader.blend"], volume: { url: "/assets/pool-neighborhood/hill-saltbox.fvx.gz", header: header144 as unknown as MeshVolumeHeader } },
     ] },
   { id: "pool-party", label: "Pool Party", sources: ["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], assets: [
-      { "id":"teak-lounger","name":"Teak Lounger","meshUrl":"/assets/pool-party/teak-lounger.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/teak-lounger.fvx.gz", header: header73 as unknown as MeshVolumeHeader } },
-      { "id":"garden-parasol","name":"Garden Parasol","meshUrl":"/assets/pool-party/garden-parasol.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/garden-parasol.fvx.gz", header: header74 as unknown as MeshVolumeHeader } },
-      { "id":"insulated-cooler","name":"Insulated Cooler","meshUrl":"/assets/pool-party/insulated-cooler.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/insulated-cooler.fvx.gz", header: header75 as unknown as MeshVolumeHeader } },
-      { "id":"refreshment-set","name":"Refreshment Set","meshUrl":"/assets/pool-party/refreshment-set.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/refreshment-set.fvx.gz", header: header76 as unknown as MeshVolumeHeader } },
-      { "id":"diving-board-ladder","name":"Diving Board Ladder","meshUrl":"/assets/pool-party/diving-board-ladder.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/diving-board-ladder.fvx.gz", header: header77 as unknown as MeshVolumeHeader } },
-      { "id":"pool-stainless-ladder","name":"Pool Stainless Ladder","meshUrl":"/assets/pool-party/pool-stainless-ladder.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/pool-stainless-ladder.fvx.gz", header: header78 as unknown as MeshVolumeHeader } },
-      { "id":"honed-travertine-paver","name":"Honed Travertine Paver","meshUrl":"/assets/pool-party/honed-travertine-paver.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/honed-travertine-paver.fvx.gz", header: header79 as unknown as MeshVolumeHeader } },
-      { "id":"living-turf","name":"Living Turf","meshUrl":"/assets/pool-party/living-turf.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/living-turf.fvx.gz", header: header80 as unknown as MeshVolumeHeader } },
-      { "id":"cedar-fence-panel","name":"Cedar Fence Panel","meshUrl":"/assets/pool-party/cedar-fence-panel.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/cedar-fence-panel.fvx.gz", header: header81 as unknown as MeshVolumeHeader } },
-      { "id":"stucco-window-bay","name":"Stucco Window Bay","meshUrl":"/assets/pool-party/stucco-window-bay.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/stucco-window-bay.fvx.gz", header: header82 as unknown as MeshVolumeHeader } },
-      { "id":"limestone-coping","name":"Limestone Coping","meshUrl":"/assets/pool-party/limestone-coping.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/limestone-coping.fvx.gz", header: header83 as unknown as MeshVolumeHeader } },
-      { "id":"limestone-coping-corner","name":"Limestone Coping Corner","meshUrl":"/assets/pool-party/limestone-coping-corner.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/limestone-coping-corner.fvx.gz", header: header84 as unknown as MeshVolumeHeader } },
-      { "id":"ceramic-waterline","name":"Ceramic Waterline","meshUrl":"/assets/pool-party/ceramic-waterline.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/ceramic-waterline.fvx.gz", header: header85 as unknown as MeshVolumeHeader } },
-      { "id":"teak-serving-table","name":"Teak Serving Table","meshUrl":"/assets/pool-party/teak-serving-table.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/teak-serving-table.fvx.gz", header: header86 as unknown as MeshVolumeHeader } },
+      { "id":"teak-lounger","name":"Teak Lounger","meshUrl":"/assets/pool-party/teak-lounger.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/teak-lounger.fvx.gz", header: header145 as unknown as MeshVolumeHeader } },
+      { "id":"garden-parasol","name":"Garden Parasol","meshUrl":"/assets/pool-party/garden-parasol.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/garden-parasol.fvx.gz", header: header146 as unknown as MeshVolumeHeader } },
+      { "id":"insulated-cooler","name":"Insulated Cooler","meshUrl":"/assets/pool-party/insulated-cooler.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/insulated-cooler.fvx.gz", header: header147 as unknown as MeshVolumeHeader } },
+      { "id":"refreshment-set","name":"Refreshment Set","meshUrl":"/assets/pool-party/refreshment-set.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/refreshment-set.fvx.gz", header: header148 as unknown as MeshVolumeHeader } },
+      { "id":"diving-board-ladder","name":"Diving Board Ladder","meshUrl":"/assets/pool-party/diving-board-ladder.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/diving-board-ladder.fvx.gz", header: header149 as unknown as MeshVolumeHeader } },
+      { "id":"pool-stainless-ladder","name":"Pool Stainless Ladder","meshUrl":"/assets/pool-party/pool-stainless-ladder.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/pool-stainless-ladder.fvx.gz", header: header150 as unknown as MeshVolumeHeader } },
+      { "id":"honed-travertine-paver","name":"Honed Travertine Paver","meshUrl":"/assets/pool-party/honed-travertine-paver.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/honed-travertine-paver.fvx.gz", header: header151 as unknown as MeshVolumeHeader } },
+      { "id":"living-turf","name":"Living Turf","meshUrl":"/assets/pool-party/living-turf.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/living-turf.fvx.gz", header: header152 as unknown as MeshVolumeHeader } },
+      { "id":"cedar-fence-panel","name":"Cedar Fence Panel","meshUrl":"/assets/pool-party/cedar-fence-panel.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/cedar-fence-panel.fvx.gz", header: header153 as unknown as MeshVolumeHeader } },
+      { "id":"stucco-window-bay","name":"Stucco Window Bay","meshUrl":"/assets/pool-party/stucco-window-bay.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/stucco-window-bay.fvx.gz", header: header154 as unknown as MeshVolumeHeader } },
+      { "id":"limestone-coping","name":"Limestone Coping","meshUrl":"/assets/pool-party/limestone-coping.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/limestone-coping.fvx.gz", header: header155 as unknown as MeshVolumeHeader } },
+      { "id":"limestone-coping-corner","name":"Limestone Coping Corner","meshUrl":"/assets/pool-party/limestone-coping-corner.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/limestone-coping-corner.fvx.gz", header: header156 as unknown as MeshVolumeHeader } },
+      { "id":"ceramic-waterline","name":"Ceramic Waterline","meshUrl":"/assets/pool-party/ceramic-waterline.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/ceramic-waterline.fvx.gz", header: header157 as unknown as MeshVolumeHeader } },
+      { "id":"teak-serving-table","name":"Teak Serving Table","meshUrl":"/assets/pool-party/teak-serving-table.glb","sourceFiles":["assets/pool-party/pool-party-architecture.blend","assets/pool-party/pool-party-assets.blend","assets/pool-party/pool-party-landscape.blend"], volume: { url: "/assets/pool-party/teak-serving-table.fvx.gz", header: header158 as unknown as MeshVolumeHeader } },
     ] },
   { id: "tokyo-rain", label: "Tokyo rain · Blender authored street", sources: ["assets/tokyo-rain/tokyo-rain.blend"], assets: [
-      { "id":"tokyo-shopfront-left","name":"Tokyo Shopfront Left","meshUrl":"/assets/tokyo-rain/tokyo-shopfront-left.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-shopfront-left.fvx.gz", header: header87 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-blade-left","name":"Tokyo Blade Left","meshUrl":"/assets/tokyo-rain/tokyo-blade-left.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-left.fvx.gz", header: header88 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-lights-left","name":"Tokyo Lights Left","meshUrl":"/assets/tokyo-rain/tokyo-lights-left.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-lights-left.fvx.gz", header: header89 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-shopfront-right","name":"Tokyo Shopfront Right","meshUrl":"/assets/tokyo-rain/tokyo-shopfront-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-shopfront-right.fvx.gz", header: header90 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-blade-right","name":"Tokyo Blade Right","meshUrl":"/assets/tokyo-rain/tokyo-blade-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-right.fvx.gz", header: header91 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-lights-right","name":"Tokyo Lights Right","meshUrl":"/assets/tokyo-rain/tokyo-lights-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-lights-right.fvx.gz", header: header92 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-lantern","name":"Tokyo Lantern","meshUrl":"/assets/tokyo-rain/tokyo-lantern.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-lantern.fvx.gz", header: header93 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-blade-left-1","name":"Tokyo Blade Left 1","meshUrl":"/assets/tokyo-rain/tokyo-blade-left-1.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-left-1.fvx.gz", header: header94 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-blade-left-2","name":"Tokyo Blade Left 2","meshUrl":"/assets/tokyo-rain/tokyo-blade-left-2.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-left-2.fvx.gz", header: header95 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-blade-right-1","name":"Tokyo Blade Right 1","meshUrl":"/assets/tokyo-rain/tokyo-blade-right-1.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-right-1.fvx.gz", header: header96 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-blade-right-2","name":"Tokyo Blade Right 2","meshUrl":"/assets/tokyo-rain/tokyo-blade-right-2.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-right-2.fvx.gz", header: header97 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-shopfront-closed-right","name":"Tokyo Shopfront Closed Right","meshUrl":"/assets/tokyo-rain/tokyo-shopfront-closed-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-shopfront-closed-right.fvx.gz", header: header98 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-cyclist","name":"Tokyo Cyclist","meshUrl":"/assets/tokyo-rain/tokyo-cyclist.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-cyclist.fvx.gz", header: header99 as unknown as MeshVolumeHeader } },
-      { "id":"tokyo-vending","name":"Tokyo Vending","meshUrl":"/assets/tokyo-rain/tokyo-vending.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-vending.fvx.gz", header: header100 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-shopfront-left","name":"Tokyo Shopfront Left","meshUrl":"/assets/tokyo-rain/tokyo-shopfront-left.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-shopfront-left.fvx.gz", header: header159 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-blade-left","name":"Tokyo Blade Left","meshUrl":"/assets/tokyo-rain/tokyo-blade-left.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-left.fvx.gz", header: header160 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-lights-left","name":"Tokyo Lights Left","meshUrl":"/assets/tokyo-rain/tokyo-lights-left.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-lights-left.fvx.gz", header: header161 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-shopfront-right","name":"Tokyo Shopfront Right","meshUrl":"/assets/tokyo-rain/tokyo-shopfront-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-shopfront-right.fvx.gz", header: header162 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-blade-right","name":"Tokyo Blade Right","meshUrl":"/assets/tokyo-rain/tokyo-blade-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-right.fvx.gz", header: header163 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-lights-right","name":"Tokyo Lights Right","meshUrl":"/assets/tokyo-rain/tokyo-lights-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-lights-right.fvx.gz", header: header164 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-lantern","name":"Tokyo Lantern","meshUrl":"/assets/tokyo-rain/tokyo-lantern.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-lantern.fvx.gz", header: header165 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-blade-left-1","name":"Tokyo Blade Left 1","meshUrl":"/assets/tokyo-rain/tokyo-blade-left-1.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-left-1.fvx.gz", header: header166 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-blade-left-2","name":"Tokyo Blade Left 2","meshUrl":"/assets/tokyo-rain/tokyo-blade-left-2.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-left-2.fvx.gz", header: header167 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-blade-right-1","name":"Tokyo Blade Right 1","meshUrl":"/assets/tokyo-rain/tokyo-blade-right-1.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-right-1.fvx.gz", header: header168 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-blade-right-2","name":"Tokyo Blade Right 2","meshUrl":"/assets/tokyo-rain/tokyo-blade-right-2.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-blade-right-2.fvx.gz", header: header169 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-shopfront-closed-right","name":"Tokyo Shopfront Closed Right","meshUrl":"/assets/tokyo-rain/tokyo-shopfront-closed-right.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-shopfront-closed-right.fvx.gz", header: header170 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-cyclist","name":"Tokyo Cyclist","meshUrl":"/assets/tokyo-rain/tokyo-cyclist.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-cyclist.fvx.gz", header: header171 as unknown as MeshVolumeHeader } },
+      { "id":"tokyo-vending","name":"Tokyo Vending","meshUrl":"/assets/tokyo-rain/tokyo-vending.glb","sourceFiles":["assets/tokyo-rain/tokyo-rain.blend"], volume: { url: "/assets/tokyo-rain/tokyo-vending.fvx.gz", header: header172 as unknown as MeshVolumeHeader } },
     ] },
   { id: "water-in-motion", label: "Water In Motion", sources: [], assets: [
-      { "id":"blue-moulin","name":"Blue Moulin","sourceFiles":[], volume: { url: "/assets/water-in-motion/blue-moulin.fvx.gz", header: header101 as unknown as MeshVolumeHeader } },
-      { "id":"heron-sand-mould","name":"Heron Sand Mould","sourceFiles":[], volume: { url: "/assets/water-in-motion/heron-sand-mould.fvx.gz", header: header102 as unknown as MeshVolumeHeader } },
-      { "id":"sandstone-baori","name":"Sandstone Baori","sourceFiles":[], volume: { url: "/assets/water-in-motion/sandstone-baori.fvx.gz", header: header103 as unknown as MeshVolumeHeader } },
-      { "id":"tidal-causeway","name":"Tidal Causeway","sourceFiles":[], volume: { url: "/assets/water-in-motion/tidal-causeway.fvx.gz", header: header104 as unknown as MeshVolumeHeader } },
+      { "id":"blue-moulin","name":"Blue Moulin","sourceFiles":[], volume: { url: "/assets/water-in-motion/blue-moulin.fvx.gz", header: header173 as unknown as MeshVolumeHeader } },
+      { "id":"heron-sand-mould","name":"Heron Sand Mould","sourceFiles":[], volume: { url: "/assets/water-in-motion/heron-sand-mould.fvx.gz", header: header174 as unknown as MeshVolumeHeader } },
+      { "id":"sandstone-baori","name":"Sandstone Baori","sourceFiles":[], volume: { url: "/assets/water-in-motion/sandstone-baori.fvx.gz", header: header175 as unknown as MeshVolumeHeader } },
+      { "id":"tidal-causeway","name":"Tidal Causeway","sourceFiles":[], volume: { url: "/assets/water-in-motion/tidal-causeway.fvx.gz", header: header176 as unknown as MeshVolumeHeader } },
     ] },
 ] satisfies readonly AssetPlugin[];

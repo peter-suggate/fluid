@@ -1,0 +1,137 @@
+{
+  "collection": {
+    "id": "broadside",
+    "label": "Lantern Cove"
+  },
+  "source": "lantern-cove.blend",
+  "assets": [
+    {
+      "id": "cove-headlands",
+      "name": "Wooded headlands with central footpath",
+      "mesh": "cove-headlands.glb",
+      "volume": "cove-headlands.fvx.gz",
+      "cellSize": 0.18,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-north-shore",
+      "name": "Tide-worn slate 1",
+      "mesh": "cove-north-shore.glb",
+      "volume": "cove-north-shore.fvx.gz",
+      "cellSize": 0.061,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-east-shore",
+      "name": "Tide-worn slate 2",
+      "mesh": "cove-east-shore.glb",
+      "volume": "cove-east-shore.fvx.gz",
+      "cellSize": 0.061,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-south-shore",
+      "name": "Tide-worn slate 3",
+      "mesh": "cove-south-shore.glb",
+      "volume": "cove-south-shore.fvx.gz",
+      "cellSize": 0.061,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-west-shore",
+      "name": "Tide-worn slate 4",
+      "mesh": "cove-west-shore.glb",
+      "volume": "cove-west-shore.fvx.gz",
+      "cellSize": 0.061,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-wind-oak",
+      "name": "Wind-pruned coast oak",
+      "mesh": "cove-wind-oak.glb",
+      "volume": "cove-wind-oak.fvx.gz",
+      "cellSize": 0.085,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-outcrop",
+      "name": "Stratified moss outcrop",
+      "mesh": "cove-outcrop.glb",
+      "volume": "cove-outcrop.fvx.gz",
+      "cellSize": 0.07,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-sea-lily",
+      "name": "Coastal sea lily",
+      "mesh": "cove-sea-lily.glb",
+      "volume": "cove-sea-lily.fvx.gz",
+      "cellSize": 0.028,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-wind-oak-72",
+      "name": "Wind-pruned coast oak 72%",
+      "mesh": "cove-wind-oak-72.glb",
+      "volume": "cove-wind-oak-72.fvx.gz",
+      "cellSize": 0.061200000000000004,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-wind-oak-135",
+      "name": "Wind-pruned coast oak 135%",
+      "mesh": "cove-wind-oak-135.glb",
+      "volume": "cove-wind-oak-135.fvx.gz",
+      "cellSize": 0.11475000000000002,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-outcrop-72",
+      "name": "Stratified moss outcrop 72%",
+      "mesh": "cove-outcrop-72.glb",
+      "volume": "cove-outcrop-72.fvx.gz",
+      "cellSize": 0.0504,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-sea-lily-145",
+      "name": "Coastal sea lily 145%",
+      "mesh": "cove-sea-lily-145.glb",
+      "volume": "cove-sea-lily-145.fvx.gz",
+      "cellSize": 0.0406,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-rockrose",
+      "name": "Creeping thyme and young sea flax",
+      "mesh": "cove-rockrose.glb",
+      "volume": "cove-rockrose.fvx.gz",
+      "cellSize": 0.042,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-leaf-fall",
+      "name": "Autumn leaves on the slipway path",
+      "mesh": "cove-leaf-fall.glb",
+      "volume": "cove-leaf-fall.fvx.gz",
+      "cellSize": 0.012,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-jetty",
+      "name": "Oak launching jetty and mooring lines",
+      "mesh": "cove-jetty.glb",
+      "volume": "cove-jetty.fvx.gz",
+      "cellSize": 0.031,
+      "bandCells": 2
+    },
+    {
+      "id": "cove-daymark",
+      "name": "Limewashed daymark and copper lantern",
+      "mesh": "cove-daymark.glb",
+      "volume": "cove-daymark.fvx.gz",
+      "cellSize": 0.032,
+      "bandCells": 2
+    }
+  ]
+}
