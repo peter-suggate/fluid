@@ -4,6 +4,7 @@
  * finds it by itself. A leak is sealed when the keeper's patch (its `patch` input: a filled sphere) encloses the
  * tunnel's whole cross-section somewhere along it, or when a sandbag (its oriented box, not its loose bounds) rests
  * against either face over the whole mouth. Each seal scores; the objective counts the leaks sealed of those opened.
+ * No leak opens in the round's last RIVER_CALMS_S seconds.
  */
 import type { BehaviorPlugin, BodySnapshot, EntityKindPlugin, JsonObject, JsonValue } from "../../interaction/contracts";
 import type { PhysicsBehaviorFactory } from "../../interaction/runtime/physics";
@@ -14,16 +15,24 @@ import { gameEditor, gameSchema, num, roundPorts, str, type SettingRule } from "
 export const LEAKS_KIND = "dam.leaks";
 export const LEAKS_BEHAVIOR = "dam.leaks";
 export const PATCH_REPRESENTATION = "dam.patch";
+/**
+ * The river calms before the round ends: no new leak opens in its last 10 s. This is a fairness rule, not a
+ * difficulty knob. A leak opened at the round's highest head a few seconds before the end floods the village faster
+ * than any keeper can walk to it (the scripted keeper's run: 90 L in 5 s against the village's 10 L), so it would
+ * decide the round by its timing alone. The round's intro promises the same: "Keep the village dry until the river
+ * calms."
+ */
+export const RIVER_CALMS_S = 10;
 const rules: Record<string, SettingRule> = {
   xMin: { min: -50, max: 50 }, xMax: { min: -50, max: 50 }, yMin: { min: 0, max: 50 }, yMax: { min: 0, max: 50 },
   zMin: { min: -50, max: 50 }, zMax: { min: -50, max: 50 }, size: { min: 0.02, max: 1 }, cell: { min: 0.005, max: 1 },
   firstS: { min: 0, max: 600 }, intervalS: { min: 0.5, max: 600 }, intervalScale: { min: 0.1, max: 1 }, minIntervalS: { min: 0.5, max: 600 },
-  maxOpen: { min: 1, max: 32 }, seed: { min: 0, max: 2 ** 31 }, points: { min: 0, max: 1e5 }, restSpeed: { min: 0, max: 10 },
+  maxOpen: { min: 1, max: 32 }, durationS: { min: 1, max: 3600 }, seed: { min: 0, max: 2 ** 31 }, points: { min: 0, max: 1e5 }, restSpeed: { min: 0, max: 10 },
   bags: { maxLength: 400 }, bagLength: { min: 0.01, max: 1 }, bagHeight: { min: 0.01, max: 1 }, bagWidth: { min: 0.01, max: 1 },
   avoidZ: { maxLength: 400 }, label: { maxLength: 60 },
 };
 const schema = gameSchema({ label: "Leaks sealed", xMin: -0.6, xMax: -0.35, yMin: 0.35, yMax: 0.65, zMin: -0.75, zMax: 0.75, size: 0.1, cell: 0.05,
-  firstS: 6, intervalS: 14, intervalScale: 0.85, minIntervalS: 5, maxOpen: 4, seed: 1, points: 25, restSpeed: 0.3, bags: "", bagLength: 0.14, bagHeight: 0.08, bagWidth: 0.11, avoidZ: "" }, rules);
+  firstS: 6, intervalS: 14, intervalScale: 0.85, minIntervalS: 5, maxOpen: 4, durationS: 120, seed: 1, points: 25, restSpeed: 0.3, bags: "", bagLength: 0.14, bagHeight: 0.08, bagWidth: 0.11, avoidZ: "" }, rules);
 const patchPort = { id: "patch", representation: PATCH_REPRESENTATION, lifetime: "frame" as const };
 const leakPort = { id: "leak", representation: "dam.leak", lifetime: "frame" as const };
 
@@ -113,7 +122,7 @@ export const leaksRuntime: PhysicsBehaviorFactory = { type: LEAKS_BEHAVIOR, crea
     if (phase === "play") {
       t += ctx.dt_s;
       const open = leaks.filter(l => !l.sealed);
-      if (t >= next && open.length < num(c, "maxOpen")) {
+      if (t >= next && open.length < num(c, "maxOpen") && t <= num(c, "durationS") - RIVER_CALMS_S) {
         // A spot whose square is not already an open leak; the tunnel is cut through the whole dam.
         const free = spots.filter(s => !open.some(l => l.y === s.y && l.z === s.z));
         const spot = free[Math.min(free.length - 1, Math.floor(random() * free.length))]!, size = num(c, "size");

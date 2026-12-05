@@ -55,7 +55,13 @@ export function createDamKeeperScene(): SceneDescription {
     // The river: authored on for the whole round (the brick engine sizes its nozzle at build); the gate entity
     // switches it in waves.
     inflow: { center_m: v(m.inlet.center), radius_m: m.inlet.radius, length_m: 0.05, velocity_m_s: v(m.inlet.velocity),
-      start_s: 0, end_s: ROUND_S + 10, ramp_s: 0.5, enabled: true } };
+      start_s: 0, end_s: ROUND_S + 10, ramp_s: 0.5, enabled: true },
+    // Brick pools, authored from the measured peaks plus 25% (GPU, 2026-12-05): an unplayed round (every leak left open,
+    // the valley floods) peaked at f 283, c 16 and 48613 particles; the scripted win at f 274, c 16, 9685. No round used
+    // a BULK16 record (b 0); b keeps 4 so a deep pool latches nothing. K is not a peak: a live leak or patch must fit
+    // every brick the voxels cut (brickStaticCutBricks, 401, unchanged by the round's edits) plus the engine's
+    // BRICK_STATIC_EDIT_K (64). No runtime growth.
+    brickPools: { f: 354, c: 20, b: 4, k: 465, particles: 60767 } };
   delete scene.terrain;
   // The authored valley and dam lead the patches and are published as a voxel-collision boundary (the galleons' and
   // Duck Net's rule): the fluid, Bub and the sandbags meet these voxels and the leaks and patches edit them, while the
@@ -77,7 +83,7 @@ export function createDamKeeperScene(): SceneDescription {
       won: "The river has calmed and the village is dry. Well kept!", lost: "The village is flooded." }, "Round"),
     gameEntity(fluidGateKind, "river", v(m.inlet.center), { onS: 10, pauseS: 12, pauseScale: 0.8, minPauseS: 4 }, "River gate"),
     gameEntity(leaksKind, "leaks", centre(m.dam), { xMin: L.xMin, xMax: L.xMax, yMin: L.yMin, yMax: L.yMax, zMin: L.zMin, zMax: L.zMax, size: L.size,
-      cell: source.cell_m, avoidZ: L.avoidZ.map(([a, b]) => `${a},${b}`).join(";"), seed: 7, bags: bagIds.join(","), bagLength: bx, bagHeight: by, bagWidth: bz }, "Dam leaks"),
+      cell: source.cell_m, durationS: ROUND_S, avoidZ: L.avoidZ.map(([a, b]) => `${a},${b}`).join(";"), seed: 7, bags: bagIds.join(","), bagLength: bx, bagHeight: by, bagWidth: bz }, "Dam leaks"),
     gameEntity(keeperKind, "bub", v(m.bub.p), { bags: bagIds.join(","), bagMass_kg: Number(sandbagMass(bag).toFixed(4)), material: VOXEL_MATERIAL_IDS.terrain }, "Bub"),
     ...m.sandbags.p.map((p, i) => gameEntity(sandbagKind, bagIds[i]!, v(p), bag, "Sandbag")),
     gameEntity(volumeSensorKind, "village", centre(m.village), { label: "Village", role: "flood", ...size(m.village), target_m3: 0.01, points: 0, interval_s: 0.25 }, "Village"),

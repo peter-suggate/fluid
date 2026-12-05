@@ -9,9 +9,21 @@ import { interactionScene } from '../../../interaction/adapters/scene';
 import { SceneInteractionHost } from '../../../interaction/runtime/host';
 import type { FluidStepRequest } from '../../../interaction/runtime/physics';
 import type { BodySnapshot, InteractionCommand, JsonObject } from '../../../interaction/contracts';
-import { bodyCovers, leakSpots, patchSeals, seeded, type Leak } from '../leaks';
+import { RIVER_CALMS_S, bodyCovers, leakSpots, leaksRuntime, patchSeals, seeded, type Leak } from '../leaks';
 import { nearestBag, patchCentre, throwVelocity } from '../keeper';
 import { DAM_KEEPER_SCENE_ID, createDamKeeperScene } from '../scene';
+import { resolveMethodValues } from '../../../core/method-contract';
+import { uniformNarrowBandMethod } from '../../../methods/uniform/uniform-narrow-band-method';
+import { brickSceneSetup } from '../../../methods/narrow-band/brick-scene';
+import { BRICK_STATIC_EDIT_K } from '../../../methods/narrow-band/brick-static.wgsl';
+
+/** The K slots the brick engine builds for a scene, and the bricks its voxels cut (the K a live edit must fit). */
+function brickK(scene: ReturnType<typeof sceneDocument>) {
+  const values = resolveMethodValues(uniformNarrowBandMethod, 'balanced', { ...uniformNarrowBandMethod.appDefaults, timeStep: 'scene', rigidCoupling: 'on' });
+  const built = brickSceneSetup(interactionScene(scene), values).setup!.capacities.k;
+  const open = { ...scene, fluid: { ...scene.fluid, brickPools: { f: 1e6, c: 64, b: 4, k: 1, particles: 1024 } } };
+  return { built, cut: brickSceneSetup(interactionScene(open), values).setup!.capacities.k - BRICK_STATIC_EDIT_K };
+}
 
 const band = (): JsonObject => createDamKeeperScene().interaction!.entities.find(e => e.id === 'leaks')!.config;
 
@@ -41,6 +53,26 @@ test('leak spots are lattice squares in the band, clear of the buttresses; the s
   }
   const a = seeded(7), b = seeded(7);
   assert.deepEqual([a(), a(), a()], [b(), b(), b()]);
+});
+
+test('the river calms: no leak opens in the round\'s last RIVER_CALMS_S seconds', () => {
+  // The scene's own schedule, with every leak sealed at once (maxOpen never holds one back), so leaks open as often
+  // as the schedule allows right up to the calm.
+  const scene = createDamKeeperScene(), round = scene.interaction!.entities.find(e => e.id === 'round')!.config, config: JsonObject = { ...band(), maxOpen: 32 };
+  assert.equal(config.durationS, round.durationS, 'the leaks know the round\'s length');
+  const runtime = leaksRuntime.create({ id: 'leaks' } as never, { id: 'leaks', type: 'dam.leaks', version: 1, config } as never);
+  const opened: number[] = [], dt = 1 / 60, duration = Number(round.durationS);
+  let t = 0, last: { y: number; z: number } | undefined;
+  for (let i = 0; i < Math.round((duration + 5) / dt); i++) {
+    t = (i + 1) * dt;
+    const events = last ? [{ target: { port: 'patch' }, value: { x: -0.35, y: last.y + 0.05, z: last.z + 0.05, radius: 0.2 } }] : [];
+    last = undefined;
+    runtime.tick('before-physics' as never, { dt_s: dt, events, snapshot: { bodies: [] }, enqueue: () => undefined,
+      emit: (port: string, value: any) => { if (port === 'leak') { opened.push(t); last = value; } } } as never);
+  }
+  assert.ok(opened.length >= 10, `leaks open through the round (${opened.length})`);
+  assert.ok(opened.at(-1)! <= duration - RIVER_CALMS_S + 1e-9, `the last leak opens at ${opened.at(-1)} s, before the calm at ${duration - RIVER_CALMS_S} s`);
+  assert.ok(opened.at(-1)! > duration - RIVER_CALMS_S - 6, 'and the schedule runs right up to it');
 });
 
 test('a patch seals a leak only when it encloses the whole tunnel cross-section', () => {
@@ -139,4 +171,10 @@ test('in play: the river runs in waves, leaks open as local box cuts, and Bub pa
     assert.ok(hud().objectives.some((o: any) => o.id === 'leaks' && o.value === 1 && o.target === 1 && o.done));
     assert.equal(hud().status, 'play');
   } finally { await h.dispose(); }
+});
+
+test('the authored K pool fits every brick the voxels cut, with room for patches', () => {
+  const scene = sceneDocument(getSceneDefinition(DAM_KEEPER_SCENE_ID)), { built, cut } = brickK(scene);
+  assert.equal(built, scene.fluid.brickPools!.k, 'K is the authored pool');
+  assert.ok(built >= cut + BRICK_STATIC_EDIT_K, `K ${built} under ${cut} cut bricks + ${BRICK_STATIC_EDIT_K}`);
 });
