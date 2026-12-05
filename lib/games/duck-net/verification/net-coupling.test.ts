@@ -1,0 +1,129 @@
+/**
+ * Duck Net's physics probe (lane N): the game's own net (two dynamic poles under the hands' bounded actuator, the
+ * cloth slung between them) in a small tank with a submerged jet, on the brick engine with Box3D through the real
+ * interactive host (GPU; skips without WEBGPU_NODE_MODULE). The net's autopilot holds it up, dips it under a floating
+ * duck, and lifts. It checks the cloth's three couplings at once:
+ * - attachments: the poles carry the net (their pull reaches Box3D, and the hands still hold the poles at their targets);
+ * - water: the fluid sampled at the net is the jet's (wet vertices see it), and its drag billows the dipped net
+ *   downstream of its poles;
+ * - contact, two ways: the lifted net carries the duck up out of the water (the duck's weight on the net, the net's
+ *   push on the duck), where without the net the duck stays afloat; no vertex ends inside the duck.
+ * It reports the frame's wall time with and without the net.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createEmptyScene } from '../../../core/empty-scene';
+import { validateScene, type SceneDescription } from '../../../core/model';
+import { gameEntity } from '../../kit';
+import { netKind, poleKind } from '../net';
+import { duckKind } from '../duck';
+import { netClothDocument } from '../net-cloth';
+
+const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
+const STEPS = Number(process.env.DUCK_NET_PROBE_STEPS ?? 156);
+const NET_X = 0.15, CARRY_Y = 0.65, DIP_Y = 0.31, L = 0.45, W = 0.5, SPREAD = 0.36;
+/** The duck's box (duck.duck's defaults): half extents. */
+const DUCK_HALF = [0.045, 0.035, 0.0375] as const;
+
+export function createNetProbeScene(withNet = true): SceneDescription {
+  const scene = createEmptyScene({ sceneId: 'duck-net-probe', extents_m: { x: 1.6, y: 0.8, z: 0.8 }, finestCellSize_m: 0.05 });
+  scene.scenery = undefined; scene.systems = { ...scene.systems, fluid: true };
+  scene.container.fillFraction = 0.5; scene.fluid.initialCondition = 'tank-fill'; scene.fluid.surfaceTension_N_m = 0;
+  // The current: a submerged jet just under the surface, toward the net (a closed tank's uniform start velocity is
+  // projected away at once).
+  scene.fluid.inflow = { center_m: { x: -0.6, y: 0.34, z: 0 }, radius_m: 0.08, length_m: 0.1, velocity_m_s: { x: 0.8, y: 0, z: 0 }, start_s: 0, end_s: 4, ramp_s: 0.1 };
+  scene.numerics.fixedDt_s = 1 / 60; scene.numerics.maxDt_s = 1 / 60;
+  const entities = [gameEntity(duckKind, 'duck-1', { x: NET_X, y: 0.41, z: 0 }, {})];
+  if (withNet) {
+    entities.push(
+      gameEntity(poleKind, 'pole-left', { x: NET_X, y: CARRY_Y, z: -W / 2 }, { length: L }),
+      gameEntity(poleKind, 'pole-right', { x: NET_X, y: CARRY_Y, z: W / 2 }, { length: L }),
+      gameEntity(netKind, 'net', { x: NET_X, y: CARRY_Y + 0.1, z: 0 }, { spread: SPREAD, waterY: 0.4, carryY: CARRY_Y, dipY: DIP_Y, poleLength: L,
+        autopilot: true, autopilotPeriod: 4, catchX: NET_X, catchZ: 0, homeX: NET_X - 0.25, homeZ: 0 }));
+    scene.cloth = [netClothDocument({ centre_m: [NET_X, CARRY_Y, 0], length_m: L, width_m: W, columns: 14, rows: 12, left: 'interactive:pole-left', right: 'interactive:pole-right' })];
+  }
+  scene.interaction = { schemaVersion: 1, connections: [], entities };
+  return scene;
+}
+
+test('the probe scenes validate', () => {
+  for (const net of [true, false]) assert.deepEqual(validateScene(createNetProbeScene(net)), []);
+});
+
+async function run(withNet: boolean) {
+  const { withUniformDevice } = await import('../../../../tests/helpers/uniform-geometric');
+  const { getMethod } = await import('../../../core/method-registry');
+  const { resolveMethodValues } = await import('../../../core/method-contract');
+  const { interactionScene } = await import('../../../interaction/adapters/scene');
+  const { SceneInteractionHost } = await import('../../../interaction/runtime/host');
+  const { composeSceneCloth } = await import('../../../cloth/system');
+  await import('../../../methods/index');
+  const method = getMethod('uniform-narrow-band-flip'), scene = createNetProbeScene(withNet), derived = interactionScene(scene);
+  const values = resolveMethodValues(method, 'balanced', { ...method.appDefaults, engine: 'brick', timeStep: 'scene', rigidCoupling: 'on' });
+  const out = { frame_ms: [] as number[], duck: [] as { x: number; y: number; z: number }[], duckPose: undefined as { p: { x: number; y: number; z: number }; q: { w: number; x: number; y: number; z: number } } | undefined, poles: [] as { x: number; y: number; z: number }[][],
+    dipped: undefined as { net: Float64Array; fluid: Float32Array } | undefined, net: undefined as Float64Array | undefined, failure: undefined as string | undefined };
+  await withUniformDevice(`duck net probe ${withNet}`, async device => {
+    const base = await method.createSolverAsync!(device, derived, 'balanced', values, undefined, () => {});
+    await base.waitForSimulationReady?.();
+    const solver = withNet ? await composeSceneCloth(device, derived, base, true) : base;
+    const host = new SceneInteractionHost(scene, { fluid: { step: request => solver.advanceExternalRigidStep!(request) } });
+    const read = async () => { await solver.readClothPose!(); return Float64Array.from(solver.clothSurfaces!.find(s => s.documentId === 'net')!.positions_m); };
+    try {
+      await host.ready;
+      for (let k = 0; k < STEPS; k++) {
+        const t = performance.now();
+        await host.advance(1 / 60);
+        out.frame_ms.push(performance.now() - t);
+        const bodies = host.getView().snapshot!.bodies, at = (id: string) => ({ ...bodies.find(x => x.entityId === id)!.transform.position_m });
+        out.duck.push(at('duck-1'));
+        if (withNet) out.poles.push([at('pole-left'), at('pole-right')]);
+        // DUCK_NET_PROBE_LOG=n: the bodies every n steps.
+        const every = Number(process.env.DUCK_NET_PROBE_LOG ?? 0);
+        if (every && k % every === 0) console.log(k, JSON.stringify(bodies.map(b => [b.entityId, ...[b.transform.position_m, b.linearVelocity_m_s].flatMap(v => [v.x, v.y, v.z].map(c => +c.toFixed(3)))])));
+        if (solver.info.simulationFailure) { out.failure = solver.info.simulationFailure.message; break; }
+        // Late in the dip (the autopilot dips over 0.5 to 2 s): the net and the water it samples.
+        if (withNet && k === 108) out.dipped = { net: await read(), fluid: await (solver as unknown as { readClothFluid(id: string): Promise<Float32Array> }).readClothFluid('net') };
+      }
+      if (withNet) out.net = await read();
+      const end = host.getView().snapshot!.bodies.find(x => x.entityId === 'duck-1')!.transform;
+      out.duckPose = { p: { ...end.position_m }, q: { ...end.orientation } };
+    } finally { await host.dispose(); solver.destroy(); }
+  });
+  return out;
+}
+
+const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]!; };
+
+test('the net billows in the current, scoops a floating duck out of the water, and its poles carry it', GPU, async () => {
+  // DUCK_NET_PROBE_ONLY=net: the netted run alone (diagnosis).
+  const netted = await run(true), plain = process.env.DUCK_NET_PROBE_ONLY === "net" ? netted : await run(false);
+  assert.equal(netted.failure, undefined);
+  const d = netted.dipped!, N = d.net.length / 3;
+  let wet = 0, wetX = 0, speed = 0;
+  for (let v = 0; v < N; v++) if (d.fluid[4 * v + 3]! > 0.5) { wet++; wetX += d.net[3 * v]!; speed = Math.max(speed, Math.hypot(d.fluid[4 * v]!, d.fluid[4 * v + 1]!, d.fluid[4 * v + 2]!)); }
+  const poles = netted.poles[108]!, poleX = (poles[0]!.x + poles[1]!.x) / 2, lastPoles = netted.poles.at(-1)!;
+  const report = { steps: STEPS, frame_ms_median: { plain: median(plain.frame_ms.slice(10)), net: median(netted.frame_ms.slice(10)) },
+    dipped: { wet, wetMeanX: wet ? wetX / wet : NaN, poleX, maxWetSpeed: speed, poles }, duckEnd: { plain: plain.duck.at(-1), net: netted.duck.at(-1) }, polesEnd: lastPoles };
+  console.log(JSON.stringify(report));
+  // The hands hold the dipped poles near their targets, carrying the net.
+  for (const p of poles) assert.ok(Math.abs(p.y - DIP_Y) < 0.05, `a dipped pole at its target height (${p.y.toFixed(3)} against ${DIP_Y})`);
+  // The water at the net: most of the dipped net is wet, it sees the current, and the current billows it downstream.
+  assert.ok(wet > N / 2, `the dipped net is wet (${wet} of ${N} vertices)`);
+  assert.ok(speed > 0.05, `the wet net samples the current (max ${speed.toFixed(3)} m/s)`);
+  assert.ok(wetX / wet > poleX + 0.01, `the current billows the net downstream (wet mean x ${(wetX / wet).toFixed(3)}, poles ${poleX.toFixed(3)})`);
+  // The lifted net carries the duck out of the water; the free duck stays afloat.
+  const duck = netted.duck.at(-1)!, free = plain.duck.at(-1)!;
+  assert.ok(free.y < 0.45, `the free duck floats (y ${free.y.toFixed(3)})`);
+  assert.ok(duck.y > 0.45, `the lifted net carries the duck out of the water (y ${duck.y.toFixed(3)})`);
+  // No vertex inside the duck's box (in its own axes), past a few millimetres of penalty overlap.
+  const x = netted.net!, { p, q } = netted.duckPose!;
+  for (let v = 0; v < N; v++) {
+    const d = [x[3 * v]! - p.x, x[3 * v + 1]! - p.y, x[3 * v + 2]! - p.z];
+    // Rotate by q^-1: d' = d + 2 w (d x u) + 2 u x (u x d)... with u = -q.xyz for the inverse.
+    const u = [-q.x, -q.y, -q.z], c1 = [u[1]! * d[2]! - u[2]! * d[1]!, u[2]! * d[0]! - u[0]! * d[2]!, u[0]! * d[1]! - u[1]! * d[0]!];
+    const c2 = [u[1]! * c1[2]! - u[2]! * c1[1]!, u[2]! * c1[0]! - u[0]! * c1[2]!, u[0]! * c1[1]! - u[1]! * c1[0]!];
+    const l = d.map((di, i) => di + 2 * q.w * c1[i]! + 2 * c2[i]!);
+    const depth = Math.min(...l.map((li, i) => DUCK_HALF[i]! - Math.abs(li)));
+    assert.ok(depth < 0.005, `vertex ${v} outside the duck (inside by ${depth.toFixed(4)} m)`);
+  }
+});

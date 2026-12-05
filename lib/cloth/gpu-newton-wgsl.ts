@@ -109,7 +109,9 @@ export const CLOTH_CONTACT_LIN_ARGS = { group: 1, binding: 0 } as const;
 /** Records per item: an entry ('factorized'), a partner term ('blocks'). */
 export const CLOTH_CONTACT_LIN_RECORDS = { factorized: 6, blocks: 2 } as const;
 
-export function clothNewtonWGSL(binding: number, workgroup: number, contact: boolean, pcg: ClothPCGLayout, subgroups = false, trustRegion = false, activeSet = true, verifies = false, proximity = false): string {
+export function clothNewtonWGSL(binding: number, workgroup: number, contact: boolean, pcg: ClothPCGLayout, subgroups = false, trustRegion = false, activeSet = true, verifies = false, proximity = false, external = false): string {
+  // The external terms (external-wgsl.ts) enter the line search's per-vertex trial energy; the trust region's model reads none.
+  if (external && trustRegion) throw new Error('Cloth external terms take the line-search Newton (the hybrid trust region is unsupported)');
   // I-Cloth's proximity terms (gpu-solver-wgsl.ts proximityBlock): plain global terms of the product and the trial energy.
   if (proximity && (contact || trustRegion || pcg.multigrid)) throw new Error('Cloth proximity terms take the line-search Newton without OGC contact, trust region or multigrid');
   // The done word Newton writes when it stops: 1, done; with a verifying detector (ClothSolverContact.verifies) 2, a
@@ -565,7 +567,9 @@ fn nwPrecondition(M0: vec4f, M1: vec4f, r: vec3f) -> vec3f {
 // damping; the active strain-limit edges; the bending stencil (1-ring entries into blocks, the rest into Bw).
 fn nwAssembleRow(v: u32, Hb: ptr<function, array<mat3x3f, PCG_MAXK1>>, Bw: ptr<function, array<f32, PCG_MAXK2>>) {
   let h = hEff(); let m = vertexRest(v).x;
-  (*Hb)[0] = (m / (h * h) + grabSpring(v, pos(v)).w) * IDENTITY + stencilDiagonal(v);
+  (*Hb)[0] = (m / (h * h) + grabSpring(v, pos(v)).w) * IDENTITY + stencilDiagonal(v);${external ? `
+  // The external terms' block (attachments, frame contact, drag): per vertex, so on the diagonal alone.
+  (*Hb)[0] += extSystem(v, pos(v)).H;` : ''}
   let damped = P.state1.z != 0u;
   for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
     let entry = topo[P.topo0.y + j]; let f = entry >> 2u; let k = entry & 3u; let slots = topo[P.newton2.y + j];
@@ -851,13 +855,16 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
     // Per trial, whether a travel bound holds v there (nwProject; its moves are this iteration's only when cut).
     if (cut != 0.0) { for (var k = 0u; k < ${CLOTH_NEWTON_TRIALS}u; k++) { trav[k / 4u][k % 4u] = nw[nseg(${S.moves}u + k, v)].w; } }` : ''}
     let w = vertexRest(v).x / (h * h); let rv = xv - state[seg(S_Y, v)].xyz; let gs = grabSpring(v, xv);
-    let damped = P.state1.z != 0u;
+    let damped = P.state1.z != 0u;${external ? `
+    // The external terms (attachments, frame contact, drag, buoyancy) as the exact change of their energy.
+    let ex0 = extEnergy(v, xv);` : ''}
     var alpha = 1.0;
     for (var k = 0u; k < ${CLOTH_NEWTON_TRIALS}u; k++) {
       let d = nwMove(v, k, alpha);
       nwS[k / 4u][k % 4u] = dot(gv, d);
       let lin = w * dot(rv, d) + dot(gs.xyz, d); let quad = 0.5 * (w + gs.w) * dot(d, d);
-      nwAdd(k, vec2f(lin + quad, abs(lin) + quad + (w * length(rv) + length(gs.xyz)) * length(d)));
+      nwAdd(k, vec2f(lin + quad, abs(lin) + quad + (w * length(rv) + length(gs.xyz)) * length(d)));${external ? `
+      { let exk = extEnergy(v, xv + d); nwAdd(k, vec2f(exk - ex0, abs(ex0) + abs(exk))); }` : ''}
       alpha *= 0.5;
     }
     for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {

@@ -4,6 +4,7 @@
 import { CLOTH_AVBD } from './oracle';
 import { CLOTH_BEND_ROWS } from './topology';
 import { clothNewtonWGSL, type ClothPCGLayout } from './gpu-newton-wgsl';
+import { clothExternalWGSL } from './external-wgsl';
 
 /** vec4<f32> per-vertex segments of the `state` buffer, each CLOTH_SEGMENT_ALIGN-padded N long.
  * Segment 0 is the step-start velocity, so C2 binds `state` as its velocity input. After the
@@ -53,11 +54,15 @@ export interface ClothSolverWGSLOptions {
   /** Without contactBlock: a per-vertex contact state of the same contract (bit 1: the contact switched on in the step
    * that wrote it) is bound at CLOTH_BINDING.contactState, and the BDF2 history restarts on it (I-Cloth's). */
   readonly restartState?: boolean;
+  /** The external terms (external-wgsl.ts): attachments to moving frames, frame contact, drag and buoyancy; their
+   * contact onsets restart the BDF2 history (beginStep, finishStep) like an OGC onset. */
+  readonly external?: boolean;
 }
 
 export function clothSolverWGSL(options: ClothSolverWGSLOptions): string {
   // With contact the BDF2 history restarts at a contact onset (C2's contact state).
-  const contact = !!options.contactBlock, restart = contact || !!options.restartState;
+  // The scans read a contact state binding (C2's or I-Cloth's); the external terms raise the words themselves (extEnd).
+  const contact = !!options.contactBlock, scans = contact || !!options.restartState, external = !!options.external, restart = scans || external;
   // The projected arc's Pi_v is C2's ogcProject (a block without it is refused).
   if (contact && !options.contactBlock!.includes('fn ogcProjectTrial(')) throw new Error('Cloth solver contact block lacks ogcProjectTrial (the projected arc search needs Pi_v at each trial level)');
   if (contact && !options.contactBlock!.includes('fn ogcProjectActive(')) throw new Error('Cloth solver contact block lacks ogcProjectActive (the projected Newton active set needs the binding certificate normals)');
@@ -84,6 +89,8 @@ struct Params {
   newton2: vec4u, // compiled topology (topo words): patch table, face corner slots, edge slots, stencil destinations
   newton3: vec4u, // PCG partials (nw record), patches, PCG scalars (nw record), unused
   newton4: vec4u, // compiled topology (topo words): vertex of each patch slot, patch slot of each vertex; Eisenstat-Walker eta_max^2 (f32 bits), unused
+  ext: vec4u,    // external terms (external-wgsl.ts): region record, frame count, enabled, frame table record
+  extK: vec4f,   // external terms: body contact stiffness kc (N/m), contact radius r (m), step dt (s), unused
 }
 struct Dispatch { range: vec4u, values: vec4f } // (0, N, PCG iteration from 0)
 
@@ -377,6 +384,7 @@ fn edgeTerm(v: u32, xv: vec3f, e: u32, s0: System) -> System {
   return s;
 }
 
+${external ? clothExternalWGSL(CLOTH_WORKGROUP, CLOTH_STATUS_WORD) : ''}
 // Pin terms of vertex v.
 fn pinTerms(v: u32, xv: vec3f, s0: System) -> System {
   var s = s0;
@@ -385,7 +393,8 @@ fn pinTerms(v: u32, xv: vec3f, s0: System) -> System {
     s.g += d.w * C + d.xyz; s.H += d.w * IDENTITY;
   }
   let gs = grabSpring(v, xv);
-  s.g += gs.xyz; s.H += gs.w * IDENTITY;
+  s.g += gs.xyz; s.H += gs.w * IDENTITY;${external ? `
+  let ex = extSystem(v, xv); s.g += ex.g; s.H += ex.H;` : ''}
   return s;
 }
 ${contact ? `// Contact entries first, first + stride, ... of vertex v added to s, in one pass that also returns their energy at xv
@@ -450,7 +459,7 @@ fn stepTime() -> f32 { return P.misc.x + f32(clockStep()) * P.gravity.w; }
   state[P.state0.w].z = select(dt, 2.0 * dt / 3.0, bdf2);
   state[P.state0.w].w = select(select(0.0, 1.0, bdf2), -1.0, restart);
 }
-${restart ? `
+${scans ? `
 // The BDF2 restart at a contact onset (progress-lane-c1 RESULT (25)). C2's contact state (bit 1: the vertex's contact
 // switched on in the step that wrote it, at stepEnd) raises one cloth-wide word: restartScan, before beginStep, reads the
 // last step's onset (this step restarts: implicit Euler, x^ = x, v^ = v, h~ = h); onsetScan, after this step's stepEnd,
@@ -611,6 +620,16 @@ var<workgroup> partial: array<vec4f, ${2 * CLOTH_WORKGROUP}>;
 }
 
 // Step end: velocities, BDF2 history, render normals, the finite check and the clock.
+// Vertex v's unit normal at the live pose: the area-weighted sum over its triangles (+y where they have none).
+fn vertexNormal(v: u32) -> vec3f {
+  var n = vec3f(0.0);
+  for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
+    let t = tris(topo[P.topo0.y + j] >> 2u);
+    let a = pos(t.x); n += cross(pos(t.y) - a, pos(t.z) - a);
+  }
+  let ln = length(n);
+  return select(vec3f(0.0, 1.0, 0.0), n / ln, ln > 0.0);
+}
 @compute @workgroup_size(${CLOTH_WORKGROUP}) fn finishStep(@builtin(global_invocation_id) id: vec3u) {
   let v = id.x;
   if (v == 0u) {
@@ -632,14 +651,8 @@ var<workgroup> partial: array<vec4f, ${2 * CLOTH_WORKGROUP}>;
   state[seg(S_VPREV, v)] = vPrev;
   state[seg(S_VEL, v)] = vec4f(vNew, 0.0);
   state[seg(S_DXPREV, v)] = vec4f(x - xt, 0.0);
-  var n = vec3f(0.0);
-  for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
-    let t = tris(topo[P.topo0.y + j] >> 2u);
-    let a = pos(t.x); n += cross(pos(t.y) - a, pos(t.z) - a);
-  }
-  let ln = length(n);
-  state[seg(S_NORMAL, v)] = vec4f(select(vec3f(0.0, 1.0, 0.0), n / ln, ln > 0.0), 0.0);
+  state[seg(S_NORMAL, v)] = vec4f(vertexNormal(v), 0.0);
   if (!finite3(x) || !finite3(vNew)) { atomicOr(&status[0], ${CLOTH_STATUS.nonFinite}u); }
 }
-${clothNewtonWGSL(CLOTH_BINDING.newton, CLOTH_WORKGROUP, contact, options.pcg, !!options.subgroups, !!options.trustRegion, options.activeSet ?? true, contact && !!options.verifies, proximity)}`;
+${clothNewtonWGSL(CLOTH_BINDING.newton, CLOTH_WORKGROUP, contact, options.pcg, !!options.subgroups, !!options.trustRegion, options.activeSet ?? true, contact && !!options.verifies, proximity, external)}`;
 }

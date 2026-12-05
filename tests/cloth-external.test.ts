@@ -1,0 +1,195 @@
+/**
+ * The cloth's external terms (lib/cloth/external-wgsl.ts) on the GPU solver, each against its closed form (GPU; skips
+ * without WEBGPU_NODE_MODULE):
+ * - a sheet hanging from two moving frames by attachments follows them, and the frames carry exactly its weight
+ *   (the summed reaction impulse is M g dt once it has settled); a saved and reloaded state keeps the attachments;
+ * - a sheet dropped on a frame's sphere comes to rest on it outside the shape, the sphere carries its weight, and the
+ *   contact's onset restarted the BDF2 history;
+ * - normal drag carries a free sheet with a uniform stream along s(t) = s0 / (1 + s0 (c/m) t) (c/m is uniform on a
+ *   uniform sheet), and buoyancy equal to the weight holds a wet sheet still;
+ * - invalid frames, vertices and settings fail explicitly.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { createProcessRetainedDawnGPU } from '../lib/harness/node-dawn-provider';
+import { requiredFluidDeviceLimits } from '../lib/core/webgpu-device-limits';
+import { clothGridData } from '../lib/cloth/grid';
+import { prepareClothTopology } from '../lib/cloth/topology';
+import type { ClothMaterial, ClothTopologyData, ClothVector } from '../lib/cloth/types';
+import { buildClothSolverModel } from '../lib/cloth/oracle';
+import { ClothGPUSolver, type ClothExternalFrame, type ClothExternalVertex, type ClothFrameReaction } from '../lib/cloth/gpu-solver';
+import { CLOTH_NEWTON_SCENE_DEFAULTS } from '../lib/cloth/newton-defaults';
+
+const gpu = !!process.env.WEBGPU_NODE_MODULE;
+const DT = 1 / 60, G = 9.81;
+const net: ClothMaterial = { id: 'net', arealDensity_kg_m2: 0.2, stretchWarp_N_m: 400, stretchWeft_N_m: 400, shear_N_m: 40, poisson: 0.3,
+  compressionRatio: 0.05, bending_N_m: 2e-5, damping_s: 0.002, thickness_m: 5e-4, strainLimit: 0.05 };
+const IDENTITY = [0, 0, 0, 1] as const;
+
+async function withDevice(run: (device: GPUDevice) => Promise<void>) {
+  const dawn = await import(pathToFileURL(process.env.WEBGPU_NODE_MODULE!).href);
+  Object.assign(globalThis, dawn.globals);
+  const adapter = await createProcessRetainedDawnGPU(dawn, [`backend=${process.env.FLUID_WEBGPU_BACKEND ?? 'metal'}`]).requestAdapter();
+  assert.ok(adapter);
+  const device = await adapter.requestDevice({ requiredFeatures: adapter.features.has('subgroups') ? ['subgroups'] : [], requiredLimits: requiredFluidDeviceLimits(adapter.limits) });
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', (e: Event) => { e.preventDefault(); const m = (e as GPUUncapturedErrorEvent).error.message; if (!errors.length) console.error(m); errors.push(m); });
+  try { await run(device); await device.queue.onSubmittedWorkDone(); assert.deepEqual(errors, []); }
+  finally { device.destroy(); }
+}
+
+async function solverFor(device: GPUDevice, data: ClothTopologyData, gravity: ClothVector, origin: ClothVector) {
+  const model = buildClothSolverModel(prepareClothTopology(data, [net]), [net], []);
+  const solver = await ClothGPUSolver.create(device, model, { dt_s: DT, gravity_m_s2: gravity, integrator: 'bdf2', newton: { ...CLOTH_NEWTON_SCENE_DEFAULTS, iterations: 16 },
+    origin_m: origin, external: { kc_N_m: 2000, radius_m: 2e-3 } });
+  const mass = Array.from(model.topology.mass_kg).reduce((a, b) => a + b, 0);
+  return { solver, model, mass };
+}
+
+/** One step with `frames`, returning the frames' reactions. */
+async function step(device: GPUDevice, solver: ClothGPUSolver, frames: ClothExternalFrame[], beginning: number[] = []): Promise<ClothFrameReaction[]> {
+  solver.setExternalFrames(frames, beginning);
+  const staging = device.createBuffer({ size: solver.frameTableBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const encoder = device.createCommandEncoder();
+  solver.encodeSteps(encoder, 1);
+  solver.encodeFrameReactions(encoder, staging);
+  device.queue.submit([encoder.finish()]);
+  await staging.mapAsync(GPUMapMode.READ);
+  const out = solver.decodeFrameReactions(staging.getMappedRange().slice(0), frames.length);
+  staging.unmap(); staging.destroy();
+  return out;
+}
+
+const frameAt = (start: ClothVector, velocity: ClothVector, shape: ClothExternalFrame['shape'] = { kind: 'sphere', radius_m: 0.01 }, contact = false): ClothExternalFrame => ({
+  shape, contact, start: { position_m: start, orientation: IDENTITY },
+  end: { position_m: [start[0] + velocity[0] * DT, start[1] + velocity[1] * DT, start[2] + velocity[2] * DT], orientation: IDENTITY } });
+
+const centroid = (x: Float64Array) => { const c = [0, 0, 0]; for (let i = 0; i < x.length; i++) c[i % 3]! += 3 * x[i]! / x.length; return c; };
+
+test('a sheet hung from two moving frames follows them, the frames carry its weight, and a reload keeps the attachments', { skip: !gpu }, async () => {
+  await withDevice(async device => {
+    const n = 10, data = clothGridData({ columns: n, rows: n, width_m: 0.3, height_m: 0.3, origin_m: [-0.15, 1, -0.15] });
+    const { solver, mass } = await solverFor(device, data, [0, -G, 0], [0, 1, 0]);
+    const corners = [0, n - 1];
+    const vertices: (ClothExternalVertex | undefined)[] = Array.from({ length: n * n }, (_, v) => corners.includes(v) ? { frame: corners.indexOf(v), weight: 1 } : undefined);
+    solver.setExternalVertices(vertices);
+    const velocity: ClothVector = [0.2, 0, 0];
+    // The frames sit 5 cm above the corners: each attachment begins where its vertex is, so the corners hang 5 cm below.
+    let p = [[-0.15, 1.05, -0.15], [0.15, 1.05, -0.15]] as ClothVector[];
+    const sums: number[] = [], xs: number[] = [];
+    for (let s = 0; s < 300; s++) {
+      if (s === 200) { const saved = await solver.readState(); solver.uploadState(saved.positions_m, saved.velocities_m_s, saved.solverState); }
+      const frames = p.map(q => frameAt(q, s < 120 ? [0, 0, 0] : velocity));
+      const r = await step(device, solver, frames);
+      p = frames.map(f => f.end.position_m);
+      if (s >= 100 && s < 120) sums.push(r[0]!.linear_N_s[1] + r[1]!.linear_N_s[1]);
+      if (s >= 260) xs.push(r[0]!.linear_N_s[0] + r[1]!.linear_N_s[0]);
+    }
+    const mean = sums.reduce((a, b) => a + b, 0) / sums.length;
+    // The cloth pulls its frames down by its weight.
+    assert.ok(Math.abs(mean / (-mass * G * DT) - 1) < 0.03, `frames carry ${(-mean / DT).toFixed(4)} N of the sheet's ${(mass * G).toFixed(4)} N weight`);
+    // In steady translation the frames pull with no net horizontal force (the sheet's x momentum is constant).
+    const fx = xs.reduce((a, b) => a + b, 0) / xs.length / DT;
+    assert.ok(Math.abs(fx) < 0.05 * mass * G, `horizontal pull ${fx.toFixed(4)} N in steady translation`);
+    const state = await solver.readState(), v = centroid(state.velocities_m_s), c = centroid(state.positions_m);
+    assert.ok(Math.abs(v[0]! - 0.2) < 0.01, `the sheet follows at ${v[0]!.toFixed(4)} m/s`);
+    // Still hanging after the reload: the corners are at the frames, the sheet below them.
+    for (const [k, vtx] of corners.entries()) for (let a = 0; a < 3; a++) assert.ok(Math.abs(state.positions_m[3 * vtx + a]! - p[k]![a]! + (a === 1 ? 0.05 : 0)) < 0.01, `corner ${vtx} at its anchor below its frame`);
+    assert.ok(c[1]! < 1 - 0.05, `the sheet hangs below its frames (centroid y ${c[1]!.toFixed(3)})`);
+    assert.equal((await solver.readStatus()).status, 0);
+    solver.destroy();
+  });
+});
+
+test('a sheet dropped on a frame box rests on it and the box carries its weight; on a sphere it stays outside, and the onset restarts BDF2', { skip: !gpu }, async () => {
+  await withDevice(async device => {
+    const n = 14, data = clothGridData({ columns: n, rows: n, width_m: 0.3, height_m: 0.3, origin_m: [-0.15, 0.15, -0.15] });
+    // A flat top holds the sheet still (frictionless contact: a sphere's crown is an unstable rest).
+    {
+      const { solver, mass } = await solverFor(device, data, [0, -G, 0], [0, 0.15, 0]);
+      solver.setExternalVertices(Array.from({ length: n * n }, () => undefined));
+      const top = 0.05, box = frameAt([0, 0, 0], [0, 0, 0], { kind: 'box', halfExtents_m: [0.25, top, 0.25] }, true);
+      const sums: number[] = [];
+      for (let s = 0; s < 150; s++) {
+        const r = await step(device, solver, [box]);
+        if (s >= 120) sums.push(r[0]!.linear_N_s[1]);
+      }
+      const mean = sums.reduce((a, b) => a + b, 0) / sums.length;
+      assert.ok(Math.abs(mean / (-mass * G * DT) - 1) < 0.03, `the box carries ${(-mean / DT).toFixed(4)} N of ${(mass * G).toFixed(4)} N`);
+      const x = (await solver.readState()).positions_m;
+      for (let v = 0; v < n * n; v++) {
+        const y = x[3 * v + 1]! - top;
+        assert.ok(y > 1.9e-3 && y < 2.001e-3, `vertex ${v} rests within the contact radius above the top (${(1000 * y).toFixed(3)} mm)`);
+      }
+      const status = await solver.readStatus();
+      assert.equal(status.status, 0);
+      assert.ok(status.restarts >= 1, `the contact onset restarted BDF2 (${status.restarts})`);
+      solver.destroy();
+    }
+    {
+      const { solver } = await solverFor(device, data, [0, -G, 0], [0, 0.15, 0]);
+      solver.setExternalVertices(Array.from({ length: n * n }, () => undefined));
+      const R = 0.08, ball = frameAt([0.02, 0, 0.01], [0, 0, 0], { kind: 'sphere', radius_m: R }, true);
+      let least = Infinity;
+      for (let s = 0; s < 45; s++) {
+        await step(device, solver, [ball]);
+        const x = (await solver.readState()).positions_m;
+        for (let v = 0; v < n * n; v++) least = Math.min(least, Math.hypot(x[3 * v]! - 0.02, x[3 * v + 1]!, x[3 * v + 2]! - 0.01) - R);
+      }
+      assert.ok(least > -1e-3 && least < 2e-3, `the sheet touches the sphere and stays outside it (least distance ${(1000 * least).toFixed(3)} mm)`);
+      assert.equal((await solver.readStatus()).status, 0);
+      solver.destroy();
+    }
+  });
+});
+
+test('normal drag carries a free sheet with the stream as s0 / (1 + s0 (c/m) t), and buoyancy equal to its weight holds it', { skip: !gpu }, async () => {
+  await withDevice(async device => {
+    const n = 8, data = clothGridData({ columns: n, rows: n, width_m: 0.2, height_m: 0.2, origin_m: [0, 0.4, -0.1], warp: [0, 1, 0], weft: [0, 0, 1] });
+    const u = 0.5, C = 0.001, rhoW = 1000;
+    for (const mode of ['drag', 'buoyancy'] as const) {
+      const { solver, model } = await solverFor(device, data, mode === 'drag' ? [0, 0, 0] : [0, -G, 0], [0, 0.5, 0]);
+      // A vertex's area is its mass over the areal density: c = rho_w C A_v / 2.
+      solver.setExternalVertices(Array.from({ length: n * n }, (_, v) => {
+        const m = model.topology.mass_kg[v]!;
+        return mode === 'drag' ? { normalDrag: rhoW * C * (m / net.arealDensity_kg_m2) / 2 } : { buoyancy_N: m * G };
+      }));
+      const fluid = new Float32Array(4 * solver.tables.stride);
+      for (let v = 0; v < n * n; v++) fluid.set([mode === 'drag' ? u : 0, 0, 0, 1], 4 * v);
+      device.queue.writeBuffer(solver.externalFluid.buffer, solver.externalFluid.offset!, fluid);
+      const T = 60;
+      for (let s = 0; s < T; s++) await step(device, solver, []);
+      const v = centroid((await solver.readState()).velocities_m_s);
+      if (mode === 'drag') {
+        const k = rhoW * C / (2 * net.arealDensity_kg_m2), s = u / (1 + u * k * T * DT);
+        assert.ok(Math.abs(v[0]! - (u - s)) < 0.02 * (u - s), `drag speed ${v[0]!.toFixed(5)} m/s against ${(u - s).toFixed(5)}`);
+        assert.ok(Math.abs(v[1]!) < 1e-4 && Math.abs(v[2]!) < 1e-4);
+      } else assert.ok(Math.hypot(...v) < 1e-4, `a neutrally buoyant sheet stays put (${Math.hypot(...v).toExponential(2)} m/s)`);
+      solver.destroy();
+    }
+  });
+});
+
+test('external terms fail explicitly on invalid frames, vertices and solvers', { skip: !gpu }, async () => {
+  await withDevice(async device => {
+    const n = 4, data = clothGridData({ columns: n, rows: n, width_m: 0.1, height_m: 0.1, origin_m: [0, 0, 0] });
+    const { solver } = await solverFor(device, data, [0, -G, 0], [0, 0, 0]);
+    const none = Array.from({ length: n * n }, () => undefined);
+    assert.throws(() => solver.setExternalVertices(none.slice(1)), /one entry per vertex/);
+    assert.throws(() => solver.setExternalVertices(none.map((_, v) => v === 0 ? { frame: 99, weight: 1 } : undefined)), /not a frame slot/);
+    assert.throws(() => solver.setExternalVertices(none.map((_, v) => v === 0 ? { frame: 0, weight: 0 } : undefined)), /weight/);
+    solver.setExternalVertices(none.map((_, v) => v === 0 ? { frame: 0, weight: 1 } : undefined));
+    assert.throws(() => solver.encodeSteps(device.createCommandEncoder(), 1), /setExternalFrames/);
+    assert.throws(() => solver.setExternalFrames(Array.from({ length: 17 }, () => frameAt([0, 0, 0], [0, 0, 0]))), /at most 16/);
+    assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), shape: { kind: 'cup' } as never }]), /unknown shape kind/);
+    assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), end: { position_m: [0, 0, 0], orientation: [0, 0, 0, 2] } }]), /unit quaternion/);
+    solver.destroy();
+    const model = buildClothSolverModel(prepareClothTopology(data, [net]), [net], []);
+    await assert.rejects(ClothGPUSolver.create(device, model, { dt_s: DT, gravity_m_s2: [0, -G, 0], integrator: 'bdf2', newton: { ...CLOTH_NEWTON_SCENE_DEFAULTS, trustRegion: 'hybrid' },
+      origin_m: [0, 0, 0], external: { kc_N_m: 1, radius_m: 1e-3 } }), /line-search Newton/);
+    const plain = await ClothGPUSolver.create(device, model, { dt_s: DT, gravity_m_s2: [0, -G, 0], integrator: 'bdf2', newton: CLOTH_NEWTON_SCENE_DEFAULTS, origin_m: [0, 0, 0] });
+    assert.throws(() => plain.setExternalFrames([]), /built with external terms/);
+    plain.destroy();
+  });
+});

@@ -50,6 +50,11 @@ import type { ClothContactStateData, ClothDocument, ClothGrab, ClothSurfacePubli
 import { CLOTH_NEWTON_SCENE_DEFAULTS } from './newton-defaults';
 import { ClothFrameTimer, ClothStagePasses, type ClothConvergence, type ClothDocumentFacts, type ClothPerformanceSample } from './stage-timing';
 import { usePerformanceInstrumentationStore } from '../core/stores/performance-instrumentation-store';
+import { fluidStepResult, type FluidStepRequest, type FluidStepResult } from '../interaction/runtime/physics';
+import type { FluidExchange } from '../interaction/contracts';
+import { addClothReactions, clothCoupled, clothCouplingTerms, clothStepFrames, type ClothCouplingTerms } from './coupling';
+import { ClothFluidSampler, clothFluidSource } from './fluid-sample';
+import type { ClothFrameReaction } from './gpu-solver';
 
 /** One implicit cloth step per 1/60 s frame. */
 export const CLOTH_SCENE_STEP_S = 1 / 60;
@@ -157,6 +162,8 @@ interface Entry {
   sinceStatus: number;
   publication: ClothSurfacePublication;
   inflight?: Promise<void>;
+  /** In an interactive scene: the external terms (coupling.ts), the frame table's readback, the water sampler. */
+  readonly coupling?: { readonly terms: ClothCouplingTerms; readonly staging: GPUBuffer; sampler?: ClothFluidSampler };
 }
 
 export interface ClothSystemOptions {
@@ -324,6 +331,9 @@ export class ClothSystem {
     const newton = execution.newton;
     const method: string = execution.method;
     if (method !== 'newton' && method !== 'icloth') throw new Error(`Cloth document '${document.id}' names an unknown cloth method '${method}'`);
+    // In an interactive scene: attachments to the world's bodies, contact with them and the water's drag (coupling.ts).
+    const terms = clothCoupled(document, this.scene) ? clothCouplingTerms(document, this.scene, model.topology.groups) : undefined;
+    if (terms && method === 'icloth') throw new Error(`Cloth document '${document.id}': method 'icloth' does not take the interactive world's bodies or water (use method 'newton')`);
     if (method === 'icloth') return this.buildICloth(document, topologyRevision, origin, model, field, fieldKey, body, bodyField, gravity, label, start);
     const candidateCache = this.options.contactCandidateCache ?? (this.options.contactBroadphase === undefined ? execution.candidateCache : undefined);
     const useExecutionEdges = this.options.contactBroadphase === undefined && !candidateCache && this.options.contactUniqueEdgePairs !== false;
@@ -363,7 +373,10 @@ export class ClothSystem {
         contact: { ...contact.solverContact(CLOTH_BINDING.contact, true), alpha: contact.alpha, state: contact.contactState },
         hooks: { afterFrame: hooks.afterFrame, filter: hooks.filter, afterNewtonStep: hooks.afterNewtonStep, beforeFinish: hooks.beforeFinish, stepEnd: hooks.stepEnd },
         ...(this.options.contactLinearizationAB ? { contactLinearizationAB: this.options.contactLinearizationAB } : {}),
+        // The world's bodies meet the cloth at the scene contact's radius and stiffness.
+        ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r } } : {}),
       });
+      if (terms) solver.setExternalVertices(terms.vertices);
       contact.bind({ positions: solver.positions, velocities: solver.velocities, stepStart: solver.stepStart, ...(prediction === 'target' ? { target: solver.inertialTarget } : {}), direction: solver.newtonDirection, control: solver.newtonControl });
       contact.setSolidField(field);
       if (bodyField) contact.setBodyField(bodyField);
@@ -373,8 +386,9 @@ export class ClothSystem {
     } catch (error) { contact.destroy(); throw error; }
     const positions = Float64Array.from(start?.positions_m ?? data.initialPositions_m ?? data.restPositions_m);
     const velocities = start ? start.velocities_m_s : data.initialVelocities_m_s, solverState = start ? start.solverState : data.solverState;
+    const coupling = terms ? { terms, staging: this.device.createBuffer({ label: `${label} frame reactions`, size: solver.frameTableBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) } : undefined;
     const entry: Entry = { document, key: this.entryKey(document), documentKey: clothDocumentsKey([document]), solver, mirror: new PoseMirror(this.device, solver, label, contact), contact, field, fieldKey, body, origin,
-      revision: ++renderRevisions, topologyRevision, steps: 0, sinceStatus: 0,
+      revision: ++renderRevisions, topologyRevision, steps: 0, sinceStatus: 0, ...(coupling ? { coupling } : {}),
       publication: { documentId: document.id, topology: data, positions_m: positions,
         ...(velocities ? { velocities_m_s: Float64Array.from(velocities) } : {}),
         ...(solverState ? { solverState } : {}),
@@ -447,6 +461,8 @@ export class ClothSystem {
     const encoder = timer?.encoder ?? raw, timed: Entry[] = [];
     let stepped = false, steps = 0;
     for (const e of this.entries.values()) {
+      // An interactive scene's documents step with the world's (stepCoupled), never on the clock alone.
+      if (e.coupling) continue;
       let owed = Math.min(maxSteps, Math.floor((target_s - this.entryTime(e)) / CLOTH_SCENE_STEP_S + 0.5));
       if (owed <= 0) continue;
       const next = this.entryTime(e) + owed * CLOTH_SCENE_STEP_S;
@@ -484,6 +500,79 @@ export class ClothSystem {
     for (const e of watched) void this.watch(e);
     if (sampled) void this.publishTiming(timer!, timed, steps, now);
     return true;
+  }
+
+  private releaseCoupling(e: Entry): void {
+    if (!e.coupling) return;
+    e.coupling.sampler?.destroy();
+    // A readback still mapping is destroyed once it settles (destroying a buffer mid-map rejects that map).
+    try { e.coupling.staging.destroy(); } catch { /* already gone with the device */ }
+  }
+
+  private couplingStep?: Promise<Map<string, ClothFrameReaction>>;
+
+  /**
+   * One cloth step in an interactive scene's step (withClothSystem's advanceExternalRigidStep), submitted before the
+   * fluid's step on the same queue: per document its frames (the world's bodies over the step), the water sampled at
+   * the step start (after the fluid's last step), exactly one implicit step, and its frames' reactions copied back.
+   * Resolves to the reactions by body id once the GPU has run the step. A document being rebuilt sits the step out;
+   * one that lags the world (after a rebuild) steps once a step until the clocks meet again... it never catches up in
+   * a step (no substeps): its clock stays behind, which only its scripts read.
+   */
+  /** A coupled document's fluid samples (vec4 a vertex: water velocity, wet fraction), for harnesses. */
+  async readFluidSamples(documentId: string): Promise<Float32Array> {
+    const e = this.entries.get(documentId);
+    if (!e?.coupling) throw new Error(`Cloth document '${documentId}' is not coupled to a world`);
+    return e.solver.readExternalFluid();
+  }
+
+  async stepCoupled(request: FluidStepRequest, fluid: GPUSolverInstance): Promise<Map<string, ClothFrameReaction>> {
+    const out = new Map<string, ClothFrameReaction>();
+    if (this.failure || this.destroyed) return out;
+    if (Math.abs(request.dt_s - CLOTH_SCENE_STEP_S) > 1e-9) throw new Error(`Cloth steps ${CLOTH_SCENE_STEP_S} s; the interactive world stepped ${request.dt_s} s`);
+    if (this.couplingStep) throw new Error('Cloth coupled step already pending');
+    const live = [...this.entries.values()].filter(e => e.coupling && !this.building.has(e.document.id) && this.entryTime(e) + CLOTH_SCENE_STEP_S <= request.time_s + 1e-7);
+    // The water samplers compile once, at a document's first coupled step.
+    for (const e of live) if (e.coupling!.terms.fluid && !e.coupling!.sampler) {
+      const source = clothFluidSource(fluid);
+      if (source.engine.device !== this.device) throw new Error('Cloth fluid sampling needs the fluid on the cloth\'s device');
+      e.coupling!.sampler = await ClothFluidSampler.create(source.engine, source, { origin_m: e.origin, positions: e.solver.positions, fluid: e.solver.externalFluid, vertexCount: e.solver.N }, `Cloth ${e.document.id} water`);
+    }
+    if (this.failure || this.destroyed) return out;
+    const raw = this.device.createCommandEncoder({ label: 'Cloth coupled step' }), stepped: { e: Entry; ids: string[] }[] = [], watched: Entry[] = [];
+    // A sampled step's stage timing, as stepTo's (the Cloth card's measurement switch).
+    const now = performance.now();
+    const timer = this.timing && !this.timingPending && now - this.lastTimingAt_ms >= CLOTH_TIMING_INTERVAL_MS && ClothFrameTimer.supported(this.device)
+      ? new ClothFrameTimer(this.device, raw) : undefined;
+    const encoder = timer?.encoder ?? raw;
+    for (const e of live) {
+      if (this.entries.get(e.document.id) !== e) continue;
+      const c = e.coupling!, { frames, ids } = clothStepFrames(c.terms, request.bodies, CLOTH_SCENE_STEP_S, [this.scene.fluid.gravity_m_s2.x, this.scene.fluid.gravity_m_s2.y, this.scene.fluid.gravity_m_s2.z]);
+      e.solver.setExternalFrames(frames);
+      if (e.body) e.contact!.setBodyPoses(clothBodyPoses(e.body, e.origin, this.entryTime(e), 1, CLOTH_SCENE_STEP_S));
+      let pass = timer ? new ClothStagePasses(encoder).pass : encoder.beginComputePass({ label: 'Cloth coupled step' });
+      c.sampler?.encode(pass);
+      e.contact!.encodeFrameBegin(pass);
+      pass = e.solver.encodeStep(pass);
+      pass.end();
+      e.solver.encodeFrameReactions(encoder, c.staging);
+      e.steps++; e.sinceStatus++;
+      if (e.sinceStatus >= this.statusInterval && e.mirror.encodeStatus(encoder)) { e.sinceStatus = 0; watched.push(e); }
+      stepped.push({ e, ids });
+    }
+    if (!stepped.length) { if (timer) timer.resolve(raw); return out; }
+    const sampled = !!timer && timer.resolve(raw);
+    this.device.queue.submit([raw.finish()]);
+    for (const e of watched) void this.watch(e);
+    if (sampled) void this.publishTiming(timer!, stepped.map(s => s.e), stepped.length, now);
+    const read = Promise.all(stepped.map(async ({ e, ids }) => {
+      const staging = e.coupling!.staging;
+      await staging.mapAsync(GPUMapMode.READ);
+      try { addClothReactions(out, ids, e.solver.decodeFrameReactions(staging.getMappedRange(), ids.length)); }
+      finally { staging.unmap(); }
+    })).then(() => out);
+    this.couplingStep = read;
+    try { return await read; } finally { this.couplingStep = undefined; }
   }
 
   /** Read a timed frame's stage totals and its documents' last-step convergence into `performance`. */
@@ -668,7 +757,7 @@ export class ClothSystem {
 
   private retire(e: Entry): void {
     // The renderer rebinds before its next draw; work already submitted finishes first.
-    void this.device.queue.onSubmittedWorkDone().then(() => { e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); }, () => undefined);
+    void this.device.queue.onSubmittedWorkDone().then(() => { e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); this.releaseCoupling(e); }, () => undefined);
   }
 
   /**
@@ -696,12 +785,12 @@ export class ClothSystem {
 
   destroy(): void {
     this.destroyed = true;
-    for (const e of this.entries.values()) { e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); }
+    for (const e of this.entries.values()) { e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); this.releaseCoupling(e); }
     this.entries.clear(); this.building.clear();
   }
 }
 
-const OVERRIDDEN = new Set<PropertyKey>(['advanceTo', 'clothSurfaces', 'clothRenderSources', 'readClothPose', 'setClothGrab', 'destroy', 'stageSceneUpdate', 'applySceneUniforms', 'reseed']);
+const OVERRIDDEN = new Set<PropertyKey>(['advanceTo', 'advanceExternalRigidStep', 'clothSurfaces', 'clothRenderSources', 'readClothPose', 'setClothGrab', 'readClothFluid', 'destroy', 'stageSceneUpdate', 'applySceneUniforms', 'reseed']);
 
 /**
  * The scene solver with the cloth system composed onto it. Everything the
@@ -709,7 +798,20 @@ const OVERRIDDEN = new Set<PropertyKey>(['advanceTo', 'clothSurfaces', 'clothRen
  * for optional members still see the base solver; the cloth adds its clock,
  * its surfaces and render sources, and takes scene revisions alongside it.
  */
+/** The cloth's reactions added to the fluid's exchange packets (a body the fluid does not exchange with is static or
+ * kinematic to the world: its reaction has nowhere to go). */
+export function mergeClothReactions(exchanges: readonly FluidExchange[], reactions: ReadonlyMap<string, ClothFrameReaction>): FluidExchange[] {
+  return exchanges.map(x => {
+    const r = reactions.get(x.bodyId);
+    if (!r) return x;
+    const l = x.linearImpulse_N_s, a = x.angularImpulse_N_m_s;
+    return { ...x, linearImpulse_N_s: { x: l.x + r.linear_N_s[0], y: l.y + r.linear_N_s[1], z: l.z + r.linear_N_s[2] },
+      angularImpulse_N_m_s: { x: a.x + r.angular_N_m_s[0], y: a.y + r.angular_N_m_s[1], z: a.z + r.angular_N_m_s[2] } };
+  });
+}
+
 export function withClothSystem(base: GPUSolverInstance, cloth: ClothSystem, fluid: boolean): GPUSolverInstance {
+  const clothSystem = cloth;
   const latch = () => {
     if (cloth.failure && !base.info.simulationFailure) base.info.simulationFailure = cloth.failure;
     base.info.clothNotes = [...cloth.notes].map(([name, t]) => `${name} since ${t.toFixed(3)} s`);
@@ -739,7 +841,18 @@ export function withClothSystem(base: GPUSolverInstance, cloth: ClothSystem, flu
     get clothRenderSources() { return cloth.renderSources; },
     readClothPose: () => cloth.readPose().then(latch),
     setClothGrab: (grab: ClothGrab | null) => cloth.setGrab(grab),
+    readClothFluid: (documentId: string) => cloth.readFluidSamples(documentId),
     destroy() { cloth.destroy(); base.destroy(); },
+  };
+  // An interactive scene: the cloth's step, submitted first (it samples the water the fluid's last step left), then the
+  // fluid's; the cloth's reactions on the world's bodies join the fluid's exchange, one impulse a body per step.
+  if (base.advanceExternalRigidStep) overrides.advanceExternalRigidStep = async (request: FluidStepRequest): Promise<FluidStepResult> => {
+    timing();
+    const cloth = clothSystem.stepCoupled(request, base);
+    const result = fluidStepResult(await base.advanceExternalRigidStep!(request));
+    const reactions = await cloth;
+    latch();
+    return { ...result, exchanges: mergeClothReactions(result.exchanges, reactions) };
   };
   if (base.stageSceneUpdate) overrides.stageSceneUpdate = (scene: SceneDescription) => { cloth.adopt(scene); base.stageSceneUpdate!(scene); };
   if (base.applySceneUniforms) overrides.applySceneUniforms = (scene: SceneDescription) => { cloth.adopt(scene); base.applySceneUniforms!(scene); };

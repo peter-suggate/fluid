@@ -62,6 +62,14 @@ export function clothMaterialErrors(m: ClothMaterial): string[] {
   if (!Number.isFinite(m.poisson) || m.poisson * m.poisson * m.stretchWarp_N_m >= m.stretchWeft_N_m)
     errors.push(`Cloth material ${m.id}: Poisson coupling must keep the membrane law positive definite`);
   if (m.strainLimit !== undefined && !(m.strainLimit > 0)) errors.push(`Cloth material ${m.id}: strainLimit must be positive`);
+  if (m.fluid !== undefined) {
+    const f = m.fluid;
+    if (!f || typeof f !== "object") errors.push(`Cloth material ${m.id}: fluid must be an object`);
+    else {
+      for (const key of ["normalDrag", "tangentialDrag"] as const) if (!(Number.isFinite(f[key]) && f[key] >= 0)) errors.push(`Cloth material ${m.id}: fluid ${key} must be finite and non-negative`);
+      if (!(Number.isFinite(f.density_kg_m3) && f.density_kg_m3 > 0)) errors.push(`Cloth material ${m.id}: fluid density_kg_m3 must be positive`);
+    }
+  }
   return errors;
 }
 
@@ -116,6 +124,14 @@ export function validateClothDocument(document: ClothDocument): string[] {
     if (script.kind === "rotate" && (!Number.isFinite(script.angle_rad) || norm3(script.vector) < 1e-12)) errors.push("Invalid cloth attachment rotation");
     if (script.kind === "oscillate" && !(script.period_s! > 0)) errors.push("Cloth oscillation needs a positive period");
     if (script.easing !== undefined && script.easing !== "linear" && script.easing !== "cosine") errors.push(`Unsupported cloth script easing ${String(script.easing)}`);
+  }
+  if (document.attachments !== undefined) {
+    if (!Array.isArray(document.attachments)) errors.push("Cloth attachments must be an array");
+    else document.attachments.forEach((a, i) => {
+      if (!a || typeof a.body !== "string" || !a.body) errors.push(`Cloth attachment ${i} needs a body id`);
+      else if (!(Array.isArray(a.rest_m) && a.rest_m.length === 3 && a.rest_m.every(Number.isFinite)) || !(Number.isFinite(a.radius_m) && a.radius_m > 0)) errors.push(`Cloth attachment ${i} needs a finite rest point and a positive radius`);
+      else if (a.weight !== undefined && !(a.weight > 0 && a.weight <= 4)) errors.push(`Cloth attachment ${i}: weight must lie in (0, 4]`);
+    });
   }
   if (document.pendingSolids !== undefined) {
     if (!Array.isArray(document.pendingSolids)) errors.push("Cloth pending solids must be an array");

@@ -140,12 +140,18 @@ export function clothContactBand(r: number): number {
  * body that is not a voxel solid) fails explicitly, as do more than one.
  */
 export function clothSceneMovingSolids(scene: SceneDescription): readonly RigidBodyDescription[] {
-  for (const b of scene.rigidBodies)
+  // The interactive world's bodies (lib/interaction: Box3D owns them) are not the scene's solids: the cloth meets them
+  // through its external terms each step (coupling.ts), two-way.
+  const world = scene.interaction?.entities.length ? scene.rigidBodies.filter(b => b.id.startsWith(INTERACTIVE_BODY_PREFIX)) : [];
+  const bodies = world.length ? scene.rigidBodies.filter(b => !world.includes(b)) : scene.rigidBodies;
+  for (const b of bodies)
     if (!(b.motion === 'static' && b.poseTrack?.keyframes.length && !b.prescribedMotion && !b.motorAttachment && !b.kinematic))
       throw new Error(`Cloth contact sees a rigid body only as a moving solid with a prescribed pose track (one-way); '${b.id}' is not one`);
-  if (scene.rigidBodies.length > 1) throw new Error(`Cloth contact takes at most one moving solid; the scene has ${scene.rigidBodies.length} (${scene.rigidBodies.map(b => b.id).join(', ')})`);
-  return scene.rigidBodies;
+  if (bodies.length > 1) throw new Error(`Cloth contact takes at most one moving solid; the scene has ${bodies.length} (${bodies.map(b => b.id).join(', ')})`);
+  return bodies;
 }
+/** The id prefix of the interactive world's bodies (lib/interaction/runtime/physics.ts shapeDescription). */
+export const INTERACTIVE_BODY_PREFIX = 'interactive:';
 
 /** Most poses one frame uploads for the moving solid: the most steps a frame takes plus one (system.ts asserts it). */
 export const CLOTH_BODY_POSES_PER_FRAME = 5;

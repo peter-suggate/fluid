@@ -29,6 +29,35 @@ export interface ClothMaterial {
   /** Optional AVBD hard strain limit per edge, |e| <= (1 + strainLimit) L. */
   readonly strainLimit?: number;
   readonly baseColor?: ClothVector;
+  /** The material in water (the external terms' drag and buoyancy, external-wgsl.ts; brick-engine scenes with an
+   * interactive world). Omitted: the water does not act on it. */
+  readonly fluid?: ClothMaterialFluid;
+}
+
+/** Netting's hydrodynamics: quadratic drag on the velocity relative to the water, normal and tangential to the sheet,
+ * f = -(rho_w C A / 2) |w| w per component (A the sheet's area: a net's solidity is in its coefficients, Loland: C_n
+ * about 0.4 and C_t about 0.05 at solidity 0.25), and buoyancy from the material's own volume. */
+export interface ClothMaterialFluid {
+  readonly normalDrag: number;
+  readonly tangentialDrag: number;
+  /** The fibre's density (kg/m^3): the displaced volume is the areal mass over it. */
+  readonly density_kg_m3: number;
+}
+
+/**
+ * Cloth held by a rigid body of the interactive world (the external terms' attachment, external-wgsl.ts): the
+ * vertices whose rest positions lie within `radius_m` of `rest_m` are each held by an implicit spring (weight x the
+ * vertex's reference stiffness, the mouse grab's scale) to the point of the body where it was when the attachment
+ * began (the run's first coupled step, or the first after a rebuild). The body feels the reaction (two-way unless it is
+ * kinematic or static). A rest-space region survives a cut that keeps the material there.
+ */
+export interface ClothBodyAttachment {
+  /** The rigid body's id (an interactive body: `interactive:<entity>`, or `interactive:<entity>/<part>`). */
+  readonly body: string;
+  readonly rest_m: ClothVector;
+  readonly radius_m: number;
+  /** Spring weight in (0, 4]; default 1. */
+  readonly weight?: number;
 }
 
 /** Saved solver state beside a pose: enough to continue a run exactly. */
@@ -230,6 +259,8 @@ export interface ClothDocument {
   readonly scripts?: readonly ClothAttachmentScript[];
   readonly solver?: ClothSolverSettings;
   readonly pendingSolids?: readonly ClothPendingSolid[];
+  /** Vertices held by rigid bodies of the interactive world (`ClothBodyAttachment`). */
+  readonly attachments?: readonly ClothBodyAttachment[];
 }
 
 /**

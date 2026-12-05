@@ -22,6 +22,8 @@ import { CLOTH_MG_KERNELS, withClothMultigrid } from './multigrid';
  *   rest       vec4f     face Dm^-1, (area, damping), bending row (k, kd), edge (L, eps),
  *                        vertex (m, elastic, length, group), anchor, materials, scripts, bending diagonal
  *   nw         vec4f     the Newton-PCG work buffer (gpu-newton-wgsl.ts)
+ * With `external` (external-wgsl.ts) the state buffer ends in the external region: four per-vertex segments (anchor,
+ * terms, fluid sample, contact flag) and the frame table.
  */
 import { writeBufferChunked } from '../methods/uniform/uniform-chunked-upload';
 import type { ClothIntegrator, ClothNewtonSettings, ClothSolverStateData, ClothVector } from './types';
@@ -31,6 +33,7 @@ import {
   CLOTH_BINDING, CLOTH_DISPATCH_STRIDE, CLOTH_SCRIPT_KIND, CLOTH_SEGMENT_ALIGN, CLOTH_SLOT, CLOTH_STATE, CLOTH_STATE_SEGMENTS, CLOTH_STATUS,
   CLOTH_STATUS_RING_BASE, CLOTH_STATUS_RING_SLOTS, CLOTH_STATUS_WORD, CLOTH_STATUS_SLOT_WORDS, CLOTH_STATUS_WORDS, CLOTH_WORKGROUP, clothSolverWGSL,
 } from './gpu-solver-wgsl';
+import { CLOTH_EXT, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
 
 /** Storage buffers per stage the solver binds (topo counts twice, as topo and topo4); C2's contact adds three (its
  * block, the line-search filter output and the contact state). */
@@ -113,7 +116,46 @@ export interface ClothGPUSolverOptions {
   /** Benchmark and test A/B only, never a document setting: the compiled contact linearization's pieces against their
    * baselines (CLOTH_CONTACT_LIN_AB_DEFAULTS, the compiled modes' own). */
   readonly contactLinearizationAB?: ClothContactLinAB;
+  /** The external terms (external-wgsl.ts): attachments to moving frames, contact with their shapes, drag and buoyancy.
+   * Set the vertices with `setExternalVertices` and the frames each step with `setExternalFrames`. */
+  readonly external?: ClothExternalOptions;
 }
+
+/** The external terms' constants (ClothGPUSolverOptions.external). */
+export interface ClothExternalOptions {
+  /** The frame contact's penalty stiffness (N/m) and radius (m): the document's own (clothContactStiffness, clothContactRadius). */
+  readonly kc_N_m: number;
+  readonly radius_m: number;
+}
+
+/** A rigid frame over one step (world metres, quaternions xyzw): a body's pose at the step start and its predicted
+ * pose at the step end. `shape` is what the cloth contacts (none: attachments only); `contact` false skips it. */
+export interface ClothExternalFrame {
+  readonly shape: { readonly kind: 'none' } | { readonly kind: 'sphere'; readonly radius_m: number } | { readonly kind: 'capsule' | 'cylinder'; readonly radius_m: number; readonly halfLength_m: number }
+    | { readonly kind: 'box'; readonly halfExtents_m: ClothVector };
+  readonly contact: boolean;
+  readonly start: { readonly position_m: ClothVector; readonly orientation: readonly [number, number, number, number] };
+  /** The body's predicted end pose (its own velocity over dt). A dynamic body's end pose then moves within the step. */
+  readonly end: { readonly position_m: ClothVector; readonly orientation: readonly [number, number, number, number] };
+  /** A dynamic body: its mass and principal inertia in its own axes, so it yields to the cloth within the step (extBody,
+   * block Gauss-Seidel). Absent: kinematic, the end pose is given. */
+  readonly body?: { readonly mass_kg: number; readonly inertia_kg_m2: ClothVector };
+}
+
+/** One vertex's external terms (ClothGPUSolver.setExternalVertices). */
+export interface ClothExternalVertex {
+  /** Attached to frame `frame` (its slot in setExternalFrames' list) with spring weight `weight` (> 0). */
+  readonly frame?: number;
+  readonly weight?: number;
+  /** Drag coefficients at full wetness, c = rho_w C A_v / 2 (N s^2 / m^2), normal and tangential to the sheet. */
+  readonly normalDrag?: number;
+  readonly tangentialDrag?: number;
+  /** Buoyancy at full wetness (N, against gravity). */
+  readonly buoyancy_N?: number;
+}
+
+/** The reaction a step put on one frame: impulses over the step (world), the torque about the frame's start position. */
+export interface ClothFrameReaction { readonly linear_N_s: ClothVector; readonly angular_N_m_s: ClothVector }
 
 /** The compiled contact linearization's A/B knob (ClothGPUSolverOptions.contactLinearizationAB). */
 export interface ClothContactLinAB {
@@ -180,11 +222,17 @@ export interface ClothGPUTables {
   readonly stateRecords: number;
   /** vec4 records of the Newton-PCG `nw` buffer. */
   readonly newtonRecords: number;
+  /** The external region (records: its first segment, its frame table); -1 without external terms. */
+  readonly externalRecord: number;
+  readonly frameRecord: number;
   /** The compiled PCG layout (compileClothPCGPatches): the shaders' constants, the patch count (pcgStep workgroups). */
   readonly pcg: ClothPCGLayout & { readonly patches: number; readonly maxHalo: number };
 }
 
-const PARAM_WORDS = 72;
+const PARAM_WORDS = 80;
+/** u32 words of the external block (Params.ext: region record, frame count, enabled, frame table record), then its
+ * float words (Params.extK: kc, r, dt). */
+const PARAM_EXT = 72, PARAM_EXTK = 76;
 /** u32 words of the bending block (Params.bend: its diagonal's rest record in w). */
 const PARAM_BEND = 44;
 /** Float words of the params uniform: gravity xyz + dt, then the clock origin and the initial guess. */
@@ -376,7 +424,7 @@ export function compileClothPCGPatches(model: ClothSolverModel, stencil: ReturnT
   return { patches, shared, rows, vertexSlot, table, halo, columns, faceSlots, edgeSlots, stencilDest, blockRecords, bendRecords, maxK1, maxK2, maxHalo };
 }
 
-export function packClothGPUTables(model: ClothSolverModel, origin: ClothVector, options: Pick<ClothGPUSolverOptions, 'dt_s' | 'gravity_m_s2' | 'integrator' | 'initialGuess' | 'contactLinearizationAB'> & { readonly contact?: unknown; readonly newton?: Pick<ClothNewtonSettings, 'contactLinearization' | 'contactLinearizationRecords'> }, time_s = 0, workgroupStorageBytes = 16384): ClothGPUTables {
+export function packClothGPUTables(model: ClothSolverModel, origin: ClothVector, options: Pick<ClothGPUSolverOptions, 'dt_s' | 'gravity_m_s2' | 'integrator' | 'initialGuess' | 'contactLinearizationAB'> & { readonly contact?: unknown; readonly external?: ClothExternalOptions; readonly newton?: Pick<ClothNewtonSettings, 'contactLinearization' | 'contactLinearizationRecords'> }, time_s = 0, workgroupStorageBytes = 16384): ClothGPUTables {
   const t = model.topology, N = t.vertexCount, T = t.faceCount, E = t.edgeCount, M = model.materials.length, S = model.scripts.length;
   const triangles = new Uint32Array(4 * T);
   for (let f = 0; f < T; f++) triangles.set([t.faces[3 * f]!, t.faces[3 * f + 1]!, t.faces[3 * f + 2]!, t.faceMaterial[f]!], 4 * f);
@@ -449,7 +497,9 @@ export function packClothGPUTables(model: ClothSolverModel, origin: ClothVector,
   const stride = align(N, CLOTH_SEGMENT_ALIGN), workgroups = Math.ceil(N / CLOTH_WORKGROUP);
   const edgeDualRecord = CLOTH_STATE_SEGMENTS * stride, dampFaceRecord = edgeDualRecord + align(E, CLOTH_SEGMENT_ALIGN);
   const partialRecord = dampFaceRecord + (damped ? align(2 * T, CLOTH_SEGMENT_ALIGN) : 0);
-  const clockRecord = partialRecord + align(2 * workgroups, CLOTH_SEGMENT_ALIGN), stateRecords = clockRecord + CLOTH_SEGMENT_ALIGN;
+  const clockRecord = partialRecord + align(2 * workgroups, CLOTH_SEGMENT_ALIGN);
+  const externalRecord = options.external ? clockRecord + CLOTH_SEGMENT_ALIGN : -1, frameRecord = options.external ? externalRecord + CLOTH_EXT_SEGMENTS * stride : -1;
+  const stateRecords = options.external ? frameRecord + CLOTH_EXT_FRAMES * CLOTH_EXT_FRAME_RECORDS : clockRecord + CLOTH_SEGMENT_ALIGN;
   const params = new Uint32Array(PARAM_WORDS), paramsF = new Float32Array(params.buffer);
   // Params: n, topo0 (vertex faces, bending rows), topo1 (vertex edges), topo2 (triangles, edges, stencil offsets), rest0, rest1, flags, state0, state1.
   params.set([N, T, E, N, ...topoBase.slice(0, 4), topoBase[4]!, topoBase[5]!, 0, 0, topoBase[6]!, topoBase[7]!, topoBase[8]!, 0, ...restBase.slice(0, 8),
@@ -458,6 +508,13 @@ export function packClothGPUTables(model: ClothSolverModel, origin: ClothVector,
   if (guess === undefined) throw new Error(`Unknown cloth initial guess ${String(options.initialGuess)}`);
   paramsF.set([...options.gravity_m_s2, options.dt_s, time_s, 0, guess, 0], PARAM_GRAVITY);
   params.set([0, 0, 0, diagonalRecord], PARAM_BEND);
+  if (options.external) {
+    const x = options.external;
+    if (!(x.kc_N_m > 0 && Number.isFinite(x.kc_N_m) && x.radius_m > 0 && Number.isFinite(x.radius_m))) throw new Error('Cloth external terms need a positive finite contact stiffness and radius');
+    // The frame count is the live table's (ClothGPUSolver.setExternalFrames); none until frames are set.
+    params.set([externalRecord, 0, 1, frameRecord], PARAM_EXT);
+    paramsF.set([x.kc_N_m, x.radius_m, options.dt_s, 0], PARAM_EXTK);
+  }
   // nw: segments, face records, assembled blocks and bending entries, line-search partials, PCG partials and scalars, control.
   const newtonFaces = clothNewtonSegmentCount(!!options.contact) * stride, newtonBlocks = align(newtonFaces + 3 * T, CLOTH_SEGMENT_ALIGN);
   const newtonBends = newtonBlocks + pcg.blockRecords, newtonPartials = align(newtonBends + pcg.bendRecords, CLOTH_SEGMENT_ALIGN);
@@ -479,7 +536,7 @@ export function packClothGPUTables(model: ClothSolverModel, origin: ClothVector,
   params.set([newtonFaces, newtonPartials, workgroups, newtonControl, topoBase[9]! / 4], PARAM_NEWTON);
   params.set([topoBase[10]!, topoBase[13]!, topoBase[14]!, topoBase[15]!, pcgPartials, pcg.patches, pcgScalars, 0, topoBase[16]!, topoBase[17]!, 0, 0], PARAM_NEWTON + 8);
   return { topo, rest, trianglesWord: topoBase[6]!, edgesWord: topoBase[7]!, params, strainLimited, damped, stride, edgeDualRecord,
-    dampFaceRecord, partialRecord, clockRecord, stateRecords, newtonRecords: newtonControl + CLOTH_SEGMENT_ALIGN,
+    dampFaceRecord, partialRecord, clockRecord, stateRecords, newtonRecords: newtonControl + CLOTH_SEGMENT_ALIGN, externalRecord, frameRecord,
     pcg: { shared: pcg.shared, maxK1: pcg.maxK1, maxK2: pcg.maxK2, patches: pcg.patches, maxHalo: pcg.maxHalo, ...(contactLin ? { contactLin } : {}) } };
 }
 
@@ -492,7 +549,9 @@ const CONTACT_LIN_KERNELS = ['nwLinCount', 'nwLinBuild'] as const;
 const CONTACT_LIN_PCG_KERNELS = ['pcgStepOverflow'] as const;
 /** With contact: the BDF2 restart's scans of C2's contact state. */
 const RESTART_KERNELS = ['restartScan', 'onsetScan'] as const;
-type Kernel = 'nwTrialHead' | 'nwTrialTail' | 'nwTrialHeadGate' | typeof CLOTH_MG_KERNELS[number] | 'grabBegin' | 'beginStep' | 'frameElements' | 'frame' | 'diagnose' | 'reduceDiagnostics' | 'finishStep' | typeof NEWTON_KERNELS[number] | typeof RESTART_KERNELS[number] | typeof CONTACT_NEWTON_KERNELS[number] | typeof CONTACT_LIN_KERNELS[number] | typeof CONTACT_LIN_PCG_KERNELS[number];
+/** With external terms: an attachment's anchors, and the step end's frame reactions and contact onsets. */
+const EXTERNAL_KERNELS = ['extNormals', 'extBegin', 'extEnd', 'extBody'] as const;
+type Kernel = typeof EXTERNAL_KERNELS[number] | 'nwTrialHead' | 'nwTrialTail' | 'nwTrialHeadGate' | typeof CLOTH_MG_KERNELS[number] | 'grabBegin' | 'beginStep' | 'frameElements' | 'frame' | 'diagnose' | 'reduceDiagnostics' | 'finishStep' | typeof NEWTON_KERNELS[number] | typeof RESTART_KERNELS[number] | typeof CONTACT_NEWTON_KERNELS[number] | typeof CONTACT_LIN_KERNELS[number] | typeof CONTACT_LIN_PCG_KERNELS[number];
 const KERNELS: readonly Kernel[] = ['grabBegin', 'beginStep', 'frameElements', 'frame', 'diagnose', 'reduceDiagnostics', 'finishStep', ...NEWTON_KERNELS];
 
 export class ClothGPUSolver {
@@ -519,6 +578,18 @@ export class ClothGPUSolver {
   /** A grab set since the last step: the next step first takes its anchors from the live pose (grabBegin). */
   private grabAnchorsPending = false;
   private grabHeld = false;
+  /** External terms: the vertex segments as last set (uploadState zeroes the state buffer and restores them), the
+   * live frame count, and whether the next step begins attachments (extBegin). */
+  private externalVertices?: Float32Array<ArrayBuffer>;
+  private externalFrames = 0;
+  /** Whether any of the step's frames is a dynamic body (extBody runs). */
+  private externalDynamic = false;
+  private externalAnchorsPending = false;
+  private externalNormalsPending = false;
+  /** Every attachment begins at the next setExternalFrames (after setExternalVertices or a new state); a step encoded
+   * before it fails explicitly rather than hold its vertices to anchors never taken. */
+  private externalBeginAll = false;
+  private externalAttached = false;
 
   private constructor(private readonly device: GPUDevice, readonly model: ClothSolverModel, readonly options: ClothGPUSolverOptions) {
     const t = model.topology;
@@ -543,6 +614,8 @@ export class ClothGPUSolver {
       throw new Error('Cloth Newton solver with contact needs the contact state (contact.state) and hooks.filter, hooks.afterNewtonStep and hooks.stepEnd');
     // With contact: the contact records and the contact state (the per-stage limit is 10 storage buffers; nwLinCount and
     // nwLinBuild with the indirect overflow bind 7 + 2 + the args, within it).
+    if (options.external && (options.proximity || this.newton.trustRegion !== 'off'))
+      throw new Error('Cloth external terms take the line-search Newton with OGC contact or none (no I-Cloth proximity terms, no hybrid trust region)');
     if (options.proximity && (options.contact || options.multigrid || this.newton.trustRegion !== 'off' || options.lazyLineSearch))
       throw new Error('Cloth proximity terms take the line-search Newton alone: no OGC contact, multigrid, hybrid trust region or lazy line search');
     this.restarts = !!options.contact || !!options.proximity?.state;
@@ -640,7 +713,7 @@ export class ClothGPUSolver {
       ...(proximity?.state ? [buffer(B.contactState, proximity.state)] : [])] });
     // The PCG reductions take two subgroupAdds where the device has subgroups of at least 16 lanes (256 / 16 partials).
     const subgroups = d.features.has('subgroups') && (d.adapterInfo?.subgroupMinSize ?? 0) >= 16;
-    const baseSource = clothSolverWGSL({ contactBlock: contact?.wgsl, pcg: this.tables.pcg, subgroups, trustRegion: this.newton.trustRegion === 'hybrid', activeSet: this.newton.activeSet === 'on', verifies: !!contact?.verifies, ...(proximity ? { proximityBlock: proximity.wgsl, restartState: !!proximity.state } : {}) });
+    const baseSource = clothSolverWGSL({ contactBlock: contact?.wgsl, pcg: this.tables.pcg, subgroups, trustRegion: this.newton.trustRegion === 'hybrid', activeSet: this.newton.activeSet === 'on', verifies: !!contact?.verifies, external: !!this.options.external, ...(proximity ? { proximityBlock: proximity.wgsl, restartState: !!proximity.state } : {}) });
     const module = d.createShaderModule({label:'Cloth solver',code:this.options.lazyLineSearch ? withLazyClothLineSearch(baseSource,this.options.lazyLineSearch) : baseSource});
     const pipelineLayout = d.createPipelineLayout({ bindGroupLayouts: [layout] });
     // The indirect overflow: group 1 (the linearization's) holds pcgStepOverflow's dispatch
@@ -652,7 +725,7 @@ export class ClothGPUSolver {
       linLayout = d.createPipelineLayout({ bindGroupLayouts: [layout, group1] });
       this.linArgsGroup = d.createBindGroup({ label: 'Cloth contact linearization args', layout: group1, entries: [buffer(CLOTH_CONTACT_LIN_ARGS.binding, this.linArgs)] });
     }
-    const kernels: readonly Kernel[] = [...KERNELS, ...(this.options.lazyLineSearch ? ['nwTrialHead','nwTrialHeadGate','nwTrialTail'] as const : []), ...(this.tables.pcg.multigrid ? CLOTH_MG_KERNELS : []), ...(contact ? [...RESTART_KERNELS, ...CONTACT_NEWTON_KERNELS] : this.restarts ? RESTART_KERNELS : []), ...(this.tables.pcg.contactLin ? [...CONTACT_LIN_KERNELS, ...CONTACT_LIN_PCG_KERNELS] : [])];
+    const kernels: readonly Kernel[] = [...KERNELS, ...(this.options.lazyLineSearch ? ['nwTrialHead','nwTrialHeadGate','nwTrialTail'] as const : []), ...(this.tables.pcg.multigrid ? CLOTH_MG_KERNELS : []), ...(contact ? [...RESTART_KERNELS, ...CONTACT_NEWTON_KERNELS] : this.restarts ? RESTART_KERNELS : []), ...(this.tables.pcg.contactLin ? [...CONTACT_LIN_KERNELS, ...CONTACT_LIN_PCG_KERNELS] : []), ...(this.options.external ? EXTERNAL_KERNELS : [])];
     const lin = new Set<Kernel>(CONTACT_LIN_KERNELS);
     const built = await Promise.all(kernels.map(entryPoint => d.createComputePipelineAsync({ label: `Cloth ${entryPoint}`, layout: lin.has(entryPoint) ? linLayout : pipelineLayout, compute: { module, entryPoint } }).catch(async error => {
       const info = await module.getCompilationInfo();
@@ -716,6 +789,125 @@ export class ClothGPUSolver {
     this.device.queue.writeBuffer(this.params, 4 * PARAM_GRAB, new Float32Array(4));
   }
 
+  /** Whether the solver takes external terms (ClothGPUSolverOptions.external). */
+  get external(): boolean { return !!this.options.external; }
+
+  private externalSegment(k: number): number { return 16 * (this.tables.externalRecord + k * this.tables.stride); }
+  private requireExternal(what: string): void { if (!this.options.external) throw new Error(`Cloth ${what} needs a solver built with external terms`); }
+
+  /**
+   * The vertices' external terms (`ClothExternalVertex`; one entry per vertex, undefined: none): attachments by frame
+   * slot, drag coefficients and buoyancy. Every attachment set here begins at the next step (its anchors taken from the
+   * live pose then, in the frames the next setExternalFrames gives). Edit time (setup, an attachment made or let go),
+   * never per step; uploadState keeps them.
+   */
+  setExternalVertices(vertices: readonly (ClothExternalVertex | undefined)[]): void {
+    this.requireExternal('external vertices');
+    if (vertices.length !== this.N) throw new Error(`Cloth external terms need one entry per vertex (${this.N}), got ${vertices.length}`);
+    const stride = this.tables.stride, data = new Float32Array(8 * stride);
+    let attached = false;
+    vertices.forEach((x, v) => {
+      if (!x) return;
+      const weight = x.weight ?? 0, drag = [x.normalDrag ?? 0, x.tangentialDrag ?? 0, x.buoyancy_N ?? 0];
+      if (!drag.every(c => Number.isFinite(c)) || drag[0]! < 0 || drag[1]! < 0) throw new Error(`Cloth vertex ${v}: drag coefficients must be finite and non-negative, buoyancy finite`);
+      if (x.frame !== undefined || weight !== 0) {
+        if (!(Number.isInteger(x.frame) && x.frame! >= 0 && x.frame! < CLOTH_EXT_FRAMES)) throw new Error(`Cloth vertex ${v}: attachment frame ${String(x.frame)} is not a frame slot (0 to ${CLOTH_EXT_FRAMES - 1})`);
+        if (!(weight > 0 && Number.isFinite(weight))) throw new Error(`Cloth vertex ${v}: attachment weight ${weight} must be positive and finite`);
+        if (this.model.topology.groups[v]! > 0) throw new Error(`Cloth vertex ${v} is pinned by a script; it cannot also be attached to a frame`);
+        data[4 * v + 3] = weight; data[4 * (stride + v)] = x.frame! + 1; attached = true;
+      }
+      data.set(drag, 4 * (stride + v) + 1);
+    });
+    this.externalVertices = data; this.externalAttached = attached; this.externalBeginAll = attached;
+    writeBufferChunked(this.device.queue, this.state, this.externalSegment(CLOTH_EXT.attach), data);
+  }
+
+  /**
+   * The frames over the next step, slot i = frames[i] (at most CLOTH_EXT_FRAMES), uploaded before the step is encoded
+   * (an input upload). `beginning` lists the slots whose attachments begin this step (their anchors are taken at the
+   * frame's start pose); after setExternalVertices or a new state every slot begins.
+   */
+  setExternalFrames(frames: readonly ClothExternalFrame[], beginning: readonly number[] = []): void {
+    this.requireExternal('frames');
+    if (frames.length > CLOTH_EXT_FRAMES) throw new Error(`Cloth external terms take at most ${CLOTH_EXT_FRAMES} frames, got ${frames.length}`);
+    const o = this.options.origin_m, R = CLOTH_EXT_FRAME_RECORDS, F = CLOTH_EXT_FRAME, table = new Float32Array(4 * R * Math.max(frames.length, 1));
+    const pending = new Set(beginning);
+    let dynamic = false;
+    if (this.externalBeginAll) { frames.forEach((_, i) => pending.add(i)); this.externalBeginAll = false; }
+    frames.forEach((f, i) => {
+      const unit = (q: readonly number[], what: string) => {
+        const l = Math.hypot(...q);
+        if (!(q.length === 4 && q.every(Number.isFinite) && Math.abs(l - 1) < 1e-3)) throw new Error(`Cloth frame ${i}: ${what} orientation must be a unit quaternion`);
+        return q.map(c => c / l);
+      };
+      const at = (r: number) => 4 * (R * i + r), local = (p: ClothVector, what: string) => {
+        if (!p.every(Number.isFinite)) throw new Error(`Cloth frame ${i}: ${what} position must be finite`);
+        return [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+      };
+      let kind: number = CLOTH_EXT_SHAPE.none, dims = [0, 0, 0], reach = 0;
+      const s = f.shape;
+      if (s.kind === 'sphere') { kind = CLOTH_EXT_SHAPE.sphere; dims = [s.radius_m, 0, 0]; reach = s.radius_m; }
+      else if (s.kind === 'capsule' || s.kind === 'cylinder') { kind = CLOTH_EXT_SHAPE[s.kind]; dims = [s.radius_m, s.halfLength_m, 0]; reach = Math.hypot(s.radius_m + (s.kind === 'capsule' ? s.halfLength_m : 0), s.kind === 'cylinder' ? s.halfLength_m : 0); }
+      else if (s.kind === 'box') { kind = CLOTH_EXT_SHAPE.box; dims = [...s.halfExtents_m]; reach = Math.hypot(...s.halfExtents_m); }
+      else if (s.kind !== 'none') throw new Error(`Cloth frame ${i}: unknown shape kind ${String((s as { kind: unknown }).kind)}`);
+      if (!dims.every(d => d >= 0 && Number.isFinite(d)) || (kind !== CLOTH_EXT_SHAPE.none && !(dims[0]! > 0))) throw new Error(`Cloth frame ${i}: shape dimensions must be positive and finite`);
+      table.set([...local(f.end.position_m, 'end'), kind], at(F.end));
+      table.set(unit(f.end.orientation, 'end'), at(F.endOrientation));
+      table.set([...dims, f.contact && kind !== CLOTH_EXT_SHAPE.none ? reach : 0], at(F.shape));
+      table.set([...local(f.start.position_m, 'start'), pending.has(i) ? 1 : 0], at(F.start));
+      table.set(unit(f.start.orientation, 'start'), at(F.startOrientation));
+      if (f.body) {
+        const { mass_kg: m, inertia_kg_m2: I } = f.body;
+        if (!(m > 0 && Number.isFinite(m) && I.every(c => c > 0 && Number.isFinite(c)))) throw new Error(`Cloth frame ${i}: a body's mass and inertia must be positive and finite`);
+        table.set([m, ...I], at(F.body)); dynamic = true;
+      }
+      table.set(table.subarray(at(F.end), at(F.end) + 3), at(F.predicted));
+      table.set(table.subarray(at(F.endOrientation), at(F.endOrientation) + 4), at(F.predictedOrientation));
+    });
+    this.externalDynamic = dynamic;
+    for (const i of pending) if (!(Number.isInteger(i) && i >= 0 && i < frames.length)) throw new Error(`Cloth frame slot ${i} is not in the frame list`);
+    this.device.queue.writeBuffer(this.state, 16 * this.tables.frameRecord, table);
+    if (frames.length !== this.externalFrames) {
+      this.externalFrames = frames.length;
+      this.device.queue.writeBuffer(this.params, 4 * (PARAM_EXT + 1), new Uint32Array([frames.length]));
+    }
+    if (pending.size) this.externalAnchorsPending = true;
+  }
+
+  /** The fluid sample segment (vec4 per vertex: fluid velocity xyz m/s, wet fraction w) a fluid sampler writes before each step. */
+  get externalFluid(): GPUBufferBinding {
+    this.requireExternal('fluid sample');
+    return { buffer: this.state, offset: this.externalSegment(CLOTH_EXT.fluid), size: 16 * this.tables.stride };
+  }
+
+  /** The fluid sample segment as the last sampler left it (harness reads; never a step path). */
+  async readExternalFluid(): Promise<Float32Array> {
+    const b = this.externalFluid;
+    return new Float32Array(await this.readRange(this.state, b.offset!, 16 * this.N));
+  }
+
+  /** Bytes of the frame table `encodeFrameReactions` copies. */
+  get frameTableBytes(): number { return 16 * CLOTH_EXT_FRAME_RECORDS * CLOTH_EXT_FRAMES; }
+
+  /** Copy the frame table (with the last step's reactions) into `staging` at `offset`, for `decodeFrameReactions`. */
+  encodeFrameReactions(encoder: GPUCommandEncoder, staging: GPUBuffer, offset = 0): void {
+    this.requireExternal('frame reactions');
+    encoder.copyBufferToBuffer(this.state, 16 * this.tables.frameRecord, staging, offset, this.frameTableBytes);
+  }
+
+  /** The frames' reactions from the copied table: impulses in world axes, torque moved to each frame's start position. */
+  decodeFrameReactions(table: ArrayBuffer, frames: number): ClothFrameReaction[] {
+    const f = new Float32Array(table), R = CLOTH_EXT_FRAME_RECORDS, F = CLOTH_EXT_FRAME, out: ClothFrameReaction[] = [];
+    for (let i = 0; i < frames; i++) {
+      const at = (r: number, c: number) => f[4 * (R * i + r) + c]!;
+      const J: ClothVector = [at(F.linear, 0), at(F.linear, 1), at(F.linear, 2)];
+      // Torque about the start position: tau_start = tau_end + (p_end - p_start) x J.
+      const d = [at(F.end, 0) - at(F.start, 0), at(F.end, 1) - at(F.start, 1), at(F.end, 2) - at(F.start, 2)];
+      out.push({ linear_N_s: J, angular_N_m_s: [at(F.angular, 0) + d[1]! * J[2] - d[2]! * J[1], at(F.angular, 1) + d[2]! * J[0] - d[0]! * J[2], at(F.angular, 2) + d[0]! * J[1] - d[1]! * J[0]] });
+    }
+    return out;
+  }
+
   /** Encode exactly one implicit step of length dt into `pass`. */
   private encodeMultigrid(pass: GPUComputePassEncoder, iteration: number) {
     const { levels, fusedLevel } = this.tables.pcg.multigrid!;
@@ -741,7 +933,10 @@ export class ClothGPUSolver {
     const limited = this.tables.strainLimited, o = this.newton, W = this.threads(this.N);
     if (this.grabAnchorsPending) { this.run(pass, 'grabBegin', W); this.grabAnchorsPending = false; }
     if (this.restarts) this.run(pass, 'restartScan', W);
+    if (this.externalBeginAll) throw new Error('Cloth attachments begin in the frames of a setExternalFrames call; a step was encoded before one');
+    if (this.externalNormalsPending) { this.run(pass, 'extNormals', W); this.externalNormalsPending = false; }
     this.run(pass, 'beginStep', 1);
+    if (this.externalAnchorsPending) { this.run(pass, 'extBegin', W); this.externalAnchorsPending = false; }
     if (limited || this.tables.damped) this.run(pass, 'frameElements', this.threads(Math.max(limited ? this.E : 0, this.tables.damped ? this.T : 0)));
     this.run(pass, 'frame', W);
     pass = this.hooks.afterFrame?.(pass, split) ?? pass;
@@ -779,6 +974,8 @@ export class ClothGPUSolver {
       if (this.options.contact) this.run(pass, 'nwAccept', W);
       this.run(pass, 'nwApply', W);
       this.hooks.afterNewtonStep?.(pass, n === its - 1);
+      // Dynamic frames: one Newton step of each body's own objective at this iterate (block Gauss-Seidel).
+      if (this.options.external && this.externalDynamic) this.run(pass, 'extBody', this.externalFrames);
     }
     this.hooks.beforeFinish?.(pass);
     if (this.diagnostics) {
@@ -786,6 +983,8 @@ export class ClothGPUSolver {
       this.run(pass, 'reduceDiagnostics', 1);
     }
     this.hooks.stepEnd?.(pass);
+    // The frames' reactions at the final pose, and the frame contacts' onsets (before finishStep reads the onset word).
+    if (this.options.external && this.externalFrames) this.run(pass, 'extEnd', this.externalFrames + W);
     if (this.restarts) this.run(pass, 'onsetScan', W);
     // The strain limit's multipliers step once, from the step's final pose (after the diagnostics, whose residual is
     // the solve's own).
@@ -903,6 +1102,12 @@ export class ClothGPUSolver {
     this.grabHeld = false; this.grabAnchorsPending = false;
     const params = L.params.slice();
     new Float32Array(params.buffer)[PARAM_TIME] = this.timeBase;
+    if (this.options.external) {
+      // The external vertex terms survive a new state (the segments above are zero); attachments begin again from it.
+      new Uint32Array(params.buffer)[PARAM_EXT + 1] = this.externalFrames;
+      this.externalNormalsPending = true;
+      if (this.externalVertices) { writeBufferChunked(q, this.state, this.externalSegment(CLOTH_EXT.attach), this.externalVertices); this.externalBeginAll = this.externalAttached; }
+    }
     q.writeBuffer(this.params, 0, params);
     q.writeBuffer(this.status, 0, new Uint32Array(CLOTH_STATUS_WORDS));
   }
