@@ -136,6 +136,9 @@ Coordinates are in metres, scene frame, y up, with the domain centred in x and z
 
 - **Arena:** 12 x 9 m of water, 1.25 m deep, in a 2.5 m tall domain at 12.5 cm cells, with free-slip walls. Your shores must hide all four domain walls.
 - **Ships:** Jackdaw at (−2.2, rest, −2.2) and Kestrel at (2.2, rest, 2.2), turned half a turn, sailing across the cove.
+  - The box hulls are being replaced by the authored galleon at 0.1 scale, about 4.4 m long and ballasted to float on its authored waterline (`lib/core/sampled-body.ts`, ba1e38b4). Sails, rope and pennant are not in its body. The sails will be cloth.
+  - The galleon's long axis is body z, so the engine agent will add a 90° yaw in `index.ts`.
+  - Frame the cove for ships about 4.4 m long that turn freely.
 - The scene currently uses environment "stage" with a room shell. Replace both with an outdoor setting. A far ocean beyond the domain is an engine request if no existing presentation provides one.
 
 ## 6. Deliverables per game
