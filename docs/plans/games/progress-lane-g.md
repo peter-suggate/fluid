@@ -312,6 +312,49 @@ Answer from reading the code. It is **expected to work, but no CPU regression ha
     - history undo restores the pick;
     - a sphere fill shows a voxel hit.
 
+## After the reboot (lane G, 2026-12-05 evening)
+
+GPU runs from 18:35 on, all through `tools/gpu/fluid-gpu-run.sh`, no rc 76/77/78. Runs use a snapshot of HEAD plus my
+files (`~/code/me/fluid-scratch/games/g-head/`, `R=` that path). Main's uncommitted lane B `sampled-volume` shape
+edits (`scene-shape.ts`, `rigid-body.ts`, `model.ts`, `sampled-body.ts`) fail the "GPU resident rigid-body solver"
+shader with "unresolved value 'undefinedu'", so no scene with a rigid body runs from the main checkout until they land.
+
+- **Item 1, brick control, clean.** `brick-wet.mts`: rc 0. The crate floats at y = 0.988, submerged 0.549. Momentum
+  residual 2.2e-5 N s. Probes 3.937 / 2.000 / 0 m^3. Step 5.0 ms p50. No errors. The G1 numbers stand.
+- **L2 on the clean GPU: no blow-up.** No FAIL.PARTICLES over the full 130 s round, so the earlier blow-up was the
+  faulting GPU. Both beds fill (bed-b by about 21 s, bed-a by about 25 s). Solver step 10.3 ms p50 / 10.7 p90 (solver
+  only, not the whole frame). One edit applies in up to about 26 ms. Peaks F 264, C 14, particles 19161, K 133
+  against the authored caps f 468 / c 36 / k 468 / particles 65536.
+- **Digger fix: a drag works level** (`digger.ts`, tests in `canal.test.ts`). The plan's strokes used to chase their
+  own crater: each stroke aimed at the bottom of the last one, so a drag cut a sawtooth trench a whole radius deeper at
+  every stroke and drowned the wheel pit. Now a dig never goes below its first stroke's centre and a wall never rises
+  above it, for the length of one drag. Drag again to dig deeper. The scratch plans (`plans.mts`) drag in lines.
+- **The L2 wheel does not spin yet.** What I found, in order:
+  1. With the level digs, the pit still fills to the authored tailrace sill (y 0.45) and the wheel stands in water.
+     Cutting the tailrace floor to 0.35 and digging the tail twice drains the pit.
+  2. The steady spring flow (3.9 L/s) reaches the wheel as a 1–1.5 cm sheet, thinner than one 5 cm cell. The
+     pressure coupling only acts on wet cells, so that sheet pushes nothing: the per-body exchange is 0 (force and
+     torque) for whole rounds. The first surge from the spring pond, around t = 7–10 s, is thick enough: it spun the
+     wheel to 1.15 rad/s (1 s of the 4 s objective), then the wheel ran down.
+  3. A control probe (`wheel/probe-wheel.mts`, a 10 cm, 2 m/s jet, 15.7 L/s) spins the wheel to 7.5 rad/s, also when
+     the jet starts 3 s late (the wheel asleep). The coupling works. Box3D sleep is not the cause (also checked with
+     sleep off).
+  4. A spout (a 10 cm sandstone ledge at the lip) throws the sheet clear of the paddles: still 0.
+  Under test: the axle 1.5 cm nearer the breast wall (x -0.565), so the paddle tips cover the cell column the water
+  falls down and the wall and paddles hold it as buckets. Next if that fails: concentrate the flow (a narrow notch,
+  or a larger spring for L2). Either one changes the gameplay geometry the scenes agent dresses (handoff §5: wheel
+  axle, pit, tailrace). I will note it under "For the scenes agent" when it lands.
+- **Sculpt-cut regression written** (`lib/games/kit/verification/sculpt-cut.test.ts`, CPU, passes). On
+  `canal-digger-1` with its mesh assets registered: a game dig (solidEditPatches, then sceneWithSolidStroke) on the
+  voxel terrace and on a sampled-volume rockery opens both drawn surfaces (the pick goes more than 8 cm deeper) and
+  the collision cell. It keeps `scenery` by identity and leaves an untouched prop's pick unchanged. Save/load gives the
+  same picks, and undo restores them. A fill shows as a pickable surface and closes the collision.
+- **Shared defect found (not fixed, not my files):** `visibleToolSurface` misses the voxel surface when the ray lies
+  exactly in a cell-face plane. Vertical rays at z = 0.05, 0.1, 0.3 or -0.1 on `canal-digger-1` hit nothing, while
+  z ± 1e-7 hit the terrace at 0.9. An axis-aligned pointer ray at a round coordinate can miss a visible surface
+  (AGENTS.md hit-testing contract). Owner: the voxel editor (`lib/core/voxel-editor/surface.ts`).
+- Item 8 (`canal-digger.blend1`) is the coordinator's, with the user's OK: not touched.
+
 ## Resume list after the reboot (lane G, consolidated 2026-12-05)
 
 1. Write the game sculpt-cut CPU regression described above. If it fails, fix the shared path, not the game.

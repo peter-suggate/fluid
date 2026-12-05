@@ -3,7 +3,9 @@
  * (ctx.pointer, the editor's own query) and turns a held button into local voxel strokes through the `solid-edit`
  * host capability. Left drag digs a sphere out of whatever is drawn under the pointer; right drag builds a stone
  * sphere onto it. Strokes stay inside the authored dig area and above its bedrock, walls never grow into a body, and strokes are spaced
- * along the drag so a held button is a channel, not a flood of edits.
+ * along the drag so a held button is a channel, not a flood of edits. A drag works level from where it starts: a dig never
+ * goes below its first stroke's centre and a wall never rises above it, so a drag cannot chase its own crater down (or
+ * climb its own wall) and the channel one drag cuts is one spade deep. Drag again to dig deeper.
  */
 import type { BehaviorPlugin, BehaviorTickContext, EntityKindPlugin } from "../../interaction/contracts";
 import type { PhysicsBehaviorFactory } from "../../interaction/runtime/physics";
@@ -36,13 +38,17 @@ export const diggerKind: EntityKindPlugin = {
   compose: config => [{ id: "digger", type: DIGGER_BEHAVIOR, version: schema.version, config }],
 };
 
-/** Where a stroke lands, or why it does not: outside the dig area, below bedrock (a dig), or touching a body (a wall). */
-export function strokeCentre(ctx: Pick<BehaviorTickContext, "pointer" | "snapshot">, config: Record<string, unknown>, build: boolean): Vec3 | undefined {
+/**
+ * Where a stroke lands, or why it does not: outside the dig area, below bedrock (a dig), or touching a body (a wall).
+ * `level` is the drag's first centre height: a dig is held at or above it and a wall at or below it.
+ */
+export function strokeCentre(ctx: Pick<BehaviorTickContext, "pointer" | "snapshot">, config: Record<string, unknown>, build: boolean, level?: number): Vec3 | undefined {
   const hit = ctx.pointer?.hit;
   if (!hit) return undefined;
   const c = config as Record<string, number>, r = build ? c.buildRadius! : c.digRadius!;
   // A wall grows out of the surface; a dig is centred on it.
-  const at = build ? { x: hit.point_m.x + hit.normal.x * r * 0.6, y: hit.point_m.y + hit.normal.y * r * 0.6, z: hit.point_m.z + hit.normal.z * r * 0.6 } : hit.point_m;
+  const at = build ? { x: hit.point_m.x + hit.normal.x * r * 0.6, y: hit.point_m.y + hit.normal.y * r * 0.6, z: hit.point_m.z + hit.normal.z * r * 0.6 } : { ...hit.point_m };
+  if (level !== undefined) at.y = build ? Math.min(at.y, level) : Math.max(at.y, level);
   if (at.x < c.minX! || at.x > c.maxX! || at.z < c.minZ! || at.z > c.maxZ! || at.y > c.maxY!) return undefined;
   if (!build && at.y - r < c.bedrockY!) return undefined;
   // A wall never grows into a body (it would embed it); a dig only opens space, so it may run beside one.
@@ -54,16 +60,17 @@ export function strokeCentre(ctx: Pick<BehaviorTickContext, "pointer" | "snapsho
 }
 
 export const diggerRuntime: PhysicsBehaviorFactory = { type: DIGGER_BEHAVIOR, create: () => {
-  let last: Vec3 | undefined, lastBuild = false, wait = 0;
+  let last: Vec3 | undefined, lastBuild = false, wait = 0, level: number | undefined;
   return { tick: (_phase, ctx) => {
     const c = ctx.behavior.config, dig = held(ctx, "dig"), build = !dig && held(ctx, "build");
     wait -= ctx.dt_s;
-    if (!dig && !build) { last = undefined; return; }
-    const at = strokeCentre(ctx, c, build);
+    if (!dig && !build) { last = undefined; level = undefined; return; }
+    if (last && lastBuild !== build) level = undefined;
+    const at = strokeCentre(ctx, c, build, level);
     if (!at || wait > 0) return;
-    // Space strokes along the drag; a still pointer deepens a dig only as fast as the interval allows.
+    // Space a wall's strokes along the drag; a dig is rate-limited by the interval alone.
     if (last && lastBuild === build && Math.hypot(at.x - last.x, at.y - last.y, at.z - last.z) < num(c, "spacing") && build) return;
-    last = at; lastBuild = build; wait = num(c, "interval_s");
+    last = at; lastBuild = build; level ??= at.y; wait = num(c, "interval_s");
     ctx.enqueue({ kind: "host", capability: SOLID_EDIT_CAPABILITY, command: "sphere", payload: build
       ? { operation: "fill", center_m: { ...at }, radius_m: num(c, "buildRadius"), materialId: num(c, "material") }
       : { operation: "clear", center_m: { ...at }, radius_m: num(c, "digRadius") } });

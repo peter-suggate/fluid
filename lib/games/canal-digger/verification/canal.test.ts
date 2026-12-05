@@ -50,6 +50,11 @@ test('a stroke stays in the dig area, a dig above bedrock, a wall clear of bodie
   const crate = [{ min: { x: -0.05, y: 0.4, z: -0.05 }, max: { x: 0.05, y: 0.6, z: 0.05 } }];
   assert.equal(strokeCentre(at(0, 0.5, crate), config, true), undefined, 'a wall never grows into a body');
   assert.ok(strokeCentre(at(0, 0.5, crate), config, false), 'a dig may open space beside one');
+  // A drag works level: a dig into its own crater (or downhill) stays at the drag's first height, a wall on its own top too.
+  assert.equal(strokeCentre(at(0, 0.4), config, false, 0.5)!.y, 0.5, 'a drag does not chase its own crater down');
+  assert.equal(strokeCentre(at(0, 0.6), config, false, 0.5)!.y, 0.6, 'a dig follows rising ground');
+  assert.equal(strokeCentre(at(0, 0.6), config, true, 0.548)!.y, 0.548, 'a wall does not climb its own top');
+  assert.ok(Math.abs(strokeCentre(at(0, 0.4), config, true, 0.548)!.y - 0.448) < 1e-9, 'a wall follows the ground down into a ditch');
 });
 
 test('the gate runs in waves whose pauses shrink, and is always open without a duty cycle', () => {
@@ -80,6 +85,18 @@ test('the possessed digger turns a held button and the pointer surface into soli
     await press('dig', false);
     assert.ok(edits.length >= 2 && edits.length <= 3, `rate-limited by interval_s: ${edits.length}`);
     assert.deepEqual(edits[0], { command: 'sphere', payload: { operation: 'clear', center_m: hit.point_m, radius_m: 0.11 } });
+    // A drag keeps its level: when the pointer then hits the crater's floor the same drag digs no deeper; a new drag does.
+    const floor = { ...hit, point_m: { ...hit.point_m, y: 0.79 } };
+    assert.equal((await press('dig', true)).accepted, true);
+    for (let i = 0; i < 3; i++) await h.advance(1 / 60);
+    await send({ kind: 'pointer', pointer: { origin_m: { x: -1.2, y: 2.9, z: 0 }, direction: { x: 0, y: -1, z: 0 }, hit: floor } });
+    for (let i = 0; i < 4; i++) await h.advance(1 / 60);
+    assert.equal(edits.at(-1)!.payload.center_m.y, 0.9, 'a drag does not chase its own crater');
+    await press('dig', false); await h.advance(1 / 60);
+    assert.equal((await press('dig', true)).accepted, true);
+    for (let i = 0; i < 4; i++) await h.advance(1 / 60);
+    assert.equal(edits.at(-1)!.payload.center_m.y, 0.79, 'a new drag digs from the crater floor');
+    await press('dig', false);
     await press('build', true);
     for (let i = 0; i < 4; i++) await h.advance(1 / 60);
     await press('build', false);
