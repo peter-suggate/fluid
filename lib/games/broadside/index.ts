@@ -7,14 +7,15 @@ import type { GameBundle } from "../kit";
 import { GAMES_SHELF, gameDocument, gameEntity, roundKind, gameKitBundle } from "../kit";
 import { createEmptyScene } from "../../core/empty-scene";
 import type { SceneDescription } from "../../core/model";
-import { studioStageSceneryGraph } from "../../core/studio-stage-scene";
 import { cutMassProperties } from "../../core/cut-mass";
+import { ARENA } from "./arena";
+import { applyBroadsideLook, broadsidePresentation } from "./look";
 import { BROADSIDE_KEYS, HULL, cannonBehavior, cannonRuntime, helmBehavior, helmRuntime, hullBehavior, hullHold, hullRuntime, shipKind } from "./ship";
 
 export * from "./ship";
+export { ARENA } from "./arena";
+export { applyBroadsideLook, broadsidePresentation } from "./look";
 
-/** The cove: 12 x 9 m of sea 1.25 m deep at h = 12.5 cm (96 x 20 x 72 cells, a 2.5 m tall domain). */
-export const ARENA = { width_m: 12, height_m: 2.5, depth_m: 9, waterline_m: 1.25, cell_m: .125 } as const;
 export const BROADSIDE_SCENE_ID = "broadside";
 
 /** The intact hull's rest height (its centre): its shell's mass over the sea's density and its waterplane. */
@@ -30,16 +31,13 @@ const ports = (type: string) => {
 };
 
 export function createBroadsideScene(): SceneDescription {
-  const scene = createEmptyScene({ sceneId: BROADSIDE_SCENE_ID, extents_m: { x: ARENA.width_m, y: ARENA.height_m, z: ARENA.depth_m }, finestCellSize_m: ARENA.cell_m, environment: "stage" });
+  const scene = createEmptyScene({ sceneId: BROADSIDE_SCENE_ID, extents_m: { x: ARENA.width_m, y: ARENA.height_m, z: ARENA.depth_m }, finestCellSize_m: ARENA.cell_m, environment: broadsidePresentation.environment });
   scene.systems = { ...scene.systems, fluid: true };
   scene.container = { ...scene.container, fillFraction: ARENA.waterline_m / scene.container.height_m, top: "open", fluidWallMode: "free-slip" };
   scene.numerics.fixedDt_s = scene.numerics.maxDt_s = 1 / 60;
   scene.fluid = { ...scene.fluid, initialCondition: "tank-fill", density_kg_m3: 1000, dynamicViscosity_Pa_s: 0, surfaceTension_N_m: 0,
-    initialVelocity_m_s: { x: 0, y: 0, z: 0 }, gravity_m_s2: { x: 0, y: -9.81, z: 0 },
-    optics: { indexOfRefraction: 1.333, absorption_mInv: [.48, .16, .095], roughness: .055 } };
-  const stage = studioStageSceneryGraph(scene);
-  scene.scenery = { ...stage, nodes: stage.nodes.filter(node => node.kind === "room-shell" || node.id === "stage/floor") };
-  scene.surfaceStyle = "smooth";
+    initialVelocity_m_s: { x: 0, y: 0, z: 0 }, gravity_m_s2: { x: 0, y: -9.81, z: 0 } };
+  applyBroadsideLook(scene);
   const y = hullRestY();
   const ships = [
     gameEntity(shipKind, "jackdaw", { position_m: { x: -2.2, y, z: -2.2 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
@@ -67,9 +65,8 @@ export const broadsideBundle: GameBundle = {
   scenes: [{
     id: BROADSIDE_SCENE_ID, name: "Broadside",
     blurb: "Two ships, two players, one cove. Cannon shots hole the hulls, the sea floods in through the breaches, and the ship that founders loses.",
-    audience: "explore", shelf: GAMES_SHELF, environment: "stage",
+    audience: "explore", shelf: GAMES_SHELF, ...broadsidePresentation,
     build: createBroadsideScene,
-    camera: { target_m: { x: 0, y: ARENA.waterline_m, z: 0 }, distance_m: 15, elevation_rad: .6, azimuth_rad: .5 },
     methodProfile: { methodId: "uniform-narrow-band-flip", quality: "balanced", overrides: { rigidCoupling: "on" } },
   }],
 };

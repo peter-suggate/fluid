@@ -1,5 +1,53 @@
 # Lane B progress: Broadside
 
+## GPU resume list (after the reboot; one short exclusive run each, then `/usr/bin/log show` for 00000206)
+
+1. **Guarded control run:** paddleboats, 60 steps, `tools/gpu/fluid-gpu-run.sh timing`. It must come back rc 0 with no
+   aborts before any other result counts.
+2. **Couple fix:** `git apply ~/code/me/fluid-scratch/games/broadside/couple/shut-cell-rule.patch`. Then run the
+   bodies-shapes, pressure-inside and pressure-rows GPU tests (the skipped 11), the intact gate (rest height 0.5413 m)
+   and the holed founder gate. Commit only if all of them pass.
+3. **The galleon in the GPU path:** `lib/core/sampled-body.ts` geometry into the rigid raster and the fluid boundary
+   (the body-frame SDF: the `distance` field for the fluid, `surfaceDistance` for the raster). Then swap Broadside's box
+   hull for the galleon.
+4. **Arena:** frame time at 60 fps, pools authored from the measured peak, captures to
+   `~/code/me/fluid-scratch/games/broadside/`.
+5. **Sails** on lane N's cloth attachments (committed in 9c08dcb2).
+
+## Galleon as a sampled-volume rigid shape (CPU side, 2026-12-05)
+
+- **What it is.** `lib/core/sampled-body.ts` builds the body from the FVX asset (`sailing-galleon`, toy scale 0.1),
+  with sails, rope and pennant excluded. Two fields share the same body-local box cuts:
+  - `surfaceDistance`, the authored surface, which picking and the raster read;
+  - `distance`, the collision body: the surface plus a 0.15 m inward shell that grows from the closed-hull envelope,
+    so the hold stays hollow.
+- **What it provides.** Mass and inertia (ballast below asset y −2.5 m at 8x density), raycasts (body frame and world),
+  and Box3D proxy boxes (94 boxes at block 8, mass within 0.1%).
+- **Numbers at density 261 kg/m³.**
+  - Solid volume is 1.75 m³ and envelope volume 2.60 m³. Mass is 911 kg.
+  - It floats with the authored waterline 0.04 m above the centre of mass. GM is +0.108 m, so it is stable. Without
+    ballast GM is −0.156 m and it capsizes.
+- **Tests.** `lib/core/sampled-body.test.ts` covers the AGENTS.md regressions, CPU only:
+  - closed hull and wall thickness;
+  - nearest-surface picking, with the shell inside the hull;
+  - a local cut opens the surface, the collision body and the envelope, and nothing outside the cut changes;
+  - save, load and undo;
+  - centre of mass and proxy mass;
+  - explicit failures for unknown assets and malformed specs.
+- **Not wired yet.** It is not in `RigidBodyDescription` or the scenes. That waits on the GPU path (resume item 3),
+  and on `lib/core/model.ts` being free of other lanes' uncommitted edits.
+
+## Art pass (parked for the scenes agent)
+
+- Nothing was started. `tools/blender/broadside.py` does not exist. Per the user, the scenes agent owns the setting,
+  sky, lighting and camera framing.
+- **The seam.** It has landed with output identical to HEAD (scene and definition hash checked).
+  - `lib/games/broadside/look.ts` (`applyBroadsideLook`, `broadsidePresentation`) and
+    `tools/blender/broadside_scenery.py` belong to the scenes agent.
+  - The gameplay geometry stays with lane B: `lib/games/broadside/arena.ts` (`ARENA`) and the ship poses in `index.ts`.
+  - The galleon's geometry and its bake as a moving body stay with lane B. Appearance requests (paint, wear, scale)
+    come through the scenes agent's progress file.
+
 ## Blockers and notes for other lanes (read first)
 
 - **2026-12-05 17:35, GPU driver degraded machine-wide: needs a full reboot (the user).** Control runs of the
