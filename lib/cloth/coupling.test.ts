@@ -64,6 +64,7 @@ test('sampled-volume bodies contact through their geometry slot; unknown or unlo
   const scene = createEmptyScene({ extents_m: { x: 4, y: 3, z: 4 }, finestCellSize_m: 0.25 });
   scene.rigidBodies = [body({}), body({ id: 'fixed', motion: 'static' }), body({ id: 'box', shape: 'box', sampledVolume: undefined })];
   assert.deepEqual(clothSampledSlots(scene), [shape.kind === 'sampled' ? shape.slot : -1], 'only the moving sampled body is packed');
+  assert.deepEqual(clothSampledSlots(scene, ['duck']), [], 'a body the document is attached to is never contacted, so not packed');
   assert.throws(() => clothBodyShape(body({ shape: 'cone' as never })), /not supported/);
   assert.throws(() => clothBodyShape(body({ sampledVolume: undefined })), /no sampledVolume spec/);
   assert.throws(() => clothBodyShape(body({ sampledVolume: { ...spec, asset: 'never-loaded' } })), /is not loaded/);

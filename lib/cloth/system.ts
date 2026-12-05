@@ -374,7 +374,7 @@ export class ClothSystem {
         hooks: { afterFrame: hooks.afterFrame, filter: hooks.filter, afterNewtonStep: hooks.afterNewtonStep, beforeFinish: hooks.beforeFinish, stepEnd: hooks.stepEnd },
         ...(this.options.contactLinearizationAB ? { contactLinearizationAB: this.options.contactLinearizationAB } : {}),
         // The world's bodies meet the cloth at the scene contact's radius and stiffness.
-        ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r, sampledSlots: clothSampledSlots(this.scene) } } : {}),
+        ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r, sampledSlots: clothSampledSlots(this.scene, terms.bodies) } } : {}),
       });
       if (terms) solver.setExternalVertices(terms.vertices);
       contact.bind({ positions: solver.positions, velocities: solver.velocities, stepStart: solver.stepStart, ...(prediction === 'target' ? { target: solver.inertialTarget } : {}), direction: solver.newtonDirection, control: solver.newtonControl });

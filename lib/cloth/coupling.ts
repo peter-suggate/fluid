@@ -113,12 +113,13 @@ export function clothBodyShape(body: RigidBodyState['description']): ClothExtern
   }
 }
 
-/** The sampled-volume geometry slots of the scene's bodies the cloth may contact (ClothExternalOptions.sampledSlots):
- * every moving, non-boundary `sampled-volume` body. Its geometry must be loaded (sampledBodyGeometry throws). */
-export function clothSampledSlots(scene: SceneDescription): number[] {
+/** The sampled-volume geometry slots of the scene's bodies a document may contact (ClothExternalOptions.sampledSlots):
+ * every moving, non-boundary `sampled-volume` body but those it is attached to (`attached`, ClothCouplingTerms.bodies:
+ * it never contacts them, so their grids are not copied). Its geometry must be loaded (sampledBodyGeometry throws). */
+export function clothSampledSlots(scene: SceneDescription, attached: readonly string[] = []): number[] {
   const slots = new Set<number>();
   for (const b of scene.rigidBodies ?? []) {
-    if (b.shape !== 'sampled-volume' || b.motion === 'static' || b.fluidBoundary) continue;
+    if (b.shape !== 'sampled-volume' || b.motion === 'static' || b.fluidBoundary || attached.includes(b.id)) continue;
     if (!b.sampledVolume) throw new Error(`Cloth contact: sampled-volume body '${b.id}' has no sampledVolume spec`);
     slots.add(sampledBodySlot(b.sampledVolume));
   }
