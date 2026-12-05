@@ -694,7 +694,23 @@ fn ncTileSpeed(keys:array<u32,6>)->f32{
  return speed;
 }
 // umApproach (l.2300) of tile p with keys and gap word.
-fn ncApproach(p:vec3i,keys:array<u32,6>,word:u32)->f32{
+// The 4 corners of p's face k (axis k % 3, high k >= 3), as bits of p's corners (k = ncCorner(k, 2)): c's bit 0 on
+// axis a + 1, bit 1 on a + 2.
+fn ncApproachFaceCorner(k:u32,c:u32)->u32{
+ let a=k%3u;return (select(0u,1u,k>=3u)<<a)|((c&1u)<<((a+1u)%3u))|((c>>1u)<<((a+2u)%3u));
+}
+// The corners ncApproach reads: those of each face whose key travels.
+fn ncApproachCorners(keys:array<u32,6>)->u32{
+ if(NC_APPROACH<=0.0){return 0u;}
+ var m=0u;
+ for(var k=0u;k<6u;k++){
+  if(ncKeyTravel(keys,k)<=0.0){continue;}
+  for(var c=0u;c<4u;c++){m|=1u<<ncApproachFaceCorner(k,c);}
+ }
+ return m;
+}
+// corner k of p is ncLoadCorner(4p + 4 ncCorner(k, 2)), set where ncApproachCorners(keys) has bit k.
+fn ncApproach(p:vec3i,keys:array<u32,6>,word:u32,corner:array<f32,8>)->f32{
  let horizon=NC_APPROACH;if(horizon<=0.0){return 0.0;}
  var best=0.0;
  for(var k=0u;k<6u;k++){
@@ -702,8 +718,7 @@ fn ncApproach(p:vec3i,keys:array<u32,6>,word:u32)->f32{
   if(travel<=0.0){continue;}
   var airSide=true;
   for(var c=0u;c<4u;c++){
-   var v=4*p;v[a]+=select(0,4,high);v[(a+1u)%3u]+=4*i32(c&1u);v[(a+2u)%3u]+=4*i32(c>>1u);
-   if(ncLoadCorner(v)<0.0){airSide=false;}
+   if(corner[ncApproachFaceCorner(k,c)]<0.0){airSide=false;}
   }
   if(!airSide){continue;}
   let gap=f32((word>>(4u*k))&15u);
@@ -727,12 +742,12 @@ fn ncApproach(p:vec3i,keys:array<u32,6>,word:u32)->f32{
 }
 // importanceTile (l.2342): the final words of a tile from classify's, no hold, budget or source.
 fn ncScoreByteOf(w0:u32,w1:u32,k:u32)->u32{if(k<4u){return (w0>>(8u*k))&255u;}return (w1>>(8u*(k-4u)))&255u;}
-fn ncImportance(p:vec3i,keys:array<u32,6>,gapWord:u32,own:vec2u)->vec2u{
+fn ncImportance(p:vec3i,keys:array<u32,6>,gapWord:u32,own:vec2u,corner:array<f32,8>)->vec2u{
  var w0=own.x;var w1=own.y;
  let crossing=(w1&NC_CROSSES)!=0u;let wet=(w1&NC_WET)!=0u;
  if(crossing||wet){
   if(crossing){
-   let score=ncApproach(p,keys,gapWord);w1|=ncScoreByte(score)<<8u;
+   let score=ncApproach(p,keys,gapWord,corner);w1|=ncScoreByte(score)<<8u;
    if(score>=1.0&&ncCriterionOn(NC_APPROACH_K)){w1|=ncTriggerBit(NC_APPROACH_K);}
   }
   var best=0u;var winner=0u;
@@ -1794,11 +1809,21 @@ fn ncSplashRequired(t:vec3i,w1:u32)->u32{
   let req=(w1&NC_CROSSES)!=0u&&(((w1&ncTriggerBit(NC_THIN_K))!=0u)||ncSplashCurved(t));
   return (w1&~NC_REQUIRED)|select(0u,NC_REQUIRED,req||(((w1&NC_REQUIRED)!=0u)&&nbSourceTile(t)));
 }
-` : ""}fn ciTile(cs:u32,i:u32,lane:u32){
+` : ""}// The corners of tile i that ncApproach reads (ncApproachCorners), or none where it is no crossing tile.
+fn ciWantOf(cs:u32,i:u32)->u32{
+  let t=xTileOf(cs,i);
+  if(!nbTileInLattice(t)||(ncW1(cs,i)&NC_CROSSES)==0u){return 0u;}
+  return ncApproachCorners(ncKeys(cs,i));
+}
+fn ciTile(cs:u32,i:u32,lane:u32){
   let o=NC_S*cs;let t=xTileOf(cs,i);
   if(!nbTileInLattice(t)){return;}
   let keys=ncKeys(cs,i);let own=vec2u(ncW0(cs,i),ncW1(cs,i));
-  var w1=ncImportance(t,keys,ncGap(cs,i),own).y;
+  // Each corner ncApproach reads, one owner walk each: its faces read a corner up to 3 times, 24 walks a tile.
+  var corner:array<f32,8>;
+  let m=ciWantOf(cs,i);
+  for(var k=0u;k<8u;k++){if(((m>>k)&1u)!=0u){corner[k]=ncLoadCorner(4*t+4*vec3i(ncCorner(k,2u)));}}
+  var w1=ncImportance(t,keys,ncGap(cs,i),own,corner).y;
   // A source tile's triggers clear (importanceTile l.1711: a resolved source authors its tiles again each step; lane
   // F's M4): with them the required bit, which is theirs. An unresolved inflow (inflowNeedsFine) keeps its criteria,
   // so thin moving liquid can also heat and seed particles.
@@ -1947,12 +1972,37 @@ fn cdCornerPhi(T:vec3i)->f32{
   if(c4){return nbCVertex(T)*cH;}
   return nbFVertex(v)*cH;
 }
+// The slab's quiet corners (workgroup r's tiles t = T0 + (x, y, 0), T0 = xTileOf(cs, 64r)): cdCornerPhi at each
+// T = t + d that a calm candidate's cdQuietCurve reads, d in {0, 1}^3 with at most one axis at -1 or 2 (t's corners
+// and its 4h neighbours' far faces), the 11 x 11 x 4 box from T0 - 1, each one walk taken once by one lane where a
+// candidate's lane took to 32 one after another. cdWantQ: the candidates' lanes.
+var<workgroup> cdWantQ:array<atomic<u32>,2>;
+var<workgroup> cdPhi:array<f32,484>;
+var<private> cdT0:vec3i;
+fn cdCornerS(T:vec3i)->f32{let d=vec3u(T-cdT0+vec3i(1));return cdPhi[d.x+11u*d.y+121u*d.z];}
+fn cdStage(lane:u32){
+  let m=vec2u(atomicLoad(&cdWantQ[0]),atomicLoad(&cdWantQ[1]));
+  if(all(m==vec2u(0u))){return;}
+  for(var z=lane;z<484u;z+=64u){
+    let o=vec3i(i32(z%11u),i32((z/11u)%11u),i32(z/121u))-vec3i(1);
+    let outZ=o.z<0||o.z>1;var need=false;
+    for(var cy=-1;cy<=2;cy++){
+      for(var cx=-1;cx<=2;cx++){
+        let outs=u32(cx<0||cx>1)+u32(cy<0||cy>1)+u32(outZ);
+        let tx=o.x-cx;let ty=o.y-cy;
+        if(outs>1u||tx<0||tx>7||ty<0||ty>7){continue;}
+        let l=u32(tx+8*ty);if(((m[l>>5u]>>(l&31u))&1u)!=0u){need=true;}
+      }
+    }
+    if(need){cdPhi[z]=cdCornerPhi(cdT0+o);}
+  }
+}
 fn cdNormalOf(q:vec3i,r:CdTileRef,v:array<f32,8>,a:u32,u:u32)->vec4f{
   if(r.kind==0u){return vec4f(0.0);}
   if(r.kind==1u){return cdNormalH(r);}
   var w:array<f32,8>;
   for(var k=0u;k<8u;k++){
-    if(((k>>a)&1u)!=u){w[k]=v[k^(1u<<a)];}else{w[k]=cdCornerPhi(q+vec3i(ncCorner(k,2u)));}
+    if(((k>>a)&1u)!=u){w[k]=v[k^(1u<<a)];}else{w[k]=cdCornerS(q+vec3i(ncCorner(k,2u)));}
   }
   return cdNormal4(w);
 }
@@ -1978,7 +2028,7 @@ fn cdQuietCurve(t:vec3i,cs:u32,i:u32)->bool{
     }
   }
   var v:array<f32,8>;
-  for(var k=0u;k<8u;k++){if(((need>>k)&1u)!=0u){v[k]=cdCornerPhi(t+vec3i(ncCorner(k,2u)));}}
+  for(var k=0u;k<8u;k++){if(((need>>k)&1u)!=0u){v[k]=cdCornerS(t+vec3i(ncCorner(k,2u)));}}
   var n=vec4f(0.0);
   if(me.kind==1u){n=cdNormalH(me);}else if(me.kind==2u){n=cdNormal4(v);}
   var r=cdRate(me,n,vec3f(0.0));
@@ -1994,11 +2044,13 @@ fn cdQuietCurve(t:vec3i,cs:u32,i:u32)->bool{
   let curve=!nbTileH(cs,i)||w==0u||abs(div)/3.0<=${UNIFORM_TILE_UPDATE_BUDGET_H};
   return curve&&ncDt()*r/(4.0*ncH())<=${UNIFORM_TILE_UPDATE_BUDGET_H};
 }
-fn cdTile(cs:u32,i:u32,lane:u32,reach:f32,base:vec3i){
+// cdTile in two parts about the slab's quiet corners (cdStage): cdTileA decides the band and whether the tile is a calm
+// candidate that takes cdQuietCurve (bit 0: a tile, 1: band, 2: the candidate), cdTileB the rest.
+fn cdTileA(cs:u32,i:u32,lane:u32,reach:f32)->u32{
   let t=xTileOf(cs,i);
   // A tile past the box (a lattice padded to whole pages past the container's walls) is no tile, as one past the
   // lattice: it never bands, so no ring brick lies more than a brick past the walls (uCache's window, 0x55430001).
-  if(!(all(t>=vec3i(0))&&all(4*t<${BOX_TOKEN}))${L.detail ? "||!nbDtlOn(4*t)" : ""}){return;}
+  if(!(all(t>=vec3i(0))&&all(4*t<${BOX_TOKEN}))${L.detail ? "||!nbDtlOn(4*t)" : ""}){return 0u;}
   // A tiered step's head with the real D (cfg.z = 1, cfg.w = 3: brick-region-heat.wgsl.ts runs): the activity heat
   // (the old particleHeat, every live tile's: the last heat cooled at 4/s, 2 where the need rule triggers; F's
   // lHeatNow on its own tiles, the same words) and the deep keep. Without it (cfg.w = 1) D = 0: no tile is deep.
@@ -2046,13 +2098,18 @@ ${splash ? `    // The splash census: a coupled particle's join is a tier reason
   // normals: it is not quiet and stays h, its shape with it. A layer sliding along itself is quiet and slow, and its
   // shape trigger does not keep it h. Without quiet (e7e69588 to 2026-11-26) the E's slow, shape-triggered tiles went
   // 4h and stayed (54-109 of them at steps 108-117) and it drew as a rounded block.
-  var toCoarse=false;
   // A source tile is not calm: the drop's liquid arrives this step, after the certificate (lane F's M4). That holds for
   // a joined source tile too: the nozzle's tiles are joined once its plug has filled them, and while 4h they hold no
   // particles, so the stream's lip at the nozzle went 4h (8-11 of the pour's 454 nozzle tiles at every step; 0 now).
   // And an h tile is calm only where its 4h-scale curvature keeps its volume within the budget (ncCurveShift).
-  if(band&&head&&!sourceTile&&(ncFin(cs,i)&ncTriggerBit(NC_THIN_K))==0u&&((ncFin(cs,i)&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i)
-     &&cdQuietCurve(t,cs,i)){
+  let calm=band&&head&&!sourceTile&&(ncFin(cs,i)&ncTriggerBit(NC_THIN_K))==0u&&((ncFin(cs,i)&ncTriggerBit(NC_SHAPE))==0u||!ncFastTile(cs,i))&&ncCalm(t,cs,i);
+  return 1u|select(0u,2u,band)|select(0u,4u,calm);
+}
+fn cdTileB(cs:u32,i:u32,lane:u32,base:vec3i,flags:u32){
+  if((flags&1u)==0u){return;}
+  let t=xTileOf(cs,i);let o=NC_S*cs;let word=i>>5u;let bit=1u<<(i&31u);
+  var band=(flags&2u)!=0u;var toCoarse=false;
+  if((flags&4u)!=0u&&cdQuietCurve(t,cs,i)){
     atomicOr(&wgCalm[lane>>5u],bit);
     let known=census[o+${CENSUS.CALM_KEY}u+(i>>6u)]==nbCRec(cs,NB_REC_KEY)+1u;
     toCoarse=!nbTileH(cs,i)||(known&&(census[o+${CENSUS.CALM}u+word]&bit)!=0u);
@@ -2099,14 +2156,22 @@ var<workgroup> wgGo:u32;
   let g=nbGroup(wid);let e=g>>3u;let r=g&7u;
   if(lane==0u){wgGo=select(0u,1u,e<nbListCount(${RUN}));if(wgGo!=0u&&(nbCRec(nbListSlot(${RUN},e),NB_REC_CLASS)&NB_CLASS_HOLD)!=0u){wgGo=0u;}}if(workgroupUniformLoad(&wgGo)==0u){return;}
   let cs=nbListSlot(${RUN},e);
-  if(lane<2u){atomicStore(&wgWant[lane],0u);atomicStore(&wgDec[lane],0u);atomicStore(&wgStat[lane],0u);atomicStore(&wgCalm[lane],0u);}
+  if(lane<2u){atomicStore(&wgWant[lane],0u);atomicStore(&wgDec[lane],0u);atomicStore(&wgStat[lane],0u);atomicStore(&wgCalm[lane],0u);atomicStore(&cdWantQ[lane],0u);}
   if(lane<4u){atomicStore(&wgCount[lane],0u);}
   workgroupBarrier();
   let reach=bitcast<f32>(atomicLoad(&nbSet[NB_H_CENSUS_REACH]));
   let base=4*nbKeyCoord(nbCRec(cs,NB_REC_KEY))-vec3i(1);
   // cfg.z = 2: the TRIG-only census (brickTrigCensusSchedule): no band, WANT, candidate or keep mark.
   let trigOnly=cfg.z==2u;
-  if(!trigOnly){cdTile(cs,lane+64u*r,lane,reach,base);}
+  if(!trigOnly){
+    let flags=cdTileA(cs,lane+64u*r,lane,reach);
+    if((flags&4u)!=0u){atomicOr(&cdWantQ[lane>>5u],1u<<(lane&31u));}
+    cdT0=xTileOf(cs,64u*r);
+    workgroupBarrier();
+    cdStage(lane);
+    workgroupBarrier();
+    cdTileB(cs,lane+64u*r,lane,base,flags);
+  }
   // TRIG: an F child's bit j is whether its tile j's importance triggers (final word 1 bits 16..21) heat it, the old
   // need rule (nbActivityTriggered, PLAN's ncNeedTriggered).
   let child=8u*r+lane;
