@@ -160,6 +160,7 @@
     through the water) and Dam tick 120 (Bub and sandbags): 0 differing pixels in each. The double-draw self-check
     also gives 0.
   - Broadside optics, back to back on sub-seamed snapshots: 5.24 ms before, 4.33 ms after (about 0.9 ms).
+  - No regression elsewhere (200 ticks each, timing mode): Dam 0.79 → 0.66 ms, Canal 2 0.13 → 0.07 ms.
   - Not taken: a 3-cell camera-ray window gives 3.74 ms. It is not provably exact (the dry raster's ray differs from
     the composite's at silhouettes), so it was skipped. The refracted ray's geometric bound (water exit, container)
     does not cut the galleon boxes, and that call costs about 1 ms. The remaining cost is rays near the waterline.
