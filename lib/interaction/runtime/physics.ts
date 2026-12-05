@@ -1,5 +1,5 @@
-import type { RigidBodyDescription, SceneDescription, Vec3 } from '../../core/model';
-import { initializeRigidBody, quaternionRotate, type RigidBodyState } from '../../core/rigid-body';
+import type { Quaternion, RigidBodyDescription, SceneDescription, Vec3 } from '../../core/model';
+import { initializeRigidBody, quaternionMultiply, quaternionRotate, type RigidBodyState } from '../../core/rigid-body';
 import type { BehaviorRuntimeFactory, BodySnapshot, EntityRecord, FluidExchange, PreviewPrimitive, TickIdentity } from '../contracts';
 export interface BodyRecipe {
   shape: PreviewPrimitive;
@@ -14,7 +14,7 @@ export interface BodyRecipe {
   finish?: import('../../core/workshop-materials').WorkshopMaterial;
   /** Attached boxes share one native body; the fluid sees each wall separately. A collider's own density (a sampled
    * body's proxy box: the body's density times its solid fraction) overrides the recipe's for its mass. */
-  colliders?: readonly { id: string; offset_m: Vec3; dimensions_m: Vec3; density_kg_m3?: number }[];
+  colliders?: readonly BodyCollider[];
   /** A sampled-volume body (lib/core/sampled-body.ts): the fluid, the raster and picking read its geometry (minus
    * `cuts`); `colliders` are its Box3D proxy (SampledBodyGeometry.proxyBoxes). `shape` is then only the preview. */
   sampledVolume?: import('../../core/sampled-body').SampledBodySpec;
@@ -67,9 +67,21 @@ export interface InteractionFluidDriver {
   /** A transient live edit of the running fluid (the fluid-source capability's `add`): never authored, never undone. */
   editFluid?(edit: import('../../core/live-fluid-edit').LiveFluidEdit): Promise<import('../../core/live-fluid-edit').LiveFluidEditResult>;
 }
+/** One attached box. `orientation` (a unit quaternion, body frame) turns it about its own centre; omitted, it is
+ * axis-aligned in the body frame. */
+export interface BodyCollider { id: string; offset_m: Vec3; dimensions_m: Vec3; density_kg_m3?: number; orientation?: Quaternion }
+/** A collider's turn in the body frame, or undefined when it has none. A malformed turn (non-finite, non-unit) fails. */
+export function colliderOrientation(part: BodyCollider, owner = part.id): Quaternion | undefined {
+  const q = part.orientation;
+  if (q === undefined) return undefined;
+  const n = Math.hypot(q.x, q.y, q.z, q.w);
+  if (![q.x, q.y, q.z, q.w].every(Number.isFinite) || Math.abs(n - 1) > 1e-6) throw new Error(`Collider ${owner}/${part.id}: orientation must be a finite unit quaternion`);
+  return q;
+}
 export const EMPTY_INTERACTIONS = Object.freeze({ schemaVersion: 1 as const, entities: [], connections: [] });
 export const ZERO: Vec3 = { x: 0, y: 0, z: 0 };
 export function shapeDescription(entity: EntityRecord, recipe: BodyRecipe): RigidBodyDescription {
+  for (const part of recipe.colliders ?? []) colliderOrientation(part, entity.id);
   const shape = recipe.shape;
   if (recipe.sampledVolume && !recipe.colliders?.length) throw new Error(`Entity ${entity.id}: a sampled-volume body needs its Box3D proxy colliders`);
   return {
@@ -106,14 +118,15 @@ export function fluidBodyParts(root: RigidBodyState, recipe?: BodyRecipe, bounda
   });
   return recipe.colliders.map(part => {
     const authored = root.description, initialOffset = quaternionRotate(authored.orientation, part.offset_m);
+    const turn = colliderOrientation(part, root.description.id), turned = (q: Quaternion) => turn ? quaternionMultiply(q, turn) : { ...q };
     const description: RigidBodyDescription = { ...root.description, id: `${root.description.id}/${part.id}`,
       name: `${root.description.name} ${part.id}`, shape: 'box', dimensions_m: { ...part.dimensions_m },
-      position_m: offsetPosition(authored.position_m, initialOffset),
+      position_m: offsetPosition(authored.position_m, initialOffset), orientation: turned(authored.orientation),
       linearVelocity_m_s: offsetVelocity(authored.linearVelocity_m_s, authored.angularVelocity_rad_s, initialOffset) };
     // Keep authored poses stable: live motion must not look like a scene edit to the GPU.
     const state = initializeRigidBody(description), r = quaternionRotate(root.orientation, part.offset_m);
     state.position_m = offsetPosition(root.position_m, r);
-    state.orientation = { ...root.orientation };
+    state.orientation = turned(root.orientation);
     state.angularVelocity_rad_s = { ...root.angularVelocity_rad_s };
     state.linearVelocity_m_s = offsetVelocity(root.linearVelocity_m_s, root.angularVelocity_rad_s, r);
     return state;

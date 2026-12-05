@@ -1,11 +1,11 @@
 import { assertNoSolidOverlap } from "../solid-world/overlap";
 import { fluidSolidWorldForScene } from '../../../core/solid-world';
 import type { RigidBodyDescription, SceneDescription, Vec3 } from '../../../core/model';
-import { boundingRadius, initializeRigidBody, primitiveVolume, quaternionInverseRotate, quaternionMultiply, rigidSampledGeometry, type RigidBodyState } from '../../../core/rigid-body';
+import { boundingRadius, initializeRigidBody, primitiveVolume, quaternionInverseRotate, quaternionMultiply, quaternionRotate, rigidSampledGeometry, type RigidBodyState } from '../../../core/rigid-body';
 import type { BodyCutHit, BodyCutShot } from '../../runtime/capabilities';
 import { cupWallThickness_m } from '../../../core/scene-shape';
 import type { BodySnapshot, EntityRecord, FluidExchange, PhysicsCommand, TickIdentity } from '../../contracts';
-import { assertFiniteSnapshot, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
+import { assertFiniteSnapshot, colliderOrientation, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
 import { compileSolidChunks, SolidCollisionCache } from '../solid-world/collision';
 import { loadBox3D, type B3Body, type B3Joint, type B3Ray, type B3Shape, type B3World } from './api';
 export interface WorldBody { entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string; bearing?: { anchor: B3Body; joint: B3Joint } }
@@ -48,8 +48,15 @@ export class Box3DWorld {
     const keep = (shape: B3Shape) => { if (!shape.isValid()) { shape.delete(); throw new Error(`Invalid collision shape for ${entityId}`); } this.shapeEntities.set(shape.getUserData(), entityId); shape.delete(); };
     const d = description.dimensions_m;
     if (recipe?.colliders) {
-      for (const part of recipe.colliders) keep(native.createBox({ ...material, ...(part.density_kg_m3 !== undefined ? { density: part.density_kg_m3 } : {}), offset: part.offset_m,
-        halfExtents: { x: part.dimensions_m.x/2, y: part.dimensions_m.y/2, z: part.dimensions_m.z/2 } }));
+      for (const part of recipe.colliders) {
+        const half = { x: part.dimensions_m.x/2, y: part.dimensions_m.y/2, z: part.dimensions_m.z/2 }, turn = colliderOrientation(part, entityId);
+        const own = { ...material, ...(part.density_kg_m3 !== undefined ? { density: part.density_kg_m3 } : {}) };
+        // A turned box is the hull of its eight turned corners (Box3D boxes take an offset, not a turn).
+        if (turn) keep(native.createHull({ ...own, points: [0, 1, 2, 3, 4, 5, 6, 7].map(i => {
+          const r = quaternionRotate(turn, { x: i & 1 ? half.x : -half.x, y: i & 2 ? half.y : -half.y, z: i & 4 ? half.z : -half.z });
+          return { x: part.offset_m.x + r.x, y: part.offset_m.y + r.y, z: part.offset_m.z + r.z }; }) }));
+        else keep(native.createBox({ ...own, offset: part.offset_m, halfExtents: half }));
+      }
     } else if (description.shape === 'sampled-volume') throw new Error(`Box3D: sampled-volume body ${entityId} needs its proxy colliders (SampledBodyGeometry.proxyBoxes)`);
     else if (description.shape === 'box') keep(native.createBox({ ...material, halfExtents: { x: d.x / 2, y: d.y / 2, z: d.z / 2 } }));
     else if (description.shape === 'sphere') keep(native.createSphere({ ...material, radius: d.x }));
