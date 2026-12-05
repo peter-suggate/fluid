@@ -6,6 +6,7 @@ import type { GameBundle } from "../kit";
 import { GAMES_SHELF } from "../kit";
 import { canalBehaviors, canalEntities, canalRuntimes } from "./plugins";
 import { CANAL_DIGGER_LEVELS, canalDiggerSceneId, createCanalDiggerScene } from "./scene";
+import { canalPresentation } from "./look";
 
 const NAMES = { 1: "First furrow", 2: "Wheel and walls", 3: "Boat run" } as const;
 const BLURBS = {
@@ -19,9 +20,8 @@ export const canalDiggerBundle: GameBundle = {
   entities: canalEntities, behaviors: canalBehaviors, runtimes: canalRuntimes,
   scenes: CANAL_DIGGER_LEVELS.map(level => ({
     id: canalDiggerSceneId(level), name: `Canal Digger ${level} · ${NAMES[level]}`, blurb: BLURBS[level],
-    audience: "explore" as const, shelf: GAMES_SHELF, environment: "garden" as const, containerShell: "authored" as const,
+    audience: "explore" as const, shelf: GAMES_SHELF, ...canalPresentation,
     build: () => createCanalDiggerScene(level),
-    camera: { target_m: { x: -0.1, y: 0.45, z: 0 }, distance_m: 5.2, elevation_rad: 0.62, azimuth_rad: 0.25 },
   })),
 };
 export { createCanalDiggerScene, canalDiggerSceneId, CANAL_DIGGER_LEVELS } from "./scene";

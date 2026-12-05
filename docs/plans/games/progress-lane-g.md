@@ -230,3 +230,105 @@ Package `lib/games/dam-keeper/`, one scene, `dam-keeper`:
    - Bub must walk there first: steer W/A/D toward the mouth until it is within 0.9 m.
    - The run must win (survive 120 s) with the score ≥ 25 x leaks.
 3. Use `game-play.mts` in timing mode for the frame time and 2–3 captures into `~/code/me/fluid-scratch/games/dam-keeper/`.
+
+## Art pass (parked for the scenes agent, 2026-12-05)
+
+Stopped on the coordinator's instruction: another agent now owns the scenes (Blender scripts, assets, terrain look,
+lighting, camera framing). No art edits were made, so there are no touched files to hand over. Investigation notes:
+
+- CC0 HDRI downloaded to `~/code/me/fluid-scratch/games/hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr` (Poly Haven).
+  The in-app equivalent is `lighting.environment.skyCapture: "kloofendal"` (see `lib/core/galleons-scene.ts`).
+- A `terrain-shell` with `materialModel: "forest-terrain"` reclassifies every voxel of material `terrain` (id 2) that
+  is not scenery into moss/soil/rock/wet rock by normal and height at voxel time
+  (`lib/svo/features/materials/svo-terrain-material.ts`, `webgpu-sparse-scene-proxies.ts` ~3166). Using material 2
+  for the diggable fills would make dug faces read as soil and rock with no new code. `waterline_m` sets the bands:
+  soil below waterline + .28 m, wet rock below waterline - .12 m.
+- Irregular voxel terrain does not need box ops: the solid patch kind `block` (`lib/core/solid-patch/kinds/block.ts`)
+  carries dense cells with subcell distance and per-cell material (up to 256^3 cells), so a sculpted heightfield,
+  with strata as per-cell materials, can be one patch in `scene.solidVoxels`.
+- Detailed geometry over an editable voxel core follows the galleon pattern: `solidBoundarySurface: "scenery"` plus a
+  sampled-volume field-program node. Edits must then be `affectsScenery` clears, and the renderer's scenery-sculpt
+  path needs `solidWorldLattice` (`validateSculptCuts`). The dam face and the dig area would need that path, so that
+  path must be verified on the GPU before a scene uses it.
+
+## Look seam (2026-12-05)
+
+- `lib/games/canal-digger/look.ts` (`applyCanalLook(scene, level)`, `canalPresentation`, `canalSceneryNode`) and
+  `lib/games/dam-keeper/look.ts` (`applyDamLook(scene)`, `damPresentation`) hold every visual node, the lighting, the
+  surface style, the water optics, and the definitions' presentation fields. `scene.ts` keeps the gameplay: terrain
+  ops, markers, entities, pools and inflow.
+- The move is behaviour-identical: sorted JSON dumps of all four documents and all four definitions (without `build`)
+  match byte for byte before and after (`~/code/me/fluid-scratch/games/look-dump.mts`).
+- **Ownership: `look.ts` in both games and `tools/blender/*_scenery.py` belong to the scenes agent from now on.**
+
+## Live-edit hitch, CPU part (2026-12-05, CPU only)
+
+`~/code/me/fluid-scratch/games/hitch/stroke-app.mts` follows the app's path for each stroke: `sceneWithSolidStroke`,
+`interactionScene`, `solidWorldForFluidLattice`, the brick preflight (mask clone + update) and the fold (mask update).
+Results over 120 strokes per level, warm:
+- Per stroke, p50 3.0–3.2 ms and p90 4.0–4.6 ms.
+- Compose is about 1.8 ms of that p50.
+- Max 10–44 ms, from one-off GC/JIT outliers in compose.
+
+The 21.6 ms in the GPU harness came from that harness rebuilding each document with
+`{...scene, solidVoxels: concat}`. That drops the incremental world, so every stroke replayed every patch:
+3–15 ms compose (`stroke-cpu.mts`). In the app, `sceneWithSolidStroke` keeps the incremental world, so the harness
+figure does not apply there. Still open:
+- the renderer's SVO side;
+- the Box3D solid fold (`compileSolidChunks`);
+- the spikes, which need an in-app profile after the reboot.
+
+## Do digs, leak clears and patches cut sampled-volume scenery together with the collision voxels? (high priority)
+
+Answer from reading the code. It is **expected to work, but no CPU regression has been written yet**:
+- `solidEditPatches` (`lib/core/simulation/interaction-capabilities.ts`) marks every game clear
+  `affectsScenery: true`. The game edit goes through `publishSolid`, then `sceneWithSolidStroke`. That is the same
+  path the galleon cannon uses (`tests/galleon-broadside.test.ts`), and its CPU regression covers the pick, the
+  collision opening, save/load and undo.
+- The SVO renderer always passes `sculptCuts: scene.solidVoxels` and `solidWorldLattice`
+  (`webgpu-svo-sparse-bricks.ts` ~2558), so the "Scenery sculpt needs its physical lattice" throw does not apply.
+  Field-program primitives receive the cuts when `primitiveReceivesSculptCuts` is true (an environment owner).
+- Collision:
+  - Box3D compiles static collision from `fluidSolidWorldForScene` (`adapters/solid-world/collision.ts`), so the same
+    clear opens it.
+  - The brick engine refuses `affectsScenery` clears only when `scene.terrain` is set. Our scenes delete it.
+- To hide the collision copy, the scene must use the galleon pattern:
+  - `scene.solidBoundary` with `patchCount` and `patchesKey` over the collision prefix of `solidVoxels`;
+  - `scenery.solidBoundarySurface: "scenery"`.
+
+  `svoRenderResidual` then hides that prefix and draws only later edits. A fill (a patch or a built wall) therefore
+  shows as voxels, and a clear shows as the sculpted cavity.
+- The planned regression (next step) goes in `lib/games/kit/verification/`:
+  - Scene: `hero-boulder-0` at scale 3 as a field-program node, its collision as a `block` patch voxelized from the
+    same volume, and the galleon-style boundary.
+  - The dig: `solidEditPatches` sphere clear r 0.11 via `sceneWithSolidStroke`.
+  - Assertions:
+    - the `visibleToolSurface` ray distance grows by more than 0.08 m;
+    - the collision cell opens in `fluidSolidWorldForScene`;
+    - `svoRenderResidual(...).excluded.size` is unchanged;
+    - an uncut ray is unchanged;
+    - `scenery` keeps its identity;
+    - `parseScene(serializeScene)` gives the same pick;
+    - history undo restores the pick;
+    - a sphere fill shows a voxel hit.
+
+## Resume list after the reboot (lane G, consolidated 2026-12-05)
+
+1. Write the game sculpt-cut CPU regression described above. If it fails, fix the shared path, not the game.
+2. GPU, after a clean canary: work through the G2 "Resume list" items 1–5, then the "Dam Keeper resume list (GPU)".
+   - Fix the harness first: `solver-play.mts` must apply strokes with `sceneWithSolidStroke`, not
+     `{...scene, solidVoxels}`, or it measures a full replay.
+3. Live-edit hitch in the app: profile the renderer SVO publish and the Box3D `compileSolidChunks` per stroke, and the
+   compose GC spikes.
+4. Pools: author `brickPools` for canal L1–L3 and Dam Keeper from measured peaks.
+5. `canal-digger.blend1`: the coordinator is deleting it with the user's OK. Do not touch it.
+
+## Uncommitted at reboot
+
+None of lane G's files: the look seam, this progress file and the notes above are in the commit made at wrap-up.
+Scratch (all in `~/code/me/fluid-scratch/games/`, none in /private/tmp):
+- `hitch/stroke-cpu.mts`, `hitch/stroke-app.mts`;
+- `look-dump.mts`, `look-before.json`, `look-after.json`;
+- `canal-scene.pre-look.ts`, `dam-scene.pre-look.ts`;
+- `hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr`;
+- `unit-look.log`.

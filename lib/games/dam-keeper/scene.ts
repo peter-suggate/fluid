@@ -1,19 +1,20 @@
 /**
  * Dam Keeper's level, built from the Blender source (tools/blender/dam_keeper.py writes dam-keeper.generated.json):
  * voxel terrain operations become solidVoxels patches (the reservoir bed, the stone dam, the meadow, the village
- * terrace, the hills), the props become editable scenery nodes, and the markers place the reservoir's water, the river
+ * terrace, the hills), and the markers place the reservoir's water, the river
  * inlet, the leak band, the village flood sensor, Bub and the sandbags. Everything the level does is its entities:
- * the round, the river gate (its waves), the leaks, Bub, the sandbags and the flood sensor.
+ * the round, the river gate (its waves), the leaks, Bub, the sandbags and the flood sensor. The look (scenery,
+ * lighting, surface style, water optics, camera) is look.ts's.
  */
 import data from "./dam-keeper.generated.json";
 import { createEmptyScene } from "../../core/empty-scene";
-import { studioStageSceneryGraph } from "../../core/studio-stage-scene";
 import type { SceneDescription, Vec3 } from "../../core/model";
 import { solidVoxelShellForScene } from "../../core/scene-lattice";
 import { VOXEL_MATERIAL_IDS } from "../../core/voxel-scene";
 import type { Connection, EntityRecord } from "../../interaction/contracts";
 import { fluidGateKind, gameDocument, gameEntity, gameKitBundle, roundKind, volumeSensorKind } from "../kit";
-import { canalSceneryNode, canalTerrainPatches } from "../canal-digger/scene";
+import { canalTerrainPatches } from "../canal-digger/scene";
+import { applyDamLook, damPresentation } from "./look";
 import { damBehaviors } from "./plugins";
 import { keeperKind } from "./keeper";
 import { leaksKind } from "./leaks";
@@ -35,7 +36,7 @@ interface Markers {
   readonly sandbags: { readonly p: readonly Triple[]; readonly size: Triple };
 }
 const source = data as unknown as { readonly cell_m: number; readonly extents_m: Triple; readonly terrain: Parameters<typeof canalTerrainPatches>[1];
-  readonly parts: readonly Parameters<typeof canalSceneryNode>[0][]; readonly markers: Markers };
+  readonly markers: Markers };
 
 const v = (t: Triple): Vec3 => ({ x: t[0], y: t[1], z: t[2] });
 const centre = (b: Box): Vec3 => ({ x: (b.min[0] + b.max[0]) / 2, y: (b.min[1] + b.max[1]) / 2, z: (b.min[2] + b.max[2]) / 2 });
@@ -43,13 +44,12 @@ const size = (b: Box) => ({ width: b.max[0] - b.min[0], height: b.max[1] - b.min
 
 export function createDamKeeperScene(): SceneDescription {
   const [x, y, z] = source.extents_m, m = source.markers;
-  const scene = createEmptyScene({ sceneId: DAM_KEEPER_SCENE_ID, extents_m: { x, y, z }, finestCellSize_m: source.cell_m, environment: "garden" });
+  const scene = createEmptyScene({ sceneId: DAM_KEEPER_SCENE_ID, extents_m: { x, y, z }, finestCellSize_m: source.cell_m, environment: damPresentation.environment });
   scene.duration_s = ROUND_S + 10;
   scene.systems = { ...scene.systems, fluid: true };
   scene.container = { ...scene.container, top: "open", fillFraction: 0 };
   scene.numerics.fixedDt_s = scene.numerics.maxDt_s = 1 / 60;
   scene.fluid = { ...scene.fluid, initialCondition: "tank-fill", surfaceTension_N_m: 0, dynamicViscosity_Pa_s: 0,
-    optics: { indexOfRefraction: 1.333, absorption_mInv: [0.35, 0.1, 0.07], roughness: 0.04 },
     initialLiquidVolumes: [{ shape: "box", min_m: v(m.water.min), max_m: v(m.water.max) }],
     // The river: authored on for the whole round (the brick engine sizes its nozzle at build); the gate entity
     // switches it in waves.
@@ -57,15 +57,7 @@ export function createDamKeeperScene(): SceneDescription {
       start_s: 0, end_s: ROUND_S + 10, ramp_s: 0.5, enabled: true } };
   delete scene.terrain;
   scene.solidVoxels = [...solidVoxelShellForScene(scene), ...canalTerrainPatches(scene, source.terrain)];
-  const stage = studioStageSceneryGraph(scene);
-  scene.scenery = { ...stage, nodes: [...stage.nodes.filter(node => node.kind === "room-shell" || node.id === "stage/floor"),
-    ...source.parts.map((part, i) => ({ ...canalSceneryNode(part, i), id: `dam/${i}`, group: `dam/${part.name}` }))] };
-  scene.surfaceStyle = "smooth";
-  scene.lighting = {
-    directional: { direction: [-0.45, 0.8, 0.4], colorLinear: [1, 0.88, 0.72], intensity: 3.0 },
-    environment: { diffuseScale: 1, specularScale: 1, lowerRadianceLinear: [0.3, 0.27, 0.21], upperRadianceLinear: [0.6, 0.76, 1.0], accentRadianceLinear: [0.9, 0.72, 0.5] },
-    grade: { toneCurve: "agx", exposure: 1.05, whiteBalance: [1.02, 1, 0.97] },
-  };
+  applyDamLook(scene);
 
   const bagIds = m.sandbags.p.map((_, i) => `sandbag-${i + 1}`), [bx, by, bz] = m.sandbags.size;
   const bag = { length: bx, height: by, width: bz, density: 1600 };

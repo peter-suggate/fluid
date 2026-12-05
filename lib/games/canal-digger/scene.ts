@@ -1,14 +1,13 @@
 /**
  * Canal Digger's levels, built from the Blender source (tools/blender/canal_digger.py writes
  * canal-digger.generated.json): voxel terrain operations become solidVoxels patches (the hillside the player digs),
- * the props become editable scenery nodes, and the markers place the spring, the wheel, the beds, the stream, the
- * boat and the dock. Everything a level does is its entities: the digger, the round, the fluid gate, the sensors.
+ * and the markers place the spring, the wheel, the beds, the stream, the boat and the dock. Everything a level does
+ * is its entities: the digger, the round, the fluid gate, the sensors. The look (scenery, lighting, surface style,
+ * water optics, camera) is look.ts's.
  */
 import data from "./canal-digger.generated.json";
 import { createEmptyScene } from "../../core/empty-scene";
-import { studioStageSceneryGraph } from "../../core/studio-stage-scene";
 import type { SceneDescription, Vec3 } from "../../core/model";
-import type { SceneryNode } from "../../core/scenery-graph";
 import { solidVoxelShellForScene } from "../../core/scene-lattice";
 import type { SolidWorldCoordinate, SolidWorldVoxelPatch } from "../../core/solid-world";
 import { VOXEL_MATERIAL_IDS } from "../../core/voxel-scene";
@@ -18,6 +17,7 @@ import { canalBehaviors } from "./plugins";
 import { diggerKind } from "./digger";
 import { wheelKind } from "./wheel";
 import { boatKind } from "./boat";
+import { applyCanalLook, canalPresentation } from "./look";
 
 export const CANAL_DIGGER_LEVELS = [1, 2, 3] as const;
 export type CanalLevel = typeof CANAL_DIGGER_LEVELS[number];
@@ -25,7 +25,6 @@ export const canalDiggerSceneId = (level: CanalLevel) => `canal-digger-${level}`
 
 type Triple = readonly [number, number, number];
 interface TerrainOp { readonly op: "fill" | "clear"; readonly min: Triple; readonly max: Triple; readonly material?: "sandstone" | "kelp" | "terrain" }
-interface Part { readonly name: string; readonly kind: "box" | "ellipsoid" | "cylinder" | "cone"; readonly p: Triple; readonly d: Triple; readonly q: readonly [number, number, number, number]; readonly color: Triple; readonly surface: string }
 interface Box { readonly min: Triple; readonly max: Triple }
 interface Markers {
   readonly spring: { readonly center: Triple; readonly radius: number; readonly velocity: Triple };
@@ -36,7 +35,7 @@ interface Markers {
   readonly boat?: { readonly p: Triple };
   readonly dock?: Box;
 }
-interface Level { readonly number: number; readonly terrain: readonly TerrainOp[]; readonly parts: readonly Part[]; readonly markers: Markers }
+interface Level { readonly number: number; readonly terrain: readonly TerrainOp[]; readonly markers: Markers }
 const source = data as unknown as { readonly cell_m: number; readonly extents_m: Triple; readonly levels: readonly Level[] };
 
 const v = (t: Triple): Vec3 => ({ x: t[0], y: t[1], z: t[2] });
@@ -75,29 +74,16 @@ export function canalTerrainPatches(scene: SceneDescription, ops: readonly Terra
   });
 }
 
-/** A Blender part as a scenery node (cylinders and cones are Y-aligned in both). */
-export function canalSceneryNode(part: Part, index: number): SceneryNode {
-  const place = { units: "metres" as const, position: v(part.p), orientation: { w: part.q[0], x: part.q[1], y: part.q[2], z: part.q[3] } };
-  const material = { colorLinear: part.color, surface: part.surface as "wood" };
-  const base = { id: `canal/${index}`, group: `canal/${part.name}`, place, material };
-  if (part.kind === "box") return { ...base, kind: "box", halfSize: v(part.d) };
-  if (part.kind === "ellipsoid") return { ...base, kind: "ellipsoid", radius: v(part.d) };
-  if (part.kind === "cylinder") return { ...base, kind: "cylinder", radius: part.d[0], halfHeight: part.d[1] };
-  if (part.kind === "cone") return { ...base, kind: "cone", baseRadius: part.d[0], halfHeight: part.d[1], topRadius: part.d[2] };
-  throw new Error(`Canal Digger part kind ${String((part as Part).kind)} is unknown`);
-}
-
 export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
   const authored = source.levels.find(l => l.number === level);
   if (!authored) throw new Error(`Canal Digger has no level ${level}`);
   const [x, y, z] = source.extents_m, m = authored.markers, round = ROUNDS[level];
-  const scene = createEmptyScene({ sceneId: canalDiggerSceneId(level), extents_m: { x, y, z }, finestCellSize_m: source.cell_m, environment: "garden" });
+  const scene = createEmptyScene({ sceneId: canalDiggerSceneId(level), extents_m: { x, y, z }, finestCellSize_m: source.cell_m, environment: canalPresentation.environment });
   scene.duration_s = round.durationS + 10;
   scene.systems = { ...scene.systems, fluid: true };
   scene.container = { ...scene.container, top: "open", fillFraction: 0 };
   scene.numerics.fixedDt_s = scene.numerics.maxDt_s = 1 / 60;
   scene.fluid = { ...scene.fluid, initialCondition: "tank-fill", surfaceTension_N_m: 0, dynamicViscosity_Pa_s: 0,
-    optics: { indexOfRefraction: 1.333, absorption_mInv: [0.3, 0.09, 0.06], roughness: 0.04 },
     // The spring: authored on for the whole round (the brick engine sizes its nozzle at build); the gate entity
     // switches it with the round.
     inflow: { center_m: v(m.spring.center), radius_m: m.spring.radius, length_m: 0.05, velocity_m_s: v(m.spring.velocity),
@@ -105,15 +91,7 @@ export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
     brickPools: CANAL_POOLS[level] };
   delete scene.terrain;
   scene.solidVoxels = [...solidVoxelShellForScene(scene), ...canalTerrainPatches(scene, authored.terrain)];
-  // The stage's shell and floor (one shell per graph), then the Blender props.
-  const stage = studioStageSceneryGraph(scene);
-  scene.scenery = { ...stage, nodes: [...stage.nodes.filter(node => node.kind === "room-shell" || node.id === "stage/floor"), ...authored.parts.map(canalSceneryNode)] };
-  scene.surfaceStyle = "smooth";
-  scene.lighting = {
-    directional: { direction: [-0.5, 0.78, 0.38], colorLinear: [1, 0.9, 0.74], intensity: 3.2 },
-    environment: { diffuseScale: 1, specularScale: 1, lowerRadianceLinear: [0.32, 0.27, 0.2], upperRadianceLinear: [0.62, 0.78, 1.0], accentRadianceLinear: [0.9, 0.75, 0.55] },
-    grade: { toneCurve: "agx", exposure: 1.1, whiteBalance: [1.02, 1, 0.97] },
-  };
+  applyCanalLook(scene, level);
 
   const entities: EntityRecord[] = [
     gameEntity(roundKind, "round", { x: 0, y: y - 0.2, z: 0 }, { title: round.title, intro: round.intro, controls: CANAL_CONTROLS,
