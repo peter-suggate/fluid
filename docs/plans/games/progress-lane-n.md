@@ -177,6 +177,38 @@ GPU healthy since the reboot: every run passed the guard (no rc 76/77/78, no 000
     bottom above the free duck's top) was geometric. The trough sags about 0.15 m below the poles, so it missed by
     6 mm on a correct carry.
 - Voxel-collision boundary (scenes request 2): see "Answers to the scenes agent".
+- b7a80b7d: cloth contact against sampled-volume bodies (the coordinator's (b)).
+  - A frame may be `{ kind: 'sampled', slot, reach_m }`. The cloth reads the body's collision `distance` grid
+    (`fluidGrid`, packed byte for byte by lane B's `packSampledFluidTables`), trilinear with its analytic gradient,
+    exactly as the fluid samples it.
+  - The grids are copied once into the cloth's state buffer, after a new cut region. Why a copy and not shared: the
+    cloth solver is at the M1's 10 storage-buffer limit, so it cannot bind the brick engine's `bodyCuts`. And a cloth
+    document does not depend on the brick engine. The galleon's grid is 17.5 MB per cloth document that contacts it.
+  - Every frame now takes its body's cuts (box, sphere, capsule, sampled): d = max(d, -box), as in the fluid.
+  - `clothSampledSlots(scene)` lists the moving sampled bodies, which the solver packs when it is built. A body of an
+    unpacked slot fails explicitly, as do an unloaded geometry, a missing spec, a bad reach, too many or malformed
+    cuts, and unknown shapes.
+  - Regressions (GPU, `tests/cloth-external.test.ts`, 3/3 on the sampled cases):
+    - a sheet on a sampled box rests within the grid cell (5 mm) of its rest on the analytic box, and the box carries
+      its weight within 3%;
+    - a cut pit opens the sampled surface;
+    - a light dynamic sampled box on a sheet held at its corners (the harness steps it as Box3D does from the
+      reaction): the corners carry 1.0000x box and sheet, and the solved pose matches the box's step to 0.0000 mm.
+    - CPU: `lib/cloth/coupling.test.ts`.
+  - Duck as the rubber duck's mesh (`DUCK_NET_PROBE_MESH=1`, measurement only; the duck kind stays a box): a 37x30x34
+    grid at 3.07 mm, 24 Box3D proxies, the box's 76 g.
+    - Check mode, one run each, same window: net frame 15.96 ms with the mesh duck, 14.76 ms with the box duck.
+      Plain (no net) was 7.03 ms with the mesh against 6.4 ms with the box earlier. So about +0.6 ms is the fluid's
+      sampled body and about +0.5 ms the cloth's sampled contact (168 vertices; the reach test passes all of them
+      near the duck).
+    - The net lifts the mesh duck to y 0.504, between the poles; the free duck floats at 0.453. The dryness check
+      fails, with a fluid impulse of 0.0047 N s a step against a 0.0006 bound. The mesh duck has 0.15 L of envelope
+      against the box's 0.47 L at the same mass, so it sits low in the sagging trough. That is a scene difference,
+      not a contact error. A mesh duck in the game also needs per-entity geometry loading (the host's
+      `sampledBodies` is static per factory).
+- Redo-slot pricing (pricing hooks in the snapshot, timing mode, 60-step probe): with the empty mandatory and
+  per-iteration redo slots removed, detection drops from 3.0 to 2.0 ms a step. Those empty launches are about 1 ms of
+  the fused round's target.
 
 Working around other lanes' work in progress: lane B's uncommitted `scene-shape.ts` WGSL fails pipeline creation in
 the main tree (GPUPipelineError), so GPU runs went from `~/code/me/fluid-scratch/games/duck-net/snap/` (HEAD plus
@@ -195,12 +227,14 @@ uncommitted change.
   - Regression: `verification/scenes.test.ts`, "the terrain fills are published as a voxel-collision boundary".
     The prefix matches, the brick engine reads voxels rather than a field, the net reads the same fills with its
     friction, and a cut after the boundary fails explicitly.
-- Request 1 (moving duck and pole assets through the body path, basket rim and base contact): open. It needs the
-  shared GPU sampled-rigid path; see "Duck model integration".
+- Request 1 (moving duck and pole assets through the body path, basket rim and base contact): the cloth half has
+  landed (b7a80b7d: cloth contact with sampled-volume bodies). Still open: a duck kind with a mesh body, which needs
+  per-entity geometry loading in the host, and the basket.
 
 ## Resume list
 
-1. The net's remaining cost: detection rounds and PCG conditioning
+1. The net's remaining cost (the coordinator's (a), next): a fused one-dispatch OGC round for one-patch cloths (empty
+   redo slots alone are about 1 ms of the 3 ms detection), then PCG conditioning
    (direct banded solve priced at about 0.5 to 1 ms per Newton iteration). The whole-frame target is 16.7 ms.
 2. Play each level once (60-step probe first, then one round). Re-measure pools from `H.PEAK_PARTICLES`; `scene.ts`
    POOLS is an estimate of 262144 particles.
