@@ -123,6 +123,19 @@ client.
   (-1, 2) mm; drag matches s0/(1 + s0 k t); neutral buoyancy holds still; explicit errors).
 - Probe `lib/games/duck-net/verification/net-coupling.test.ts`: in progress.
 
+## Uncommitted at reboot
+
+Nothing. Everything of lane N's landed in 63e04cfe. The remaining working-tree changes (canal-digger, dam-keeper,
+progress-lane-b/g) are other lanes'. Logs and commit messages are in `~/code/me/fluid-scratch/games/duck-net/`;
+nothing lane N needs is in /private/tmp.
+
+Verification of 63e04cfe:
+- `check:types` clean.
+- Cloth and Duck Net tests: 178 tests, 86 pass, 0 fail, 92 GPU skipped.
+- The last complete `test:unit`, run before the `look.ts` / `solidFriction` change, had 2 failures, both in lane B's
+  then-uncommitted `sampled-body.test.ts`. The full rerun after the change was interrupted by the reboot. Rerun it
+  first.
+
 ## Resume list (after the reboot)
 
 Landed (CPU-verified: `check:types` clean, `test:unit` 0 failures of mine):
@@ -137,6 +150,7 @@ Landed (CPU-verified: `check:types` clean, `test:unit` 0 failures of mine):
   - `solver.solidFriction`. Without it, the levels' net would have failed its contact build: the terrain fills had no
     friction.
 
+0. Rerun `npm run test:unit` (the full post-change run was interrupted).
 1. Check the GPU is healthy (canary). Then run once, exclusively, and check `/usr/bin/log show` for 00000206:
    `tests/cloth-external.test.ts` (5 tests, including the new light-box one; the frame table has 10 records and
    `extBody`). Then run the probe:
