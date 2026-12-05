@@ -10,8 +10,8 @@
 import data from "./duck-net.generated.json";
 import { createEmptyScene } from "../../core/empty-scene";
 import type { SceneDescription, Vec3 } from "../../core/model";
-import { solidVoxelShellForScene } from "../../core/scene-lattice";
-import type { SolidWorldCoordinate, SolidWorldVoxelPatch } from "../../core/solid-world";
+import { sceneLatticeDimensions, solidVoxelShellForScene } from "../../core/scene-lattice";
+import { solidVoxelPatchesKey, type SolidWorldCoordinate, type SolidWorldVoxelPatch } from "../../core/solid-world";
 import { VOXEL_MATERIAL_IDS } from "../../core/voxel-scene";
 import type { EntityRecord } from "../../interaction/contracts";
 import { gameDocument, gameEntity, gameKitBundle, roundKind } from "../kit";
@@ -67,6 +67,8 @@ const DUCK_NET_POOLS: Record<DuckNetLevel, NonNullable<SceneDescription["fluid"]
 
 /** Terrain fills in the scene's voxel frame (cells from the container's -x, floor, -z corner). Only fills: the cloth's
  * scene contact supports box fills. */
+const ceil8 = (n: number) => Math.ceil(n / 8) * 8;
+
 export function duckNetTerrainPatches(scene: SceneDescription, ops: readonly TerrainOp[]): SolidWorldVoxelPatch[] {
   const h = scene.voxelDomain.finestCellSize_m, origin = [-scene.container.width_m / 2, 0, -scene.container.depth_m / 2];
   const cell = (t: Triple) => t.map((value, i) => Math.round((value - origin[i]!) / h)) as unknown as SolidWorldCoordinate;
@@ -96,7 +98,16 @@ export function createDuckNetScene(level: DuckNetLevel): SceneDescription {
       start_s: 0, end_s: round.durationS, ramp_s: 0.5, enabled: true },
     brickPools: DUCK_NET_POOLS[level] };
   delete scene.terrain;
-  scene.solidVoxels = [...solidVoxelShellForScene(scene), ...duckNetTerrainPatches(scene, authored.terrain)];
+  // The authored terrain fills lead the patches and are published as a voxel-collision boundary (galleons' rule): the
+  // fluid, the bodies and the net collide with these voxels and the editor cuts them, while the boundary lets look.ts
+  // draw the Blender scenery over them in place of the voxel bed. The boundary's field is empty (no bricks); its
+  // dimensions are the lattice's rounded up to whole bricks of 8, as a boundary's must be. The shell follows (it is
+  // found by its signature, not its place).
+  const terrain = duckNetTerrainPatches(scene, authored.terrain), cells = sceneLatticeDimensions(scene);
+  scene.solidVoxels = [...terrain, ...solidVoxelShellForScene(scene)];
+  scene.solidBoundary = { version: 1, dimensions: [ceil8(cells[0]!), ceil8(cells[1]!), ceil8(cells[2]!)],
+    cellSize_m: [source.cell_m, source.cell_m, source.cell_m], patchesKey: solidVoxelPatchesKey(terrain),
+    patchCount: terrain.length, collision: "voxels", bricks: [] };
   // Everything visual (scenery, lighting, surface style, the water's optics): look.ts, the scenes agent's.
   applyDuckNetLook(scene, level);
 

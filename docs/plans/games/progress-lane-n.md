@@ -112,55 +112,59 @@ A duck drawn from a GLB/FVX (rubber and stone variants) needs the following. Non
 Recommendation: one shared GPU sampled-rigid path that lane B's galleon needs anyway, with the duck as its smallest
 client.
 
-## Status
+## Status (after the reboot, 2026-12-05 evening)
 
-**GPU gates unverified.** The machine's GPU started aborting every command buffer (Metal 00000206) around 13:00 on
-2026-12-05, so every GPU result after that is invalid, including the probe and the external-term tests below. Only
-`check:types` and the CPU unit tests verify the commit that carries these files.
+GPU healthy since the reboot: every run passed the guard (no rc 76/77/78, no 00000206 in `/usr/bin/log show`).
 
-- Cloth external terms: `tests/cloth-external.test.ts` (4 GPU tests: two moving frames carry exactly M g dt and
-  survive a reload; box contact carries the sheet's weight and restarts BDF2; a sphere's least distance stays in
-  (-1, 2) mm; drag matches s0/(1 + s0 k t); neutral buoyancy holds still; explicit errors).
-- Probe `lib/games/duck-net/verification/net-coupling.test.ts`: in progress.
+- fb31f895, cloth external terms verified on the GPU. `tests/cloth-external.test.ts`: 5 pass, 1 todo.
+  - Fixed: a dynamic body's reaction torque was moved to the frame's start position. Box3D takes it about the centre
+    of mass, so `decodeFrameReactions` now moves only a kinematic frame's torque.
+  - The light-box test asserts what is physically right: it settles without gaining energy or entering the sheet.
+  - The todo records the real defect. Block Gauss-Seidel coupling (`extBody`, one body Newton step per cloth Newton
+    iteration) is unconverged at a stiff contact (kc n much greater than m/dt^2). The corners carry 2.6x the load
+    at 16 iterations and 1.6x at 64, and the box lands 1 to 5 mm from the pose the cloth solved for.
+- Probe `net-coupling` (from a snapshot, see below):
+  - the dipped poles reach 0.31;
+  - the net billows 9 mm downstream;
+  - no PARTICLES overflow.
+  - **Fails: the sweeping net ejects the duck at 6.5 m/s.** This is the same Gauss-Seidel defect, not a tuning
+    matter.
+  - The duck now starts upstream (`DUCK_NET_PROBE_DUCK_X`, default NET_X - 0.5). It drifts slowly (x -0.35 to
+    -0.165 by step 120), so the next probe should start it nearer the trough or run longer.
+- Fix in design: a joint Newton step for dynamic bodies, attachments to the dynamic poles included, in place of
+  `extBody`.
+  - Schur complement on the cloth: (A - B C^-1 B^T) dx = -g_c + B C^-1 g_b, then dp = -C^-1 (g_b + B^T dx).
+  - B is the contact and attachment coupling block. The low-rank term goes in the single-workgroup `pcgSolve`.
+  - One joint line search over the cloth and the body energy. A multi-patch PCG fails explicitly.
+  - Done when the light-box todo passes and the probe lifts the duck above 0.45 without ejecting it.
+- Voxel-collision boundary (scenes request 2): see "Answers to the scenes agent".
 
-## Uncommitted at reboot
+Working around other lanes' work in progress: lane B's uncommitted `scene-shape.ts` WGSL fails pipeline creation in
+the main tree (GPUPipelineError), so GPU runs went from `~/code/me/fluid-scratch/games/duck-net/snap/` (HEAD plus
+lane N's files). `check:types` currently fails in `lib/svo/contracts/svo-primitive-abi.ts`, which is another lane's
+uncommitted change.
 
-Nothing. Everything of lane N's landed in 63e04cfe. The remaining working-tree changes (canal-digger, dam-keeper,
-progress-lane-b/g) are other lanes'. Logs and commit messages are in `~/code/me/fluid-scratch/games/duck-net/`;
-nothing lane N needs is in /private/tmp.
+## Answers to the scenes agent
 
-Verification of 63e04cfe:
-- `check:types` clean.
-- Cloth and Duck Net tests: 178 tests, 86 pass, 0 fail, 92 GPU skipped.
-- Full `test:unit` on the committed tree: 2760 tests, 2138 pass, 0 fail (the rest are GPU skips).
+- Request 2 (voxel-collision prefix): supported.
+  - `clothSolidSourceFromScene` reads a `collision: "voxels"` boundary's patches as ordinary patches. Box fills
+    become lattice boxes with their authored friction, paint is ignored, and anything else fails explicitly. There
+    is no analytic stand-in and no node re-evaluation.
+  - Duck Net's `scene.ts` now puts the terrain fills first and publishes them as the boundary, with the shell
+    after it. The boundary has no bricks, and its dimensions are the lattice rounded up to multiples of 8
+    (80 x 32 x 40 for the 80 x 28 x 36 lattice).
+  - Regression: `verification/scenes.test.ts`, "the terrain fills are published as a voxel-collision boundary".
+    The prefix matches, the brick engine reads voxels rather than a field, the net reads the same fills with its
+    friction, and a cut after the boundary fails explicitly.
+- Request 1 (moving duck and pole assets through the body path, basket rim and base contact): open. It needs the
+  shared GPU sampled-rigid path; see "Duck model integration".
 
-## Resume list (after the reboot)
+## Resume list
 
-Landed (CPU-verified: `check:types` clean, `test:unit` 0 failures of mine):
-- 9c08dcb2: cloth coupling, plugins, probe.
-- This batch:
-  - kinematic authority (`RigidBodyState.kinematic`, CPU test `lib/cloth/coupling.test.ts`);
-  - the light-box GPU regression (written, unrun);
-  - the duck skin (shapes 11/12);
-  - three levels (`scene.ts`, `duck-net.generated.json`, tests `verification/scenes.test.ts`);
-  - registry;
-  - the `look.ts` seam;
-  - `solver.solidFriction`. Without it, the levels' net would have failed its contact build: the terrain fills had no
-    friction.
-
-1. Check the GPU is healthy (canary). Then run once, exclusively, and check `/usr/bin/log show` for 00000206:
-   `tests/cloth-external.test.ts` (5 tests, including the new light-box one; the frame table has 10 records and
-   `extBody`). Then run the probe:
-   `DUCK_NET_PROBE_ONLY=net DUCK_NET_PROBE_LOG=6 lib/games/duck-net/verification/net-coupling.test.ts`.
-2. Probe expectations:
-   - the dipped poles near 0.31;
-   - no duck ejection (`extBody`);
-   - the duck lifted above 0.45 at the end;
-   - no PARTICLES overflow.
-3. Play each level once (60-step probe first, then one round): the net's contact field builds over the fills; the
-   current carries ducks to the falls (about 0.08 m/s plus the jet; tune the spring speed if a round is too slow);
-   the plunge pool stays below the bed. Re-measure pools from `H.PEAK_PARTICLES` (`scene.ts` POOLS is an estimate:
-   particles 262144).
-4. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms; the net's
-   cloth added about 6.5 ms on a contended GPU before the abort; re-measure in timing mode).
-5. HUD / controls legend check in the app (NET_CONTROLS on the round card).
+1. Joint Newton step for dynamic bodies, as above. Gates: the light-box todo becomes a pass, and the probe runs
+   once, exclusively.
+2. Play each level once (60-step probe first, then one round). Re-measure pools from `H.PEAK_PARTICLES`; `scene.ts`
+   POOLS is an estimate of 262144 particles.
+3. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms).
+4. HUD and controls legend check in the app (NET_CONTROLS on the round card).
+5. Scenes request 1: the duck and pole assets through the body path, then basket contact.

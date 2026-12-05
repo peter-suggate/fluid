@@ -18,6 +18,8 @@ import { sceneClothCoupled } from '../../../cloth/coupling';
 import { CLOTH_CONTAINER_SHELL_FRICTION, clothSolidSourceForScene } from '../../../cloth/contact/scene-solids';
 import { clothSceneMovingSolids } from '../../../cloth/scene-contact';
 import { solidVoxelShellForScene } from '../../../core/scene-lattice';
+import { proceduralSolidField } from '../../../core/procedural-solid';
+import { brickBoundaryImage } from '../../../methods/narrow-band/brick-boundary.wgsl';
 import { rigidAppearanceSkin } from '../../../core/rigid-appearance';
 import { ROCK_DUCK_RENDER_SHAPE, RUBBER_DUCK_RENDER_SHAPE } from '../../../core/rubber-duck-render';
 import duckAsset from '../../../core/imported-assets/rubber-duck.generated.json';
@@ -62,6 +64,27 @@ test('the net meets the creek\'s banks and bed with its own friction; a cloth wi
     assert.equal(source.parts!.filter(p => p.mu === mu).length, scene.solidVoxels.length - shell, 'the terrain fills take the net\'s friction');
     assert.throws(() => clothSolidSourceForScene(scene, { band_m: 0.01 }), /no authored cloth friction/);
     assert.throws(() => clothSolidSourceForScene(scene, { band_m: 0.01, boxFriction_mu: -1 }), /non-negative/);
+  }
+});
+
+test('the terrain fills are published as a voxel-collision boundary the fluid and the net both collide with', () => {
+  for (const level of DUCK_NET_LEVELS) {
+    const scene = createDuckNetScene(level), b = scene.solidBoundary!;
+    const terrain = scene.solidVoxels.length - solidVoxelShellForScene(scene).length;
+    assert.equal(b.collision, 'voxels', 'the voxels collide; the boundary\'s field is drawn only');
+    assert.equal(b.patchCount, terrain, 'the prefix is exactly the authored terrain fills');
+    assert.deepEqual(b.bricks, []);
+    assert.ok(proceduralSolidField(scene), 'the prefix matches its patches (look.ts may replace the drawn bed)');
+    assert.equal(brickBoundaryImage(scene), undefined, 'the fluid collides with the voxels, not a field');
+    // The net reads the same voxels: the prefix's fills as lattice boxes with the net's friction, not an analytic stand-in.
+    const mu = scene.cloth![0]!.solver!.solidFriction!;
+    const source = clothSolidSourceForScene(scene, { band_m: 0.01, boxFriction_mu: mu });
+    assert.ok(source.parts!.every(p => p.kind === 'lattice-box'));
+    assert.equal(source.parts!.filter(p => p.mu === mu).length, b.patchCount);
+    // A cut into the bed after the boundary is a clear the net must not silently ignore.
+    const cut = { ...scene, solidVoxels: [...scene.solidVoxels, { operation: 'clear' as const, minimum: [10, 0, 10] as [number, number, number],
+      maximumExclusive: [12, 4, 12] as [number, number, number], materialId: 0 }] };
+    assert.throws(() => clothSolidSourceForScene(cut, { band_m: 0.01, boxFriction_mu: mu }), /solid edits under cloth are not supported/);
   }
 });
 

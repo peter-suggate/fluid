@@ -9,6 +9,9 @@
  *   - the patches of the scene's procedural bake (`solidBoundary`) are covered
  *     by the analytic solids the scene author sampled them from, as "sdf"
  *     parts; the build proves it by re-evaluating every stored boundary node;
+ *   - a boundary with `collision: "voxels"` collides with its voxels (its field
+ *     is drawn only), so its patches follow the rules here like any others: the
+ *     same cells the fluid collides with and the editor cuts;
  *   - a paint patch only recolours cells (no geometry, no friction): contact-neutral;
  *   - any other patch (a clear, a sculpted or round kind, a voxel
  *     block from an edit) fails explicitly: cloth contact does not follow
@@ -118,7 +121,8 @@ export function clothSolidSourceFromScene(scene: SceneDescription, authoring: Cl
   const origin = sceneLatticeOrigin_m(scene), dims = sceneLatticeDimensions(scene);
   const at = (c: readonly number[]): V3 => [origin[0] + c[0]! * h, origin[1] + c[1]! * h, origin[2] + c[2]! * h];
   const shell = solidVoxelShellForScene(scene), shellIds = new Set(shell.map(patchId));
-  const run = proceduralRun(scene, shell.length);
+  // A voxel-collision boundary's patches are the collision itself: no analytic stand-in, nothing to re-evaluate.
+  const run = scene.solidBoundary?.collision === "voxels" ? undefined : proceduralRun(scene, shell.length);
   const parts: ClothSolidPart[] = [];
   scene.solidVoxels.forEach((patch, i) => {
     const box = { lo: at(patch.minimum), hi: at(patch.maximumExclusive) };
