@@ -34,6 +34,29 @@
     y 0.328 at 5 s.
 
   Paddleboats with the patch: rc 0, healthy. `check:types` passes, and `test:unit` passes 2139 with 0 failures.
+- **3. Galleon on the GPU path: shape landed (b928bae3), Broadside swap held.** Shape `sampled-volume` (code 6,
+  render tag 13). Brick fluid boundary reads the packed distance grid; the three rasters draw `surfaceDistance`; host
+  mass, Box3D proxy, envelope, picking. Plane contact fixed for every shape: the reach is support(-n). Hand-over
+  note: side-session-notes `lane-b-galleon-gpu.md`.
+  - Gates, run on HEAD plus the 35 files: types clean; unit tests 2151 pass, 0 fail. GPU: fluid vs CPU worst 5.5e-7,
+    raster 0 disagreements, raster cut 0 changed outside the cut; rigid motor, assembly, cut, rounded-plate and
+    raster-capacity tests pass; box-hull gates pass; paddleboats healthy.
+  - R6 contact parity is now a tolerance, not bitwise. Any sampled branch in `pbBodyDistance` changes how the
+    closed-form distance compiles (bisected), and the 1/100-cell gradient amplifies that: at most 1.6e-4 cell and
+    4.1e-3 m/s. The bound is 1e-3 cell and 1 cm/s.
+  - Galleon probe (`galleon-flood.test.ts`, h 12.5 cm, uncommitted with the swap): intact rests at 0.9626 ±1.5 cm,
+    under 1.3°. Holed floods and settles about 10 cm lower, rolling up to 4.7°.
+    - It cannot sink: the oak alone displaces 1753 kg against 911 kg. Whether it should sink is a scene-owner
+      decision.
+    - It holds no steady list: the hold is one full-beam compartment, so the floodwater lies level.
+  - Swap held: the two-galleon arena runs a 229 ms frame p50 (draw 81, step 66) against 24 ms with box hulls.
+    Attribution is next (raster steps per ray, Box3D proxy cost on the CPU, fluid sampling, host).
+- **4. Arena fine band (uncommitted, narrow-band brick-census/bodies-stage).** A tile is held only where the body
+  mark reaches it, not by the stamp's loose brick bound, and no body holds a dry tile outside the band.
+  - Box arena: h tiles 2108 → 547, step p50 15.2 → 13.4 ms, whole frame 24.0 → 23.9 ms (draw 8–10 ms).
+  - Hand-over note: `lane-b-arena-fineband.md`.
+  - The frame remains over budget, with about 12 ms of the step from the two box hulls' body kernels (bodyCouple,
+    bodyStamp, pmgBody, lcRetireLong) against 2.9 ms without bodies.
 
 ## Galleon as a sampled-volume rigid shape (CPU side, 2026-12-05)
 
