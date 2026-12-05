@@ -8,8 +8,8 @@
 import data from "./canal-digger.generated.json";
 import { createEmptyScene } from "../../core/empty-scene";
 import type { SceneDescription, Vec3 } from "../../core/model";
-import { solidVoxelShellForScene } from "../../core/scene-lattice";
-import type { SolidWorldCoordinate, SolidWorldVoxelPatch } from "../../core/solid-world";
+import { sceneLatticeDimensions, solidVoxelShellForScene } from "../../core/scene-lattice";
+import { solidVoxelPatchesKey, type SolidWorldCoordinate, type SolidWorldVoxelPatch } from "../../core/solid-world";
 import { VOXEL_MATERIAL_IDS } from "../../core/voxel-scene";
 import type { EntityRecord } from "../../interaction/contracts";
 import { fluidGateKind, gameDocument, gameEntity, gameKitBundle, goalZoneKind, roundKind, volumeSensorKind } from "../kit";
@@ -58,6 +58,7 @@ const CANAL_POOLS: Record<CanalLevel, NonNullable<SceneDescription["fluid"]["bri
   2: { f: 468, c: 36, b: 16, k: 468, particles: 65536 },
   3: { f: 468, c: 36, b: 16, k: 468, particles: 65536 },
 };
+const ceil8 = (n: number) => Math.ceil(n / 8) * 8;
 export const CANAL_CONTROLS = "Left drag: Dig | Right drag: Build wall | Middle drag: Look";
 
 /** Terrain operations in the scene's voxel frame (cells from the container's -x, floor, -z corner). */
@@ -90,7 +91,16 @@ export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
       start_s: 0, end_s: round.durationS + 10, ramp_s: 0.5, enabled: true },
     brickPools: CANAL_POOLS[level] };
   delete scene.terrain;
-  scene.solidVoxels = [...solidVoxelShellForScene(scene), ...canalTerrainPatches(scene, authored.terrain)];
+  // The authored hillside leads the patches and is published as a voxel-collision boundary (the galleons' and Duck
+  // Net's rule): the fluid, the bodies and the digger meet these voxels and every dig cuts them, while the boundary
+  // lets look.ts draw the Blender finish over them in place of the voxel bed. The boundary's field is empty (no
+  // bricks); its dimensions are the lattice's rounded up to whole bricks of 8. The shell follows (it is found by its
+  // signature, not its place).
+  const terrain = canalTerrainPatches(scene, authored.terrain), cells = sceneLatticeDimensions(scene);
+  scene.solidVoxels = [...terrain, ...solidVoxelShellForScene(scene)];
+  scene.solidBoundary = { version: 1, dimensions: [ceil8(cells[0]!), ceil8(cells[1]!), ceil8(cells[2]!)],
+    cellSize_m: [source.cell_m, source.cell_m, source.cell_m], patchesKey: solidVoxelPatchesKey(terrain),
+    patchCount: terrain.length, collision: "voxels", bricks: [] };
   applyCanalLook(scene, level);
 
   const entities: EntityRecord[] = [

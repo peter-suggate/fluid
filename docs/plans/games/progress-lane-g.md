@@ -355,6 +355,21 @@ shader with "unresolved value 'undefinedu'", so no scene with a rigid body runs 
   (AGENTS.md hit-testing contract). Owner: the voxel editor (`lib/core/voxel-editor/surface.ts`).
 - Item 8 (`canal-digger.blend1`) is the coordinator's, with the user's OK: not touched.
 
+### Scenes agent requests (answered 2026-12-05 evening)
+
+- **Done: Canal Digger and Dam Keeper publish their authored terrain as a voxel-collision boundary prefix** (the
+  galleons' and Duck Net's rule, `scene.ts` of each). The terrain patches lead `solidVoxels` and the shell follows;
+  `solidBoundary` has `collision: "voxels"` and no bricks. look.ts already switches on it: it draws the collision
+  skins and sets `solidBoundarySurface: "scenery"`. The physics sees the same voxels as before. `sculpt-cut.test.ts`
+  now covers both scenes: a canal dig on the Blender-finished terrace and a rockery, and a Dam Keeper leak-sized box
+  clear through the masonry, each opening the drawn surface and the collision together, with save/load, undo
+  (canal), the untouched surfaces unchanged and a fill or patch closing it again.
+- **Blocked: the `garden-waterwheel`, `garden-boat` and `keeper-hessian-sandbag` meshes on their moving bodies.** A
+  body draws a mesh through lane B's `sampled-volume` body shape. That work is uncommitted in main and currently
+  breaks the GPU rigid-body solver's shader, and the three metadata files are untracked. I will wire them once
+  lane B lands the shape and the assets are committed. The wheel recipe keeps its two crossed collider slabs for
+  physics either way.
+
 ## Resume list after the reboot (lane G, consolidated 2026-12-05)
 
 1. Write the game sculpt-cut CPU regression described above. If it fails, fix the shared path, not the game.

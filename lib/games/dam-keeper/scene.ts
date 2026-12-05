@@ -9,7 +9,8 @@
 import data from "./dam-keeper.generated.json";
 import { createEmptyScene } from "../../core/empty-scene";
 import type { SceneDescription, Vec3 } from "../../core/model";
-import { solidVoxelShellForScene } from "../../core/scene-lattice";
+import { sceneLatticeDimensions, solidVoxelShellForScene } from "../../core/scene-lattice";
+import { solidVoxelPatchesKey } from "../../core/solid-world";
 import { VOXEL_MATERIAL_IDS } from "../../core/voxel-scene";
 import type { Connection, EntityRecord } from "../../interaction/contracts";
 import { fluidGateKind, gameDocument, gameEntity, gameKitBundle, roundKind, volumeSensorKind } from "../kit";
@@ -56,7 +57,15 @@ export function createDamKeeperScene(): SceneDescription {
     inflow: { center_m: v(m.inlet.center), radius_m: m.inlet.radius, length_m: 0.05, velocity_m_s: v(m.inlet.velocity),
       start_s: 0, end_s: ROUND_S + 10, ramp_s: 0.5, enabled: true } };
   delete scene.terrain;
-  scene.solidVoxels = [...solidVoxelShellForScene(scene), ...canalTerrainPatches(scene, source.terrain)];
+  // The authored valley and dam lead the patches and are published as a voxel-collision boundary (the galleons' and
+  // Duck Net's rule): the fluid, Bub and the sandbags meet these voxels and the leaks and patches edit them, while the
+  // boundary lets look.ts draw the masonry over them in place of the voxel bed (a leak clear cuts both). The boundary's
+  // field is empty; its dimensions are the lattice's rounded up to whole bricks of 8. The shell follows.
+  const terrain = canalTerrainPatches(scene, source.terrain), cells = sceneLatticeDimensions(scene), ceil8 = (n: number) => Math.ceil(n / 8) * 8;
+  scene.solidVoxels = [...terrain, ...solidVoxelShellForScene(scene)];
+  scene.solidBoundary = { version: 1, dimensions: [ceil8(cells[0]!), ceil8(cells[1]!), ceil8(cells[2]!)],
+    cellSize_m: [source.cell_m, source.cell_m, source.cell_m], patchesKey: solidVoxelPatchesKey(terrain),
+    patchCount: terrain.length, collision: "voxels", bricks: [] };
   applyDamLook(scene);
 
   const bagIds = m.sandbags.p.map((_, i) => `sandbag-${i + 1}`), [bx, by, bz] = m.sandbags.size;
