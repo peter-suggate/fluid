@@ -16,6 +16,7 @@ import { createEmptyScene } from '../lib/core/empty-scene';
 import { interactionCatalog } from '../lib/interaction/installed';
 import { interactionScene } from '../lib/interaction/adapters/scene';
 import { SceneInteractionHost } from '../lib/interaction/runtime/host';
+import { fluidStepResult } from '../lib/interaction/runtime/physics';
 import type { FluidExchange } from '../lib/interaction/contracts';
 const scene = createEmptyScene({ extents_m:{x:2,y:2,z:2},finestCellSize_m:.125 });
 scene.scenery=undefined;scene.systems={fluid:true};scene.container.fillFraction=.5;scene.fluid.initialCondition='tank-fill';scene.fluid.surfaceTension_N_m=0;scene.numerics.fixedDt_s=1/60;scene.numerics.maxDt_s=1/60;
@@ -47,7 +48,8 @@ if(coldNonce){
  };
 }
 const device=managedGPUDevice(raw,{requireWorkerRealm:false});
-const values=resolveMethodValues(method,'balanced',{...method.appDefaults,timeStep:'scene',rigidCoupling:'on'});
+// FLUID_INTERACTIVE_ENGINE: auto (default), brick or uniform.
+const values=resolveMethodValues(method,'balanced',{...method.appDefaults,timeStep:'scene',rigidCoupling:'on',...(process.env.FLUID_INTERACTIVE_ENGINE?{engine:process.env.FLUID_INTERACTIVE_ENGINE}:{})});
 const start=performance.now();
 console.log('Preparing coupled fluid pipelines');
 const manager=gpuCompilationManagerFor(device);
@@ -56,9 +58,10 @@ let solver;
 try { solver=await method.createSolverAsync!(device,interactionScene(scene),'balanced',values,undefined,p=>{if(p.phase==='warmup')console.log(p.label)}); }
 finally { clearInterval(progress); }
 const construction_ms=performance.now()-start;
+console.log(`Fluid engine: ${JSON.stringify(solver.info.nbEngine ?? 'n/a')}`);
 assert.ok(solver.advanceExternalRigidStep);const rows:{tick:number;ms:number;packets:readonly FluidExchange[]}[]=[];
 const host=new SceneInteractionHost(scene,{fluid:{step:async request=>{
- const t=performance.now(),packets=await solver.advanceExternalRigidStep!(request);
+ const t=performance.now(),packets=fluidStepResult(await solver.advanceExternalRigidStep!(request)).exchanges;
  rows.push({tick:request.tick,ms:performance.now()-t,packets});return packets;
 }}});
 try{await host.ready;console.log('Stepping native/GPU world');for(let i=0;i<30;i++){await host.advance(1/60);if(i%10===9)console.log(`Completed ${i+1} coupled ticks`);}

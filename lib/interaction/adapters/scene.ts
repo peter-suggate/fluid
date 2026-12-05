@@ -33,7 +33,7 @@ export function interactionScene(scene: SceneDescription): SceneDescription {
   // Unsupported content remains serializable/editable without passing an
   // unknown schema to physical shape constructors. The host owns the reason.
   let entities;
-  try { entities = interactionCatalog.planDocument(scene.interaction, ['box3d']).document.entities; }
+  try { entities = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities).document.entities; }
   catch { return retainDerivedScene(scene, { ...scene, rigidBodies: [...scene.rigidBodies] }); }
   const bodies = entities.flatMap(entity => entity.behaviors.flatMap(behavior => {
     const recipe = interactionRuntimes.find(f => f.type === behavior.type)?.body?.(entity);

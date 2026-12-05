@@ -50,6 +50,10 @@ import type { BrickStagesFactory } from "./brick-stages";
 import type { SceneDescription } from "../../core/model";
 import type { GPURigidBodyPick, GPURigidBodyPose } from "../../core/webgpu-rigid-body";
 import { BrickRigidBodies } from "./bodies-host";
+import { BrickVolumeProbe } from "./brick-volume-probe";
+import type { FluidStepRequest, FluidStepResult } from "../../interaction/runtime/physics";
+import type { FluidExchange } from "../../interaction/contracts";
+import { GPU_RIGID_EXCHANGE_BYTES } from "../../core/webgpu-eulerian";
 import { solidWorldForFluidLattice } from "../../core/solid-world";
 import { brickStaticCutBricks } from "./brick-static.wgsl";
 import { brickBoundaryChangedCells, brickBoundaryImage } from "./brick-boundary.wgsl";
@@ -361,6 +365,51 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     return true;
   }
 
+  private externalStepPending = false;
+  private volumeProbe?: Promise<BrickVolumeProbe>;
+
+  /**
+   * One fluid step with the bodies Box3D owns (lib/interaction): the uniform engine's advanceExternalRigidStep on the
+   * brick engine. The step is the ordinary one (advanceTo, then its presentation); the integrator does not run, and
+   * couple's exchange words for the roster come back (BrickRigidBodies.readExternal) to be applied once by each native
+   * body. The probes' liquid volumes are measured from the step's presentation. Couple writes no fluid velocity (the
+   * uniform exchange's words 7-11), so each packet's fluidVelocity_m_s is zero; nothing applies it.
+   */
+  async advanceExternalRigidStep(request: FluidStepRequest): Promise<FluidStepResult> {
+    if (!this.scene?.interaction?.entities.length) throw new Error("Brick engine: external body authority requires an interactive scene");
+    if (this.externalStepPending) throw new Error("External fluid step already pending");
+    const dt = this.options.setup.dt_s, submitted = this.info.submittedTime_s ?? 0;
+    if (Math.abs(request.dt_s - dt) > 1e-9 || Math.abs(request.time_s - submitted - dt) > 1e-7) throw new Error(`Fluid and interactive clocks disagree (step ${request.dt_s} s to ${request.time_s} s; the brick engine steps ${dt} s from ${submitted} s)`);
+    const rigid = this.rigidBodies;
+    if (request.bodies.length && !rigid) throw new Error("Brick engine: the interactive bodies were not in the scene the solver was built from");
+    if (rigid && !rigid.coupled) throw new Error("Interactive scenes require fluid/body coupling");
+    const probes = request.volumeProbes ?? [];
+    const probe = probes.length ? await (this.volumeProbe ??= BrickVolumeProbe.create(this.brickEngine, this.brickPresentation,
+      { origin_m: this.options.setup.origin_m, h_m: this.options.setup.h_m, cells: this.options.setup.presentCells ?? this.options.setup.lattice })) : undefined;
+    this.externalStepPending = true;
+    try {
+      if (!this.advanceTo(request.time_s, request.bodies)) throw new Error(this.info.simulationFailure ? `Brick engine: ${this.info.simulationFailure.message}` : "Fluid step was not admitted");
+      // The probe reads the presentation: a run that skips presenting (timing) still presents a step it measures.
+      if (probe && !this.presentEnabled) this.present();
+      const measured = probe ? probe.measure(probes.map(p => ({ min_m: [p.min_m.x, p.min_m.y, p.min_m.z], max_m: [p.max_m.x, p.max_m.y, p.max_m.z] }))) : Promise.resolve([]);
+      const words = rigid ? await rigid.readExternal() : new Int32Array(GPU_RIGID_EXCHANGE_BYTES / 4);
+      const volumes = await measured;
+      if (this.brickEngine.failure) throw new Error(`Brick engine: ${this.brickEngine.failure}`);
+      this.info.completedTime_s = Math.max(this.info.completedTime_s ?? 0, request.time_s);
+      const cell = this.options.setup.h_m ** 3;
+      const exchanges: FluidExchange[] = request.bodies.map((body, index) => {
+        const base = index * 12;
+        return { generation: request.generation, tick: request.tick, solidRevision: request.solidRevision,
+          bodyId: body.description.id, bodyGeneration: request.bodyGenerations?.[body.description.id] ?? request.generation,
+          linearImpulse_N_s: { x: words[base]! * 1e-6, y: words[base + 1]! * 1e-6, z: words[base + 2]! * 1e-6 },
+          angularImpulse_N_m_s: { x: words[base + 3]! * 1e-6, y: words[base + 4]! * 1e-6, z: words[base + 5]! * 1e-6 },
+          displacedVolume_m3: Math.max(0, words[base + 6]! / 65536 * cell),
+          fluidVelocity_m_s: { x: 0, y: 0, z: 0 }, policy: "pressure-traction" as const };
+      });
+      return { exchanges, ...(probes.length ? { volumes: Object.fromEntries(probes.map((p, i) => [p.id, volumes[i]!])) } : {}) };
+    } finally { this.externalStepPending = false; }
+  }
+
   async awaitFrameCompletion() {
     const t = this.info.submittedTime_s;
     await this.brickEngine.fence();
@@ -520,5 +569,5 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
   pickRigidBody(origin: RigidBodyState["position_m"], direction: RigidBodyState["position_m"]): Promise<GPURigidBodyPick | undefined> { return this.rigidBodies ? this.rigidBodies.system.pick(origin, direction) : Promise.resolve(undefined); }
   readRigidBodyPoses(): Promise<GPURigidBodyPose[] | undefined> { return this.rigidBodies ? this.rigidBodies.readPoses() : Promise.resolve(undefined); }
 
-  destroy() { this.destroyed = true; this.details.forEach(d => d.destroy()); this.skin?.destroy(); this.brickPresentation.destroy(); this.brickEngine.destroy(); this.rigidBodies?.destroy(); this.particleFrame.destroy(); this.noVolume.destroy(); }
+  destroy() { this.destroyed = true; void this.volumeProbe?.then(p => p.destroy(), () => undefined); this.details.forEach(d => d.destroy()); this.skin?.destroy(); this.brickPresentation.destroy(); this.brickEngine.destroy(); this.rigidBodies?.destroy(); this.particleFrame.destroy(); this.noVolume.destroy(); }
 }

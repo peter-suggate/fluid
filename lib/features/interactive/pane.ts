@@ -11,6 +11,7 @@ import type {
   InteractionHost,
   InteractionView,
   JsonObject,
+  PointerSample,
   Transform,
 } from "../../interaction";
 import { placementTransform, snapSurfaceHit, type SurfaceHit } from "./geometry";
@@ -95,6 +96,7 @@ export class InteractionPane {
   private sequence = 0;
   private readonly prefix = `ui:${Math.random().toString(36).slice(2, 8)}`;
   private lastAim?: { origin: Vec3; direction: Vec3; generation: number };
+  private lastPointer?: { key: string; generation: number };
   private readonly unsubscribe: () => void;
   /** Requests in flight; `busy` is this count, so one finishing cannot clear another's. */
   private inFlight = 0;
@@ -136,7 +138,7 @@ export class InteractionPane {
   private rebind(view: InteractionView, before: InteractionView): UnsequencedSample[] {
     const dropped = (before.running && !view.running) || view.generation !== before.generation
       || (before.controlledEntityId !== undefined && view.controlledEntityId !== before.controlledEntityId);
-    if (view.generation !== before.generation) this.lastAim = undefined;
+    if (view.generation !== before.generation) { this.lastAim = undefined; this.lastPointer = undefined; }
     const releases = dropped ? this.router.clear() : [];
     this.router.update(view);
     // A release for an action the host already dropped is harmless; one it still holds is required.
@@ -363,6 +365,15 @@ export class InteractionPane {
     if (last && last.generation === view.generation && near(last.origin, origin_m, AIM_EPSILON) && near(last.direction, direction, AIM_EPSILON)) return;
     this.lastAim = { origin: origin_m, direction, generation: view.generation };
     void this.send({ kind: "aim", origin_m, direction }, { quiet: true });
+  }
+
+  /** The pointer and the visible surface under it, for behaviors that aim at the world (PointerSample); sent on change. */
+  pointer(sample: PointerSample | null) {
+    const view = this.binding.host.getView();
+    const key = JSON.stringify(sample);
+    if (this.lastPointer && this.lastPointer.generation === view.generation && this.lastPointer.key === key) return;
+    this.lastPointer = { key, generation: view.generation };
+    void this.send({ kind: "pointer", pointer: sample }, { quiet: true });
   }
 
   /** Sequence and dispatch. Refusals are quiet: input that lost its target is not an error to shout about. */

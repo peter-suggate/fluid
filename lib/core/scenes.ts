@@ -55,6 +55,7 @@ import { CHURNING_TANK_SCENE_ID, createChurningTankScene } from "./churning-tank
 import { NBFLIP_STAIR_CUBE_ID, createNbflipStairCube, nbflipStairCubeCamera } from "./nbflip-stair-cube-scene";
 import { createStationaryBowlScene } from "./stationary-bowl-scene";
 import { HERO_GARDEN_BLENDER_ID, createHeroGardenBlenderScene, heroGardenBlenderCamera } from "./hero-garden-blender-scene";
+import { gameScenes } from "../games/registry";
 import { BACKYARD_POOL_DRIFT_ID, BACKYARD_POOL_PARTY_ID, POOL_PARTY_CELL_M, POOL_PARTY_INTERACTIVE_CELL_M, backyardPoolPartyCamera, createBackyardPoolDriftScene, createBackyardPoolPartyScene } from "./backyard-pool-party-scene";
 import { FOREST_WATERFALL_ID, createForestWaterfallScene, forestWaterfallCamera } from "./forest-waterfall-scene";
 import { ALPINE_LAKE_SCENE_ID, createAlpineLakeScene, alpineLakeCamera } from "./alpine-lake-scene";
@@ -2813,6 +2814,8 @@ export const SCENE_CATALOG: readonly SceneDefinition[] = Object.freeze([
     build: createMidairCornerDropScene,
     camera: { distance_m: 3, target_m: { x: 0, y: 0.6, z: 0 } },
   }),
+  // Installed game bundles' scenes (lib/games/registry.ts), validated like every other definition.
+  ...gameScenes.map(definition => defineScene(definition)),
 ]);
 
 /**

@@ -14,7 +14,7 @@ import { svoDerivedRadianceRequired } from "../svo/features/lighting-visibility/
 import { sceneRenderTuning } from "./scene-render-profile";
 import { BUB_RENDER_SHAPE, robotRenderExtent, robotRenderRadius } from '../interaction/features/robot/render';
 import { interactionScene } from "../interaction/adapters/scene";
-import type { FluidStepRequest } from "../interaction/runtime/physics";
+import type { FluidStepRequest, FluidStepResult } from "../interaction/runtime/physics";
 import type { FluidExchange } from "../interaction/contracts";
 import { proceduralSolidKey } from "./procedural-solid";
 import { layerOpacity, legacyVisualLayers, particleLayerShown, particleView, sliceLayersShown, withParticleDisplay, type ParticleDisplay, type VisualLayerState } from "./visual-layers";
@@ -2675,7 +2675,7 @@ export class FluidLabRenderer {
   };
 
   private currentInteractionScene = false;
-  async advanceInteractionFluid(request: FluidStepRequest): Promise<readonly FluidExchange[]> {
+  async advanceInteractionFluid(request: FluidStepRequest): Promise<readonly FluidExchange[] | FluidStepResult> {
     const fluid = this.gpuFluid;
     if (!fluid?.advanceExternalRigidStep || fluid.simulationReady === false) throw new Error("The active fluid method has no ready interactive coupling adapter");
     // These are exactly the two poses supplied to the two fluid fields. The

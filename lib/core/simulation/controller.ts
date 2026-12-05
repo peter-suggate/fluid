@@ -7,6 +7,7 @@ import { GPU_RIGID_BODY_CAPACITY } from "../rigid-capacity";
 import { sceneRenderTuning } from "../scene-render-profile";
 import { SceneInteractionHost } from "../../interaction/runtime/host";
 import type { InteractionFluidDriver } from "../../interaction/runtime/physics";
+import { interactionCapabilityBindings } from "./interaction-capabilities";
 import { sceneEqualExcept } from "../scene-comparison";
 import { methodConfigurationImpact } from "../method-lifecycle";
 import { validateMethodConfiguration } from "../stores/method-store";
@@ -391,8 +392,23 @@ export class SimulationController {
     const runtime = this.runtime(paneId), session = this.session(paneId);
     if (runtime.interaction) return runtime.interaction;
     runtime.interactionScene = session.scene.getState().scene;
+    const capabilities = interactionCapabilityBindings({
+      scene: () => session.scene.getState().scene,
+      publishSolid: (label, base, patches) => {
+        if (!runtime.acceptLiveSolidEdit) return Promise.reject(new Error("this pane takes no live solid edit yet"));
+        const tool = sessionToolHost(session, runtime.acceptLiveSolidEdit);
+        tool.begin(label);
+        return publishSolidPatches(tool, base, patches);
+      },
+      applyRuntimeControl: patch => this.applyRuntimeControl(patch, paneId),
+      fluid: () => this.runtime(paneId).interactionFluid,
+      revert: () => { this.revertScene(paneId); },
+      open: sceneId => this.loadPreset(sceneId, paneId),
+      sceneExists: sceneId => findSceneDefinition(sceneId) !== undefined,
+      fail: reason => { this.setRunState("paused"); session.runtime.getState().setNotice(reason, "warn"); },
+    });
     const host = new SceneInteractionHost(runtime.interactionScene, {
-      fluid: runtime.interactionFluid,
+      fluid: runtime.interactionFluid, capabilities,
       transport: action => action === 'reset' ? this.resetAll() : this.setRunState(action === 'play' ? 'running' : 'paused'),
       published: bodies => { runtime.bodies = bodies; this.publishBodies(undefined, paneId); },
       commitScene: (scene, label, impact) => {

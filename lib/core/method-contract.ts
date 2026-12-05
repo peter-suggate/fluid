@@ -1,5 +1,5 @@
 import type { SpatialCostSnapshot } from "./spatial-performance";
-import type { FluidStepRequest } from "../interaction/runtime/physics";
+import type { FluidStepRequest, FluidStepResult } from "../interaction/runtime/physics";
 import type { FluidExchange } from "../interaction/contracts";
 import type { LiveFluidEdit, LiveFluidEditResult } from "./live-fluid-edit";
 import { normalizeControlNumber, type ControlMetadata } from "../framework/controls";
@@ -394,7 +394,7 @@ export interface GPUSolverInstance {
   /** Transient per-pane detail input (focus); latest revision wins at the next accepted frame. Never persisted. */
   applyDetailInput?(input: SolverDetailInput): void;
   /** Serialized fluid interval with externally owned rigid motion. */
-  advanceExternalRigidStep?(request: FluidStepRequest): Promise<readonly FluidExchange[]>;
+  advanceExternalRigidStep?(request: FluidStepRequest): Promise<readonly FluidExchange[] | FluidStepResult>;
   advanceTo(time_s: number, bodies: RigidBodyState[]): boolean;
   /** Host-only timing snapshot; never fences or maps simulation buffers. */
   readPerformanceTraceSnapshot?(): Pick<GPUEulerianInfo,

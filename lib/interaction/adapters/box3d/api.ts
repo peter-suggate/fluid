@@ -22,6 +22,7 @@ export interface B3Ray { hit: boolean; point?: Vec3; normal?: Vec3; fraction?: n
 export interface B3World extends B3Handle {
   destroy(): void; step(dt: number, substeps: number): void;
   createMotorJoint(a: B3Body, b: B3Body, options: Record<string, unknown>): B3Joint;
+  createRevoluteJoint(a: B3Body, b: B3Body, options: Record<string, unknown>): B3Joint;
   createBody(options: Record<string, unknown>): B3Body;
   castRayClosest(origin: Vec3, translation: Vec3, filter: Record<string, unknown>): B3Ray;
   getSensorEvents(): { begin: { sensorUserData: number; visitorUserData: number }[]; end: { sensorUserData: number | null; visitorUserData: number | null }[] };

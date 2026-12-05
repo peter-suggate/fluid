@@ -1,7 +1,7 @@
 import {publishSceneRigidSurfaces} from './rigid-surface';
 import { publishSceneClothSurfaces, clearSceneClothSurfaces } from "../cloth/scene-geometry";
 import type { ClothGrab, ClothSurfacePublication } from "../cloth/types";
-import type { FluidStepRequest } from "../interaction/runtime/physics";
+import type { FluidStepRequest, FluidStepResult } from "../interaction/runtime/physics";
 import type { FluidExchange } from "../interaction/contracts";
 import { meshAssetDistanceFieldReady, registerMeshAssetDistanceField, sceneMeshAssetIds } from "./imported-assets/asset-library";
 import type { MeshVolumeDistanceField } from "./imported-assets/mesh-volume";
@@ -153,7 +153,7 @@ export type WebGPURenderWorkerResponse =
   | { type: "solid-edit-validated"; requestId: number }
   /** `staged` is whether the display now shows the proposal; false leaves it on the resident document. */
   | { type: "solid-edit-previewed"; previewId: number; staged: boolean }
-  | { type: "interaction-fluid-result"; requestId: number; result: readonly FluidExchange[] }
+  | { type: "interaction-fluid-result"; requestId: number; result: readonly FluidExchange[] | FluidStepResult }
   | { type: "fluid-edit-result"; requestId: number; result: LiveFluidEditResult }
   | { type: "inject-result"; requestId: number; taken: boolean }
   | { type: "shutdown-complete"; requestId: number }
@@ -452,7 +452,7 @@ export class WebGPURenderWorkerClient {
       ...(queued.patches && { patches: queued.patches }) });
   }
 
-  advanceInteractionFluid(step: FluidStepRequest): Promise<readonly FluidExchange[]> {
+  advanceInteractionFluid(step: FluidStepRequest): Promise<readonly FluidExchange[] | FluidStepResult> {
     return this.request({ type: "interaction-fluid-step", requestId: this.nextRequestId(), step });
   }
 

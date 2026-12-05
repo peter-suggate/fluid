@@ -88,6 +88,10 @@ export class BrickRigidBodies implements BrickBodiesBinding {
   /** Optional: a buffer (COPY_DST, at least GPU_RIGID_EXCHANGE_BYTES) the exchange is copied into each step before the
    * integrator, for observers (tools/nbflip-rigid-gates.ts). Never set on the app's path. */
   tap?: GPUBuffer;
+  /** Interactive scenes (scene.interaction has entities): Box3D owns the bodies (lib/interaction), so integrate() never
+   * runs the GPU integrator. It copies couple's exchange here instead, for advanceExternal's map, then clears it: the
+   * same words the uniform engine's advanceExternalRigidStep reads (its exchangeRead), applied once by the native body. */
+  private readonly external?: GPUBuffer;
 
   private roster: readonly RigidBodyState[];
   private readonly motion = new UniformPrescribedSolidMotion();
@@ -107,6 +111,7 @@ export class BrickRigidBodies implements BrickBodiesBinding {
     this.frame_m = options.frame_m; this.h_m = options.h_m; this.density_kg_m3 = options.density_kg_m3;
     this.openTop = scene.container.top !== "closed";
     this.coupling = options.coupling !== false;
+    if (scene.interaction?.entities.length) this.external = device.createBuffer({ label: "nb-brick.rigid exchange read", size: GPU_RIGID_EXCHANGE_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     this.exchange = device.createBuffer({ label: "nb-brick.rigid exchange", size: GPU_RIGID_EXCHANGE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.cuts = device.createBuffer({ label: "nb-brick.body cuts", size: 16 * RIGID_BODY_CUT_ATLAS_WIDTH, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     // The old host's construction, less the procedural (sculpt) collision source: the scene adapter refuses scenes that
@@ -181,10 +186,23 @@ export class BrickRigidBodies implements BrickBodiesBinding {
     timed?.begin();
     const encoder = timed ? timed.instrument(raw) : raw;
     if (this.tap) encoder.copyBufferToBuffer(this.exchange, 0, this.tap, 0, GPU_RIGID_EXCHANGE_BYTES);
-    this.system.encode(encoder, this.options.dt_s, h * h * h, 1, h);
+    if (this.external) encoder.copyBufferToBuffer(this.exchange, 0, this.external, 0, GPU_RIGID_EXCHANGE_BYTES);
+    else this.system.encode(encoder, this.options.dt_s, h * h * h, 1, h);
     if (timed) { timed.completePhase(encoder, BRICK_PHASE.rigid); timed.resolve(raw); }
     encoder.clearBuffer(this.exchange);
     return raw.finish();
+  }
+
+  /** Whether couple runs (the method's rigidCoupling): an interactive scene needs it, as the uniform engine's does. */
+  get coupled(): boolean { return this.coupling; }
+
+  /** An interactive step's exchange words, after the step that copied them (integrate) was submitted: GPU_RIGID_EXCHANGE_WORDS
+   * i32 a body, in roster order. Zero words with no body (integrate encodes nothing then). */
+  async readExternal(): Promise<Int32Array> {
+    if (!this.external) throw new Error("Brick rigid bodies: only an interactive scene's bodies are read back each step");
+    if (this.header.count === 0) return new Int32Array(GPU_RIGID_EXCHANGE_BYTES / 4);
+    await this.external.mapAsync(GPUMapMode.READ);
+    try { return new Int32Array(this.external.getMappedRange().slice(0)); } finally { this.external.unmap(); }
   }
 
   /** The setBodyCuts cache (uniform-mixed-solid.wgsl.ts:458-468): the atlas only when the signed cut list changes. */
@@ -226,5 +244,5 @@ export class BrickRigidBodies implements BrickBodiesBinding {
     this.device.queue.writeBuffer(this.boundary, 4, image);
   }
 
-  destroy() { this.system.destroy(); this.exchange.destroy(); this.cuts.destroy(); this.terrain.destroy(); this.boundary?.destroy(); }
+  destroy() { this.system.destroy(); this.exchange.destroy(); this.external?.destroy(); this.cuts.destroy(); this.terrain.destroy(); this.boundary?.destroy(); }
 }

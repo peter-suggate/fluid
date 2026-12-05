@@ -216,7 +216,7 @@ export class GPUViewportSession implements GPUViewportLifecycle {
     });
     this.detach.push(simulation.attachInteractionFluid(paneId,
       createInteractionFluidDriver(session.diagnostics, request => this.renderer.advanceInteractionFluid(request),
-        () => session.runtime.getState().simulationEpoch)));
+        () => session.runtime.getState().simulationEpoch, edit => this.renderer.editFluid(edit))));
     this.syncRunState(session.runtime.getState().runState);
     this.detach.push(session.runtime.subscribe((state, previous) => {
       if (state.simulationEpoch !== previous.simulationEpoch) {

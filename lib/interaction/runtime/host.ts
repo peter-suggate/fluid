@@ -1,16 +1,19 @@
 import type { SceneDescription, Vec3 } from '../../core/model';
 import type { RigidBodyState } from '../../core/rigid-body';
 import { interactionCatalog, interactionRuntimes } from '../installed';
-import type { ActionSample, BehaviorEvent, BehaviorRuntime, CommandEnvelope, CommandResult, InteractionDocument, InteractionHost, InteractionPlan, InteractionPhase, InteractionView, PhysicsCommand, WorldSnapshot } from '../contracts';
+import type { ActionSample, BehaviorEvent, BehaviorRecord, BehaviorRuntime, CommandEnvelope, CommandResult, EntityRecord, InteractionDocument, InteractionHost, InteractionPlan, InteractionPhase, InteractionView, JsonValue, PhysicsCommand, PointerSample, Publication, WorldSnapshot } from '../contracts';
 import { Box3DWorld } from '../adapters/box3d/world';
 import { configurationImpact, duplicateEntities } from '../authoring';
 import type { UpdateImpact } from '../../framework/composition';
-import { EMPTY_INTERACTIONS, type InteractionFluidDriver, type SensorContact } from './physics';
+import { EMPTY_INTERACTIONS, fluidStepResult, type FluidVolumeProbe, type InteractionFluidDriver, type SensorContact } from './physics';
+import { BOX3D_CAPABILITY, FLUID_VOLUME_CAPABILITY, KIT_CAPABILITY_COMMANDS, fluidVolumeCommand, type HostCapabilityBindings } from './capabilities';
 export interface InteractionHostOptions {
   commitScene?(scene: SceneDescription, label: string, impact: UpdateImpact): void;
   transport?(action: 'play' | 'pause' | 'reset'): void;
   published?(bodies: RigidBodyState[], snapshot: WorldSnapshot): void;
   fluid?: InteractionFluidDriver;
+  /** Host capability plugins this host's owner binds (capabilities.ts): solid-edit, fluid-source, scene, ... */
+  capabilities?: HostCapabilityBindings;
 }
 const copy = <T>(value: T): T => structuredClone(value);
 /** The context is what the run state says it is, never a separate write a failure path can forget. */
@@ -37,6 +40,10 @@ export class SceneInteractionHost implements InteractionHost {
   private revision = 0;
   private generation = 0;
   private solidRevision = 0;
+  private pointer?: PointerSample;
+  private publications = new Map<string, Publication>();
+  /** fluid-volume results by behavior key (entity/behavior), from the last fluid step that measured them. */
+  private volumes = new Map<string, Record<string, number>>();
   readonly ready: Promise<void>;
   constructor(private scene: SceneDescription, private options: InteractionHostOptions = {}) {
     this.view = { generation: 0, documentRevision: 0, document: scene.interaction ?? EMPTY_INTERACTIONS, readiness: { state: 'preparing', reasons: [] }, running: false, context: 'edit', controlCandidates: [] };
@@ -63,7 +70,7 @@ export class SceneInteractionHost implements InteractionHost {
     this.tail = task.catch(() => undefined); return task;
   }
   private async build(scene: SceneDescription, generation: number) {
-    const plan = interactionCatalog.planDocument(scene.interaction ?? EMPTY_INTERACTIONS, ['box3d']);
+    const plan = interactionCatalog.planDocument(scene.interaction ?? EMPTY_INTERACTIONS, this.hostCapabilities(scene));
     const runtimes = new Map<string, BehaviorRuntime>();
     const entities = plan.document.entities.flatMap(entity => {
       const bodyFactories = entity.behaviors.map(b => interactionRuntimes.find(f => f.type === b.type)).filter(f => f?.body);
@@ -81,11 +88,16 @@ export class SceneInteractionHost implements InteractionHost {
       return { plan, world, runtimes };
     } catch (error) { world?.destroy(); for (const runtime of runtimes.values()) runtime.dispose(); throw error; }
   }
+  /** What this host offers plans (capabilities.ts): Box3D always, fluid-volume while the fluid runs, and the bound ones. */
+  hostCapabilities(scene: SceneDescription = this.scene): string[] {
+    return [BOX3D_CAPABILITY, ...(scene.systems?.fluid !== false ? [FLUID_VOLUME_CAPABILITY] : []), ...Object.keys(this.options.capabilities ?? {})];
+  }
   private adopt(scene: SceneDescription, built: Awaited<ReturnType<SceneInteractionHost["build"]>>) {
     this.world?.destroy(); for (const r of this.runtimes.values()) r.dispose();
     this.world = built.world; this.runtimes = built.runtimes; this.plan = built.plan; this.scene = scene;
     this.generation++; this.solidRevision++; this.commandIds.clear(); this.lastSequence = -1; this.clearInput(); this.events = []; this.sensors = [];
-    this.publish({ generation: this.generation, document: built.plan.document, snapshot: undefined, documentRevision: this.revision, readiness: { state: 'preparing', reasons: [] }, running: false, controlledEntityId: undefined,
+    this.publications.clear(); this.volumes.clear(); this.pointer = undefined;
+    this.publish({ publications: [], generation: this.generation, document: built.plan.document, snapshot: undefined, documentRevision: this.revision, readiness: { state: 'preparing', reasons: [] }, running: false, controlledEntityId: undefined,
       controlCandidates: built.plan.document.entities.filter(e => e.behaviors.some(b => interactionCatalog.behaviorType(b.type)?.provides?.includes("controllable"))).map(e => ({ entityId: e.id, availability: { available: true as const } })), target: undefined });
     this.updateReadiness(); this.publishSnapshot(0, 0);
   }
@@ -153,6 +165,11 @@ export class SceneInteractionHost implements InteractionHost {
   releaseInput(): Promise<void> {
     return this.enqueue(() => this.releaseControl()).catch(() => undefined);
   }
+  /** A "game" scoped action (a round's start) is driven whoever is controlled. */
+  private gameAction(sample: Pick<ActionSample, 'entityId' | 'behaviorId' | 'actionId'>): boolean {
+    const behavior = this.view.document.entities.find(e => e.id === sample.entityId)?.behaviors.find(b => b.id === sample.behaviorId);
+    return Boolean(behavior && interactionCatalog.behaviorType(behavior.type)?.actions?.some(a => a.id === sample.actionId && a.scope === 'game'));
+  }
   private releaseControl() { this.clearInput(); this.publish({ controlledEntityId: undefined, target: undefined }); }
   validateSolidEdit(scene: SceneDescription) { this.world?.validateSolidEdit(scene); }
   replaceScene(scene: SceneDescription, reset = false): Promise<void> {
@@ -198,13 +215,21 @@ export class SceneInteractionHost implements InteractionHost {
           const entity = this.view.document.entities.find(e => e.id === hit?.entityId);
           const actions = entity?.behaviors.filter(b => !interactionCatalog.behaviorType(b.type)?.provides?.includes('controllable')).flatMap(b => (interactionCatalog.behaviorType(b.type)?.actions ?? []).filter(a => a.kind === 'button').map(a => ({ behaviorId: b.id, actionId: a.id, label: a.label, availability: { available: true as const } }))) ?? [];
           this.publish({ target: entity && actions.length ? { entityId: entity.id, actions } : undefined });
+        } else if (command.kind === 'pointer') {
+          const p = command.pointer;
+          if (p) {
+            const finite = (v: Vec3) => [v.x, v.y, v.z].every(Number.isFinite);
+            if (!finite(p.origin_m) || !finite(p.direction) || Math.abs(Math.hypot(p.direction.x, p.direction.y, p.direction.z) - 1) > 1e-5) throw new Error('Pointer needs a finite origin and unit direction');
+            if (p.hit && (!finite(p.hit.point_m) || !finite(p.hit.normal) || !(p.hit.distance_m >= 0))) throw new Error('Pointer hit needs a finite point, normal and distance');
+          }
+          this.pointer = p ? copy(p) : undefined;
         } else if (command.kind === 'action') {
           const sample = command.action;
           if (!this.view.running) throw new Error('Simulation is paused');
           interactionCatalog.validateAction(this.view.document, sample);
           if (sample.sequence <= this.lastSequence) throw new Error('Stale input sequence');
           const neutral = sample.value === false || sample.value === 0 || Array.isArray(sample.value) && sample.value.every(n => n === 0);
-          if (!neutral && sample.entityId !== this.view.controlledEntityId && !(this.view.target?.entityId === sample.entityId && this.view.target.actions.some(a => a.actionId === sample.actionId && a.behaviorId === sample.behaviorId))) throw new Error('Input target is not controlled or in reach');
+          if (!neutral && !this.gameAction(sample) && sample.entityId !== this.view.controlledEntityId && !(this.view.target?.entityId === sample.entityId && this.view.target.actions.some(a => a.actionId === sample.actionId && a.behaviorId === sample.behaviorId))) throw new Error('Input target is not controlled or in reach');
           this.lastSequence = sample.sequence;
           const key = `${sample.entityId}/${sample.behaviorId}/${sample.actionId}`;
           this.held.set(key, { ...copy(sample), edge: undefined });
@@ -237,7 +262,7 @@ export class SceneInteractionHost implements InteractionHost {
             this.options.published?.([],{generation:this.generation,tick:0,solidRevision:this.solidRevision,time_s:0,bodies:[]});
             return {accepted:true,documentRevision:this.revision,impact:'reset'};
           }
-          const nextPlan=interactionCatalog.planDocument(inspection.document, ['box3d']);
+          const nextPlan=interactionCatalog.planDocument(inspection.document, this.hostCapabilities(this.scene));
           const validated = nextPlan.document;
           const scene = { ...this.scene, interaction: validated };
           if(command.kind==='configure'){
@@ -300,18 +325,52 @@ export class SceneInteractionHost implements InteractionHost {
       // Revalidate ordinary use actions at the admitted tick. A grab's joint
       // owns its continuation after acquisition until release/focus loss.
       const reachable = world.ray(this.origin, this.direction, 3)?.entityId;
-      const actions = [...this.held.values(), ...this.edges].filter(a => a.edge === 'released' || a.entityId === this.view.controlledEntityId || a.entityId === reachable ||
+      const actions = [...this.held.values(), ...this.edges].filter(a => a.edge === 'released' || a.entityId === this.view.controlledEntityId || a.entityId === reachable || this.gameAction(a) ||
         this.view.document.entities.find(e => e.id === a.entityId)?.behaviors.some(b => b.id === a.behaviorId && interactionCatalog.behaviorType(b.type)?.provides?.includes('grabbable')));
       this.edges = [];
-      const commands: PhysicsCommand[] = [], outgoing: BehaviorEvent[] = [];
+      const commands: PhysicsCommand[] = [], outgoing: BehaviorEvent[] = [], hostCommands: { capability: string; command: string; payload: JsonValue }[] = [];
+      const probes: FluidVolumeProbe[] = [], probeOwners = new Map<string, { key: string; id: string }>();
+      let published = false, stepped = false;
+      const enqueueFrom = (entity: EntityRecord, behavior: BehaviorRecord, c: PhysicsCommand) => {
+        if (c.kind !== 'host') { commands.push(c); return; }
+        if (!interactionCatalog.behaviorType(behavior.type)?.requiresHost?.includes(c.capability)) throw new Error(`Behavior ${behavior.type} did not declare host capability ${c.capability}`);
+        if (!this.hostCapabilities().includes(c.capability)) throw new Error(`Missing host capability: ${c.capability}`);
+        const validate = KIT_CAPABILITY_COMMANDS[c.capability];
+        if (validate) validate(c.command, c.payload);
+        if (c.capability === FLUID_VOLUME_CAPABILITY) {
+          if (stepped) throw new Error('Host capability fluid-volume: probes are requested before physics (intent or before-physics)');
+          const probe = fluidVolumeCommand(c.command, c.payload), key = `${entity.id}/${behavior.id}`, id = `${key}/${probe.id}`;
+          if (probeOwners.has(id)) throw new Error(`Host capability fluid-volume: probe ${probe.id} requested twice in one tick`);
+          probeOwners.set(id, { key, id: probe.id }); probes.push({ id, min_m: probe.min_m, max_m: probe.max_m });
+          return;
+        }
+        hostCommands.push({ capability: c.capability, command: c.command, payload: copy(c.payload) });
+      };
+      const flushHost = () => {
+        for (const c of hostCommands.splice(0)) {
+          const binding = this.options.capabilities?.[c.capability];
+          if (!binding) throw new Error(`Missing host capability: ${c.capability}`);
+          binding.execute(c.command, c.payload);
+        }
+      };
       const run = (phase: InteractionPhase) => {
         for (const step of this.plan!.phases[phase]) {
           const entity = this.plan!.document.entities.find(e => e.id === step.entityId)!;
           const behavior = entity.behaviors.find(b => b.id === step.behaviorId)!;
-          this.runtimes.get(`${entity.id}/${behavior.id}`)!.tick(phase, { ...identity, dt_s, entity, behavior, viewDirection: this.direction, viewOrigin_m: this.origin,
+          const key = `${entity.id}/${behavior.id}`, volumes = this.volumes.get(key);
+          this.runtimes.get(key)!.tick(phase, { ...identity, dt_s, entity, behavior, viewDirection: this.direction, viewOrigin_m: this.origin,
             input: { ...identity, actions }, snapshot: this.view.snapshot!, sensors: this.sensors,
+            ...(this.pointer ? { pointer: this.pointer } : {}),
+            ...(volumes ? { observations: { [FLUID_VOLUME_CAPABILITY]: volumes } } : {}),
             events: this.events.filter(event => event.target.entity === entity.id && event.target.behavior === behavior.id),
-            enqueue: c => commands.push(c), emit: (portId, value) => {
+            enqueue: c => enqueueFrom(entity, behavior, c),
+            publish: (portId, value) => {
+              const port = interactionCatalog.behaviorType(behavior.type)?.outputs?.find(p => p.id === portId);
+              if (!port) throw new Error('Undeclared behavior output');
+              this.publications.set(`${key}/${portId}`, { entityId: entity.id, behaviorId: behavior.id, port: portId, representation: port.representation, value: copy(value) });
+              published = true;
+            },
+            emit: (portId, value) => {
               if (!interactionCatalog.behaviorType(behavior.type)?.outputs?.some(p => p.id === portId)) throw new Error('Undeclared behavior output');
               for (const connection of this.plan!.document.connections) if (connection.source.entity === entity.id && connection.source.behavior === behavior.id && connection.source.port === portId) outgoing.push({ ...identity, connectionId: connection.id, source: connection.source, target: connection.target, value: copy(value) });
             } });
@@ -319,14 +378,26 @@ export class SceneInteractionHost implements InteractionHost {
       };
       try {
         world.ensureCoverage();
-        run('intent'); run('before-physics'); for (const command of commands) world.command(command, dt_s); commands.length = 0;
+        run('intent'); run('before-physics'); for (const command of commands) world.command(command, dt_s); commands.length = 0; flushHost();
         if (this.scene.systems?.fluid !== false) {
-          const exchange = await this.options.fluid!.step({ ...identity, time_s, dt_s, bodies: world.renderBodies(), bodyGenerations:world.fluidBodyGenerations() });
-          world.applyFluid(exchange, identity);
+          const result = fluidStepResult(await this.options.fluid!.step({ ...identity, time_s, dt_s, bodies: world.renderBodies(), bodyGenerations:world.fluidBodyGenerations(), ...(probes.length ? { volumeProbes: probes } : {}) }));
+          world.applyFluid(result.exchanges, identity);
+          if (probes.length) {
+            const measured = new Map<string, Record<string, number>>();
+            for (const probe of probes) {
+              const volume = result.volumes?.[probe.id], owner = probeOwners.get(probe.id)!;
+              if (!(typeof volume === 'number' && Number.isFinite(volume) && volume >= 0)) throw new Error(`Fluid step did not measure fluid-volume probe ${owner.id}`);
+              measured.set(owner.key, { ...measured.get(owner.key), [owner.id]: volume });
+            }
+            for (const [key, volumes] of measured) this.volumes.set(key, volumes);
+          }
         }
+        stepped = true;
         this.sensors = world.step(dt_s); this.publishSnapshot(tick, time_s); run('after-physics');
         if (commands.length) throw new Error('Physics commands must be submitted before physics');
+        flushHost();
         this.events = outgoing;
+        if (published) this.publish({ publications: [...this.publications.values()] });
       } catch (error) { this.halt({ state: 'failed', reasons: [error instanceof Error ? error.message : String(error)] }); this.options.transport?.('pause'); throw error; }
     });
   }

@@ -10,10 +10,10 @@ import { getSceneDefinition } from "../lib/core/scenes";
 import { WebGPURigidBodySystem } from "../lib/core/webgpu-rigid-body";
 import { createUniformSolver, withUniformDevice } from "./helpers/uniform-geometric";
 
-test("Pool Party auto-selects a fluid engine with external impulse exchange for Bub", () => {
+test("Pool Party auto-selects the brick engine: Bub's impulses come back through its external rigid step", () => {
   const choice = nbEngineChoice(createBackyardPoolPartyScene());
-  assert.equal(choice.ran, "uniform");
-  assert.match(choice.gap ?? "", /external rigid-step impulse exchange/);
+  assert.equal(choice.ran, "brick");
+  assert.equal(choice.gap, undefined);
 });
 
 test("pool party accepts a live body placement on its padded fluid lattice", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {

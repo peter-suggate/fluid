@@ -72,10 +72,11 @@ export class ViewportInputRouter {
       for (const entity of view.document.entities) {
         const controlled = entity.id === view.controlledEntityId;
         const targeted = view.target?.entityId === entity.id ? view.target : undefined;
-        if (!controlled && !targeted) continue;
         for (const behavior of entity.behaviors) {
           for (const action of this.catalog.behaviorType(behavior.type)?.actions ?? []) {
-            if (controlled) { push(entity.id, behavior.id, action); continue; }
+            // A game's own action (a round's start) is drivable whoever is controlled.
+            if (controlled || action.scope === "game") { push(entity.id, behavior.id, action); continue; }
+            if (!targeted) continue;
             const offer = targeted!.actions.find((candidate) => candidate.behaviorId === behavior.id && candidate.actionId === action.id);
             if (offer?.availability.available) push(entity.id, behavior.id, action);
           }

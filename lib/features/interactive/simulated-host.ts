@@ -323,6 +323,8 @@ export function createSimulatedInteractionHost(options: {
       if (command.kind === "character-move") { moves.set(command.entityId, command); continue; }
       // Grabs and impulses need dynamics the double does not have; they are dropped, not faked.
       if (command.kind === "grab" || command.kind === "impulse") continue;
+      // Host capabilities (solid edits, fluid sources) belong to the scene host; the double has none to offer.
+      if (command.kind === "host") throw new Error(`The preview double has no host capability ${command.capability}`);
       const body = [...bodies.values()].find((candidate) => candidate.bodyId === command.bodyId);
       // A handle from before a rebuild names a body that no longer exists.
       if (!body || body.bodyGeneration !== command.bodyGeneration) continue;
@@ -365,6 +367,8 @@ export function createSimulatedInteractionHost(options: {
           viewOrigin_m: aimRay?.origin, viewDirection: aimRay?.direction,
           events: events.filter((event) => event.target.entity === entity.id && event.target.behavior === behavior.id),
           enqueue: (command) => commands.push(command),
+          // Published outputs feed the scene host's HUD; the double keeps no view of them.
+          publish: () => undefined,
           emit: (portId, value) => {
             for (const connection of document.connections) {
               const source = connection.source;

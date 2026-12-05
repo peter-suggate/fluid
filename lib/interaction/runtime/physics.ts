@@ -9,6 +9,8 @@ export interface BodyRecipe {
   restitution?: number;
   sensor?: boolean;
   appearance?: 'bub';
+  /** A workshop finish the renderer shades the body with (a teak wheel, a teak boat). */
+  finish?: import('../../core/workshop-materials').WorkshopMaterial;
   /** Attached boxes share one native body; the fluid sees each wall separately. */
   colliders?: readonly { id: string; offset_m: Vec3; dimensions_m: Vec3 }[];
   /** One closed fluid domain, independent of the native wall tessellation. */
@@ -17,6 +19,9 @@ export interface BodyRecipe {
   linearVelocity_m_s?: Vec3;
   angularVelocity_rad_s?: Vec3;
   character?: { speed: number; jumpHeight: number; acceleration: number; maxSlope: number; stepHeight: number };
+  /** An axle to the world through the body's origin (a water wheel): a dynamic body turns freely about the unit
+   * world-frame `axis`, resisted by a constant `friction_N_m`; the fluid's torque is what turns it. */
+  bearing?: { axis: Vec3; friction_N_m: number };
 }
 export interface PhysicsBehaviorFactory extends BehaviorRuntimeFactory {
   body?(entity: EntityRecord): BodyRecipe;
@@ -28,14 +33,27 @@ export interface FluidStepRequest extends TickIdentity {
   time_s: number;
   dt_s: number;
   bodies: import('../../core/rigid-body').RigidBodyState[];
+  /** Boxes whose liquid volume the step reports after it completes (the `fluid-volume` host capability). */
+  volumeProbes?: readonly FluidVolumeProbe[];
 }
+export interface FluidVolumeProbe { readonly id: string; readonly min_m: Vec3; readonly max_m: Vec3 }
+/** A step's exchange, and the liquid volume (m^3) in each requested probe box, by probe id. A bare array is a step
+ * that measured nothing (older adapters). */
+export interface FluidStepResult {
+  readonly exchanges: readonly FluidExchange[];
+  readonly volumes?: Readonly<Record<string, number>>;
+}
+export const fluidStepResult = (value: readonly FluidExchange[] | FluidStepResult): FluidStepResult =>
+  Array.isArray(value) ? { exchanges: value as readonly FluidExchange[] } : value as FluidStepResult;
 export interface InteractionFluidDriver {
   /** An attached driver can still be compiling or rebuilding its solver. */
   isReady?(): boolean;
   /** A terminal adapter failure, as distinct from initialization in progress. */
   failureReason?(): string | undefined;
   subscribeReadiness?(changed: () => void): () => void;
-  step(request: FluidStepRequest): Promise<readonly FluidExchange[]>;
+  step(request: FluidStepRequest): Promise<readonly FluidExchange[] | FluidStepResult>;
+  /** A transient live edit of the running fluid (the fluid-source capability's `add`): never authored, never undone. */
+  editFluid?(edit: import('../../core/live-fluid-edit').LiveFluidEdit): Promise<import('../../core/live-fluid-edit').LiveFluidEditResult>;
 }
 export const EMPTY_INTERACTIONS = Object.freeze({ schemaVersion: 1 as const, entities: [], connections: [] });
 export const ZERO: Vec3 = { x: 0, y: 0, z: 0 };
@@ -53,6 +71,7 @@ export function shapeDescription(entity: EntityRecord, recipe: BodyRecipe): Rigi
     linearVelocity_m_s: { ...(recipe.linearVelocity_m_s ?? ZERO) }, angularVelocity_rad_s: { ...(recipe.angularVelocity_rad_s ?? ZERO) },
     motion: recipe.motion === 'static' || recipe.sensor ? 'static' : 'dynamic',
     ...(recipe.appearance ? { appearance: recipe.appearance } : {}),
+    ...(recipe.finish ? { finish: recipe.finish } : {}),
     ...(recipe.renderHidden ? { renderHidden: true } : {}),
   };
 }

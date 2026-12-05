@@ -2651,6 +2651,29 @@ button.rail-cost-name:not(:disabled):hover, button.rail-cost-name[aria-expanded=
 .interactive-prompt.is-unavailable { color: var(--dim); }
 .interactive-prompt.is-unavailable small { color: var(--amber); }
 
+/* The game HUD (lib/features/interactive/game-hud.tsx): a card before and after a round, a bar during it. */
+.game-hud-card { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; border: 1px solid var(--accent-line); border-radius: var(--radius-m, 10px); background: var(--overlay); backdrop-filter: var(--frost); box-shadow: var(--shadow-card); pointer-events: auto; text-align: center; }
+.game-hud-card h2 { margin: 0; font: var(--text-title, 600 20px/1.2 system-ui); color: var(--accent); }
+.game-hud-card p { margin: 0; color: var(--muted); font: var(--text-body, 14px/1.45 system-ui); }
+.game-hud-card.is-won h2 { color: var(--green, #6bbf59); }
+.game-hud-card.is-lost h2 { color: var(--amber); }
+.game-hud-final { font: var(--text-tag); letter-spacing: var(--track-wide); text-transform: uppercase; }
+.game-hud-card button { align-self: center; min-width: 120px; padding: 8px 18px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--overlay); color: inherit; font: var(--text-tag); cursor: pointer; }
+.game-hud-card button.game-hud-play { border-color: var(--accent-line); background: var(--accent); color: var(--on-accent, #fff); }
+.game-hud-card button:disabled { opacity: 0.6; cursor: default; }
+.game-hud-actions { display: flex; justify-content: center; gap: 8px; }
+.game-hud-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 12px; margin: 0; padding: 0; list-style: none; font: var(--text-micro); color: var(--muted); }
+.game-hud-controls li { display: inline-flex; align-items: center; gap: 5px; }
+.game-hud-controls kbd { padding: 1px 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); font: var(--text-tag); }
+.game-hud-bar { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; max-width: calc(100% - 32px); padding: 6px 12px; border: 1px solid var(--accent-line); border-radius: var(--radius-s); background: var(--overlay); backdrop-filter: var(--frost); box-shadow: var(--shadow-card); font: var(--text-micro); pointer-events: none; }
+.game-hud-bar strong { color: var(--accent); font: var(--text-tag); letter-spacing: var(--track-wide); text-transform: uppercase; }
+.game-hud-score { font: var(--text-tag); }
+.game-hud-timer { font-variant-numeric: tabular-nums; }
+.game-hud-timer.is-low { color: var(--amber); }
+.game-hud-objective { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+.game-hud-objective meter { width: 64px; height: 8px; }
+.game-hud-objective.is-done { color: var(--green, #6bbf59); }
+
 /* The inspector is a toolstrip; these are only the parts a toolstrip has no row for. */
 .interactive-kind-tag { color: var(--dim); font: var(--text-micro); text-transform: none; letter-spacing: 0; }
 .interactive-control { display: inline-flex; align-items: center; gap: 5px; pointer-events: auto; }

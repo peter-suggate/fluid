@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useStore } from "zustand";
-import type { CameraState, Vec3 } from "../../core/model";
+import type { CameraState, SceneDescription, Vec3 } from "../../core/model";
+import { visibleToolSurface } from "../../core/voxel-editor/surface";
 import { add, orbit, scale } from "../../core/math";
 import { viewportProjector, viewportRayForPointer } from "../../core/webgpu-camera";
 import { editorEntityContext } from "../../core/editor-entity-catalog";
@@ -20,6 +21,7 @@ import type {
   InteractionView,
   JsonObject,
   JsonValue,
+  PointerSample,
   Transform,
 } from "../../interaction";
 import {
@@ -38,6 +40,7 @@ import { Button, NumberInput, Select, Switch } from "../../../components/ui";
 import { pickInteractiveEntity, previewBounds, previewNormalAt, previewOutline, rayHorizontalPlane, rotateVector, rotationDegrees, rotationFromDegrees, snapPosition, type Ray, type SurfaceHit } from "./geometry";
 import { interactionPane, interactionPanesVersion, subscribeInteractionPanes, type InteractionPane } from "./pane";
 import { interactiveEntityActions } from "./ring";
+import { GameHud } from "./game-hud";
 
 /**
  * The interactive UI: a toolstrip row that arms placement, an overlay that
@@ -108,6 +111,19 @@ function surfaceHit(session: PaneSession, pane: InteractionPane, ray: Ray): Surf
     return { point_m, normal: previewNormalAt(preview, entityPose(pane.state.view, entity.entity), point_m), fallback: false };
   }
   return { point_m: target.point_m, normal: targetSurfaceNormal(context.scene, target), fallback: target.kind === "room" };
+}
+
+/** The pointer's ray and the nearest visible surface it meets (the shared editor query), or null without a pointer. */
+const pointerSamples = new WeakMap<object, { key: string; sample: PointerSample }>();
+function pointerSample(scene: SceneDescription, ray: Ray | undefined): PointerSample | null {
+  if (!ray) return null;
+  const known = pointerSamples.get(scene), key = [ray.origin.x, ray.origin.y, ray.origin.z, ray.direction.x, ray.direction.y, ray.direction.z].map(v => v.toFixed(5)).join(",");
+  if (known && known.key === key) return known.sample;
+  const hit = visibleToolSurface(scene, ray);
+  const sample: PointerSample = { origin_m: ray.origin, direction: ray.direction,
+    ...(hit ? { hit: { point_m: hit.point, normal: hit.normal, distance_m: hit.distance_m } } : {}) };
+  pointerSamples.set(scene, { key, sample });
+  return sample;
 }
 
 interface PaneBox { width: number; height: number; canvasLeft: number; canvasTop: number; canvasWidth: number; canvasHeight: number }
@@ -256,6 +272,8 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
   const [locked, setLocked] = useState(false);
   const press = useRef<PressState | undefined>(undefined);
   const pointerRay = useRef<Ray | undefined>(undefined);
+  /** Where the pointer last was over the canvas while playing: the ray is re-cast each frame, as the camera moves. */
+  const pointerClient = useRef<{ x: number; y: number } | undefined>(undefined);
   const live = useRef({ focused, viewportMode });
   live.current = { focused, viewportMode };
 
@@ -288,8 +306,11 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       const base = { pointerId: event.pointerId, downX: event.clientX, downY: event.clientY, x: event.clientX, y: event.clientY, dragged: false };
       if (current.view.context === "play") {
         claim(event);
-        if (pane.router.button(event.button, true)) pane.pumpInput();
-        if (event.button === 0) press.current = { ...base, kind: "look" };
+        pointerRay.current = ray; pointerClient.current = { x: event.clientX, y: event.clientY };
+        const bound = pane.router.button(event.button, true);
+        if (bound) pane.pumpInput();
+        // An unbound left or middle drag looks; a game that binds the left button still orbits on the middle one.
+        if (!bound && (event.button === 0 || event.button === 1)) press.current = { ...base, kind: "look" };
         (event.target as Element).setPointerCapture(event.pointerId);
         return;
       }
@@ -332,7 +353,9 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
         return;
       }
       if (current.view.context === "play") {
-        if (locked && onCanvas(event)) { claim(event); look(event.movementX, event.movementY); }
+        if (locked && onCanvas(event)) { claim(event); look(event.movementX, event.movementY); return; }
+        // Unlocked, the pointer aims: behaviors read it (and the surface under it) as PointerSample.
+        if (onCanvas(event)) { pointerClient.current = { x: event.clientX, y: event.clientY }; pointerRay.current = rayAt(event.clientX, event.clientY) ?? pointerRay.current; }
         return;
       }
       if (!onCanvas(event)) return;
@@ -489,6 +512,9 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       } else if (pointerRay.current) {
         pane.aim(pointerRay.current.origin, pointerRay.current.direction);
       }
+      const client = pointerClient.current;
+      if (client && !document.pointerLockElement) pointerRay.current = rayAt(client.x, client.y) ?? pointerRay.current;
+      pane.pointer(pointerSample(session.scene.getState().scene, document.pointerLockElement ? undefined : pointerRay.current));
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -568,6 +594,7 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       </g>}
     </svg>}
     {view.context === "play" && <ControlStrip pane={pane} view={view} locked={locked} onLock={() => canvas()?.requestPointerLock()} onRelease={() => void releaseControl()} />}
+    <GameHud pane={pane} view={view} />
     {(view.context === "play" || view.running) && view.target && <Prompts pane={pane} view={view} />}
     {selected && selectedAnchor && !draft && view.context !== "play" && <Inspector key={selected.id} pane={pane} entity={selected} view={view} anchor={selectedAnchor} />}
   </div>;

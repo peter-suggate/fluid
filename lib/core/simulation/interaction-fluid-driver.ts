@@ -7,6 +7,7 @@ export function createInteractionFluidDriver(
   diagnostics: DiagnosticsStoreHook,
   step: InteractionFluidDriver["step"],
   simulationEpoch?: () => number,
+  editFluid?: InteractionFluidDriver["editFluid"],
 ): InteractionFluidDriver {
   const failureReason: NonNullable<InteractionFluidDriver["failureReason"]> = () => {
     const { gpuStatus, gpuInfo } = diagnostics.getState();
@@ -34,5 +35,6 @@ export function createInteractionFluidDriver(
         || state.gpuInfo?.topologyGenerationError !== previous.gpuInfo?.topologyGenerationError) changed();
     }),
     step,
+    ...(editFluid ? { editFluid } : {}),
   };
 }

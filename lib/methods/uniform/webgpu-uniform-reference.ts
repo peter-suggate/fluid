@@ -3086,6 +3086,7 @@ export class WebGPUUniformReferenceSolver implements GPUSolverInstance {
   async advanceExternalRigidStep(request: FluidStepRequest): Promise<readonly FluidExchange[]> {
     if (!this.scene.interaction?.entities.length) throw new Error("External body authority requires an interactive scene");
     if (this.externalStepPending) throw new Error("External fluid step already pending");
+    if (request.volumeProbes?.length) throw new Error("The uniform engine has no fluid-volume sensor; interactive scenes that measure liquid run on the brick engine");
     if (!this.rigidCoupling) throw new Error("Interactive scenes require fluid/body coupling");
     if (Math.abs(request.time_s - this.lastTime - request.dt_s) > 1e-7) throw new Error("Fluid and interactive clocks disagree");
     this.externalStepPending = true;

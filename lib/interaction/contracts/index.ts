@@ -56,6 +56,9 @@ export interface ActionDefinition {
   readonly id: string;
   readonly label: string;
   readonly kind: "button" | "axis1" | "axis2";
+  /** "game": drivable while the scene runs whoever is controlled (a round's start or restart), and offered as an
+   * on-screen button by the HUD. Absent: only the controlled entity or the targeted one is driven. */
+  readonly scope?: "entity" | "game";
   /** Held key contributions sum and clamp per axis; button actions combine with OR. */
   readonly bindings: readonly InputBinding[];
 }
@@ -157,7 +160,26 @@ export type PhysicsCommand =
   | { readonly kind: "impulse"; readonly bodyId: string; readonly bodyGeneration: number; readonly linear_N_s: Vec3; readonly angular_N_m_s: Vec3 }
   | { readonly kind: "kinematic-target"; readonly bodyId: string; readonly bodyGeneration: number; readonly transform: Transform }
   /** With `turn_rad_s` the host turns the body's facing at that rate and `velocity_m_s` is in the body's own frame (+z ahead); without it the velocity is world-space and the body turns toward it. */
-  | { readonly kind: "character-move"; readonly entityId: string; readonly velocity_m_s: Vec3; readonly jump: boolean; readonly climb?: boolean; readonly somersault?: boolean; readonly turn_rad_s?: number };
+  | { readonly kind: "character-move"; readonly entityId: string; readonly velocity_m_s: Vec3; readonly jump: boolean; readonly climb?: boolean; readonly somersault?: boolean; readonly turn_rad_s?: number }
+  /** A host capability plugin's command (lib/interaction/capabilities): the behavior must declare the capability in
+   * requiresHost. The host validates the payload with the capability's plugin and refuses an unknown command. */
+  | { readonly kind: "host"; readonly capability: string; readonly command: string; readonly payload: JsonValue };
+/** The pointer over the viewport while the scene runs: its ray and the nearest visible surface it meets, resolved by
+ * the UI through the shared surface query (voxel-editor/surface.ts visibleToolSurface), so a behavior aims edits at
+ * exactly what is drawn. */
+export interface PointerSample {
+  readonly origin_m: Vec3;
+  readonly direction: Vec3;
+  readonly hit?: { readonly point_m: Vec3; readonly normal: Vec3; readonly distance_m: number };
+}
+/** A behavior's latest value on a declared output, kept by the host for the UI (the HUD reads "game.hud"). */
+export interface Publication {
+  readonly entityId: string;
+  readonly behaviorId: string;
+  readonly port: string;
+  readonly representation: string;
+  readonly value: JsonValue;
+}
 export interface BehaviorEvent extends TickIdentity {
   readonly connectionId: string;
   readonly source: Endpoint;
@@ -175,9 +197,16 @@ export interface BehaviorTickContext extends TickIdentity {
   /** Events emitted on the previous tick, copied before producer storage is reused. */
   readonly events: readonly BehaviorEvent[];
   readonly sensors?: readonly { readonly sensorEntityId: string; readonly visitorEntityId: string; readonly entered: boolean }[];
+  /** The pointer while the scene runs (PointerSample), when the UI has sent one. */
+  readonly pointer?: PointerSample;
+  /** Host capability observations for this behavior, by capability id (fluid-volume: liquid m^3 by probe id, measured
+   * by this tick's fluid step: fresh in after-physics, the last tick's before it). */
+  readonly observations?: Readonly<Record<string, JsonValue>>;
   enqueue(command: PhysicsCommand): void;
   /** Delivery is queued for the next tick; never invokes another behavior recursively. */
   emit(portId: string, value: JsonValue): void;
+  /** Keep `value` as this behavior's latest on a declared output, for the view (InteractionView.publications). */
+  publish(portId: string, value: JsonValue): void;
 }
 /** Runtime factories are separate from declarative plugins and never serialized. */
 export interface BehaviorRuntime {
@@ -202,6 +231,7 @@ export type InteractionCommand =
   | { readonly kind: "possess"; readonly entityId: string }
   | { readonly kind: "release-control" }
   | { readonly kind: "aim"; readonly origin_m: Vec3; readonly direction: Vec3 }
+  | { readonly kind: "pointer"; readonly pointer: PointerSample | null }
   | { readonly kind: "action"; readonly action: ActionSample }
   | { readonly kind: "transport"; readonly action: "play" | "pause" | "reset" };
 export interface CommandEnvelope {
@@ -234,6 +264,8 @@ export interface InteractionView {
   readonly controlCandidates: readonly { readonly entityId: string; readonly availability: InteractionAvailability }[];
   readonly target?: { readonly entityId: string; readonly actions: readonly RuntimeActionOffer[] };
   readonly snapshot?: WorldSnapshot;
+  /** Behaviors' latest published outputs (BehaviorTickContext.publish), cleared by a rebuild. */
+  readonly publications?: readonly Publication[];
 }
 /** One host per pane. Mutations return only after validation/admission. */
 export interface InteractionHost {

@@ -7,7 +7,7 @@ import type { BodySnapshot, EntityRecord, FluidExchange, PhysicsCommand, TickIde
 import { assertFiniteSnapshot, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
 import { compileSolidChunks, SolidCollisionCache } from '../solid-world/collision';
 import { loadBox3D, type B3Body, type B3Joint, type B3Ray, type B3Shape, type B3World } from './api';
-export interface WorldBody { entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string }
+export interface WorldBody { entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string; bearing?: { anchor: B3Body; joint: B3Joint } }
 const zero = () => ({ x: 0, y: 0, z: 0 });
 export class Box3DWorld {
   readonly bodies = new Map<string, WorldBody>();
@@ -63,7 +63,24 @@ export class Box3DWorld {
         keep(native.createHull({ ...material, points }));
       }
     }
+    if (recipe?.bearing) body.bearing = this.bearing(entityId, native, description, recipe);
   }
+  /** A revolute joint to a static anchor at the body's origin; the hinge is the joint frame's z, turned onto the axis.
+   * The motor at zero speed with a torque cap is Coulomb friction in the bearing. */
+  private bearing(entityId: string, native: B3Body, description: RigidBodyDescription, recipe: BodyRecipe) {
+    const bearing = recipe.bearing!, a = bearing.axis, length = Math.hypot(a.x, a.y, a.z);
+    if (recipe.motion !== 'dynamic' || recipe.sensor || recipe.character || !(Math.abs(length - 1) < 1e-6) || !(bearing.friction_N_m >= 0 && Number.isFinite(bearing.friction_N_m)))
+      throw new Error(`Bearing on ${entityId} needs a dynamic body, a unit axis and a finite friction >= 0`);
+    const half = a.z < -1 + 1e-9 ? { w: 0, x: 1, y: 0, z: 0 } : (() => { const w = 1 + a.z, n = Math.hypot(w, a.y, a.x); return { w: w / n, x: -a.y / n, y: a.x / n, z: 0 }; })();
+    const o = description.orientation, inverse = { w: o.w, x: -o.x, y: -o.y, z: -o.z };
+    const anchor = this.world.createBody({ type: 'static', position: description.position_m });
+    try {
+      const joint = this.world.createRevoluteJoint(anchor, native, { localFrameA: { position: zero(), rotation: half }, localFrameB: { position: zero(), rotation: quaternionMultiply(inverse, half) },
+        enableMotor: true, motorSpeed: 0, maxMotorTorque: bearing.friction_N_m });
+      return { anchor, joint };
+    } catch (error) { anchor.destroy(); anchor.delete(); throw error; }
+  }
+  private dropBearing(body: WorldBody) { if (body.bearing) { body.bearing.joint.destroy(); body.bearing.joint.delete(); body.bearing.anchor.destroy(); body.bearing.anchor.delete(); body.bearing = undefined; } }
   validateSolidEdit(scene: SceneDescription) { assertNoSolidOverlap(scene, this.renderBodies().filter(b => b.description.motion !== "static"), this.scene); }
   validatePlacement(entityId: string) {
     const body = this.bodies.get(entityId);
@@ -90,14 +107,14 @@ export class Box3DWorld {
     try { this.add(entity.id,current,recipe); }
     catch(error) {
       const candidate=this.bodies.get(entity.id);
-      if(candidate){this.tags.delete(candidate.tag);candidate.native.destroy();candidate.native.delete();}
+      if(candidate){this.dropBearing(candidate);this.tags.delete(candidate.tag);candidate.native.destroy();candidate.native.delete();}
       for(const tag of this.shapeEntities.keys())if(!previousShapes.has(tag))this.shapeEntities.delete(tag);
       this.bodies.set(entity.id,old);throw error;
     }
     const next=this.bodies.get(entity.id)!;next.description=description;next.generation=old.generation+1;
     next.submerged=old.submerged;next.grounded=old.grounded;next.coyote=old.coyote;
     if(this.grab?.entityId===entity.id)this.releaseGrab();
-    this.tags.delete(old.tag);old.native.destroy();old.native.delete();
+    this.dropBearing(old);this.tags.delete(old.tag);old.native.destroy();old.native.delete();
     for(const [tag,id] of this.shapeEntities)if(id===entity.id&&previousShapes.has(tag))this.shapeEntities.delete(tag);
     for(const key of this.sensorPairs.keys())if(key.split('/').includes(entity.id))this.sensorPairs.delete(key);
   }
@@ -156,6 +173,7 @@ export class Box3DWorld {
       return;
     }
     if (command.kind === 'character-move') { const body = this.bodies.get(command.entityId); if (body?.recipe?.character) this.moveCharacter(body, command.velocity_m_s, command.jump, dt, command.somersault, command.climb, command.turn_rad_s); return; }
+    if (command.kind === 'host') throw new Error(`Host capability ${command.capability} commands are routed by the interaction host, not Box3D`);
     const body = [...this.bodies.values()].find(b => b.description.id === command.bodyId);
     if (!body || command.bodyGeneration !== body.generation) throw new Error('Stale physics body command');
     if (command.kind === 'impulse') { body.native.applyLinearImpulseToCenter(command.linear_N_s, true); body.native.applyAngularImpulse(command.angular_N_m_s, true); }
@@ -338,7 +356,7 @@ export class Box3DWorld {
     if (this.disposed) return; this.disposed = true;
     this.releaseGrab();
     this.world.destroy();
-    for (const body of this.bodies.values()) body.native.delete();
+    for (const body of this.bodies.values()) { body.native.delete(); body.bearing?.joint.delete(); body.bearing?.anchor.delete(); }
     for (const chunk of this.chunks.values()) chunk.body.delete();
     this.world.delete(); this.bodies.clear(); this.tags.clear(); this.shapeEntities.clear(); this.sensorPairs.clear(); this.chunks.clear();
   }

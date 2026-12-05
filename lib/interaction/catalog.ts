@@ -278,6 +278,8 @@ export function createInteractionCatalog(input: {
     return snapshot({ document, phases, requiredHostCapabilities: [...requiredHost].sort(compare) });
   }
 
+  /** Every host capability some installed behavior requires: plans that only compile (bodies, recipes) use this. */
+  const allHost = Object.freeze([...new Set(behaviors.flatMap(behavior => behavior.requiresHost ?? []))]);
   function createEntity(request: { readonly id: string; readonly kind: string; readonly name?: string; readonly transform: Transform; readonly config?: JsonObject }): EntityRecord {
     id(request.id); transformCheck(request.transform);
     const plugin = kinds.get(request.kind);
@@ -285,7 +287,6 @@ export function createInteractionCatalog(input: {
     const value = config(plugin.schema, request.config ?? plugin.schema.defaults, plugin.schema.version);
     const entity = { id: request.id, kind: plugin.id, name: request.name ?? plugin.editor.label, transform: request.transform, version: plugin.schema.version, config: value, behaviors: plugin.compose(value) };
     // Creation validates recipes independently of runtime host availability.
-    const allHost = [...new Set(behaviors.flatMap(behavior => behavior.requiresHost ?? []))];
     return planDocument({ schemaVersion: 1, entities: [entity], connections: [] }, allHost).document.entities[0];
   }
   function validateAction(document: InteractionDocument, sample: ActionSample): void {
@@ -302,6 +303,7 @@ export function createInteractionCatalog(input: {
     behaviors,
     entityKind: (name: string) => kinds.get(name),
     behaviorType: (name: string) => types.get(name),
+    hostCapabilities: allHost,
     createEntity, inspectDocument, planDocument, validateAction,
   });
 }
