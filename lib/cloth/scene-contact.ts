@@ -135,6 +135,15 @@ export function clothContactBand(r: number): number {
 }
 
 /**
+ * The band a field baked on a `cell` lattice takes: clothContactBand(r), or sqrt(3) cells on a lattice coarse enough
+ * that this is more. Both are lower bounds (the detector needs r + 1.5 L_max rqMax; the bake's brick culling needs
+ * sqrt(3) h), so the larger meets both; a wider band only keeps a few more bricks near the surface.
+ */
+export function clothFieldBand(r: number, cell: number): number {
+  return Math.max(clothContactBand(r), Math.sqrt(3) * cell * (1 + 1e-6));
+}
+
+/**
  * The scene's moving solids: rigid bodies whose pose is prescribed by a pose track (one-way: the cloth never moves
  * them). A body the cloth cannot see that way (dynamic, a motor, an orbit, a plugin's kinematic pose, a fixed rigid
  * body that is not a voxel solid) fails explicitly, as do more than one.
@@ -162,7 +171,7 @@ export const CLOTH_BODY_POSES_PER_FRAME = 5;
  * time only (ClothSystem.adopt rebakes a cut body). A shape it cannot bake fails explicitly.
  */
 export function buildClothBodyField(scene: SceneDescription, body: RigidBodyDescription, r: number): ClothSolidField {
-  const cell = sceneCellSizes_m(scene)[0], band = clothContactBand(r), cuts = body.cuts ?? [];
+  const cell = sceneCellSizes_m(scene)[0], band = clothFieldBand(r, cell), cuts = body.cuts ?? [];
   switch (body.shape) {
     case 'sphere': {
       const R = body.dimensions_m.x, reach = R + band + 2 * cell;
@@ -190,7 +199,7 @@ export function clothBodyPoses(body: RigidBodyDescription, origin: ClothVector, 
 export function buildClothSceneField(scene: SceneDescription, origin: ClothVector, r: number, solidFriction?: number): ClothSolidField {
   if (scene.terrain) throw new Error('Cloth contact does not see terrain yet: a cloth scene cannot hold terrain');
   clothSceneMovingSolids(scene);
-  return buildClothSolidField(clothSolidSourceForScene(scene, { band_m: clothContactBand(r), frameOrigin_m: [origin[0], origin[1], origin[2]],
+  return buildClothSolidField(clothSolidSourceForScene(scene, { band_m: clothFieldBand(r, sceneCellSizes_m(scene)[0]), frameOrigin_m: [origin[0], origin[1], origin[2]],
     ...(solidFriction === undefined ? {} : { boxFriction_mu: solidFriction }) }));
 }
 
