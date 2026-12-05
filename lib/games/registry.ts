@@ -5,9 +5,11 @@
  */
 import type { GameBundle } from "./kit/bundle";
 import { gameKitBundle } from "./kit";
+import { broadsideBundle } from "./broadside";
 
 export const GAME_BUNDLES: readonly GameBundle[] = Object.freeze([
   gameKitBundle,
+  broadsideBundle,
 ]);
 
 function unique<T>(items: readonly T[], key: (item: T) => string, what: string): readonly T[] {

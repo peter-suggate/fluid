@@ -1,0 +1,83 @@
+# Lane B progress: Broadside
+
+## Blockers and notes for other lanes (read first)
+
+- **GPU invalid since about 16:58 on 2026-12-05.** Lane B's GPU runs came back with Metal command-buffer aborts
+  (Internal Error 00000206; runner rc 77): 33 after a POOL_C latch, then 502 and 499 from the first step. The canary
+  passed each time. Per the lane rule, lane B stopped all GPU work after these runs. One candidate cause is lane B's
+  own probe pools (`c: 96`; the first abort-from-step-1 run was the first with it), so the pools are back at `c: 32`.
+  Lane N's `net-coupling.test.ts` ran over the same window. Treat GPU results from that window as suspect until a clean
+  canary-plus-probe run, and reboot if aborts persist.
+- **Shared contract additions (backward compatible):**
+  - `BodyRecipe.cuts` (`lib/interaction/runtime/physics.ts`): a hull is a box minus body-local cuts. The fluid and the
+    renderer see the cut box. `colliders`, when given, are Box3D's mass and contact only. `shapeDescription` passes the
+    cuts, and `fluidBodyParts` returns the root (never the walls) for a hull.
+  - Host capability `body-cut` (`lib/interaction/runtime/capabilities.ts`), always offered beside `box3d`. Its command
+    is `shot {origin_m, velocity_m_s, radius_m, flight_s, surface_y_m?, exclude?}`. The host flies the ballistic arc
+    against Box3D shapes (`Box3DWorld.shoot`) and stops at the water or the first body. When that body is a hull, it
+    appends a body-local cube cut there. Results arrive as `observations["body-cut"]` on the shooter's next tick.
+  - `hostCapabilities()` now lists `body-cut` second. Lane G's `kit.test.ts` expectation was updated by one word.
+  - Game scene definitions must stay plain objects: calling `defineScene` inside a bundle module is an import cycle
+    (`scenes.ts` → registry → bundle). Lane B hit this; `scenes.ts` already wraps `gameScenes`.
+  - `initialBodyEnvelopeDistance` (`lib/core/initial-liquid-lattice.ts`): a free (non-static) body with cuts displaces
+    the t = 0 liquid with its whole uncut box, so a hold starts dry. Static cut bodies are unchanged.
+  - `cutBoxSurfaceHit` (`lib/core/rigid-cut-render.ts`), used by the raster, dry shading and water raymarch, and
+    `intersectCutBox` (`lib/core/rounded-plate-ray.ts`, the CPU picking oracle): shape 1 (box) with cuts now draws
+    and picks its cut surface.
+
+## Design (cheapest correct path)
+
+- **Hull:** a box minus its sealed hold, a body-local box cut (the shared cut path that rounded plates and spheres
+  already use).
+  - Mass: `cut-mass.ts` gives the exact shell mass and inertia for axis-aligned cuts (sampled for rotated ones).
+    `initializeRigidBody` uses it.
+  - In Box3D the hull is six wall boxes that partition the shell, so Box3D's mass equals the shell's exactly
+    (unit-tested).
+  - The fluid sees the cut box. Water meets the outer skin, and through a breach it reaches the hold.
+- **Flooding is real coupling:** no scripted sink and no tuned force. The hold's water weighs on the hold floor through
+  the pressure traction, and the shell is denser than water (1100 kg/m^3), so a flooded hull founders.
+- **Cannons:** the `body-cut` capability. A shot is a ballistic arc, and the hull it lands on takes a 0.4 m cube cut
+  about the hit. The fluid boundary (bodies-host `syncCuts`, live) and the drawn surface (`RigidCutRenderAtlas`, keyed
+  by cuts) open together from the one description.
+
+## Status
+
+- **M1 (9c704314):**
+  - Cut boxes as free hulls: mass, dry hold, render and picking.
+  - Regressions: picking through a breach, the GPU raster against the oracle (pixels outside the cut are unchanged),
+    shell mass and inertia, a dry hold inside a full tank.
+- **M2:**
+  - `lib/games/broadside/` as a GameBundle: `broadside.ship` (helm, cannon and hull behaviors), the arena scene
+    `broadside` on the Games shelf, `body-cut`, and `BodyRecipe.cuts`.
+  - Keys come from plugin config (`BROADSIDE_KEYS`): P1 uses A/D, W/S and Space; P2 uses the arrows and Enter. All
+    actions are game-scoped, and the round card shows the legend.
+  - Unit tests: `lib/games/broadside/verification/broadside.test.ts`, 5 tests. They cover planning and validation,
+    both hulls reaching the fluid dry, wall mass equal to shell mass, the helm wrench (rudder lift goes as u^2 and is
+    zero at rest), broadside aim, the founder rules, and a live Box3D shot that cuts the target hull and keeps its hold.
+- **Arena:** 12 x 2.5 x 9 m at h = 12.5 cm (96 x 20 x 72 cells), sea 1.25 m deep. Hulls are 4 x 1.25 x 2 m with
+  2-cell walls, draft 0.83 m. Pools use the engine's sizing rule until a peak is measured.
+
+## Physics probe (`lib/games/broadside/verification/hull-flood.test.ts`, one box, one hole, h = 5 cm)
+
+- Before the hull started at rest (pre-M1 engine runs, diag): intact y 0.548-0.550 against 0.5413 hydrostatic
+  (+7-9 mm). The holed hull takes on water at about 0.03 m^3/s but does not respond for about 2.2 s, then sinks to the
+  floor (y 0.27-0.30) by about step 190.
+- **Open defect: the traction band.** The coupling's face fractions (`pbCoupleBody`, samples at ±0.35h) leave an
+  upward or downward body face within about 0.1h of a cell face, next to a body-closed cell, unfelt. Water on the hold
+  floor therefore has no weight until it is deep. That explains the 2.2 s delay.
+  - Tried and reverted (`bodies-shapes.wgsl.ts` is back at HEAD): a couple-only rule, which was unstable because J no
+    longer matched the RHS; couple plus AP; and AP only. Each destabilised the intact hull (AP only: y fell from 0.541
+    to 0.350 in 30 steps).
+  - Next: a consistent change to the J row and the moving-wall RHS together, or author hulls off the grid alignment
+    (the probe's hold floor is grid-aligned).
+- **GPU gate open:** the M1 probe run (hull at hydrostatic rest, dry hold) latched POOL_C at step 25 with `c: 32`. The
+  next runs aborted (see blockers). No valid probe numbers yet.
+
+## Not done yet
+
+- 60 fps measurement of the arena, pools from the measured peak, and captures. These need a valid GPU.
+- Galleon look: the hulls render as cut boxes. The galleon FVX is static scenery and has no moving-body render path.
+- Sails are furled (no cloth). They wait for lane N's moving-pin cloth.
+- `tools/blender/broadside.py` setting (sky, cove).
+- Box3D's wall colliders do not open with a breach (cannonballs are not Box3D bodies, so only ship-ship contact sees
+  this), and a breach does not reduce Box3D's mass (about 1% of the shell per hole).

@@ -6,7 +6,8 @@ import { Box3DWorld } from '../adapters/box3d/world';
 import { configurationImpact, duplicateEntities } from '../authoring';
 import type { UpdateImpact } from '../../framework/composition';
 import { EMPTY_INTERACTIONS, fluidStepResult, type FluidVolumeProbe, type InteractionFluidDriver, type SensorContact } from './physics';
-import { BOX3D_CAPABILITY, FLUID_VOLUME_CAPABILITY, KIT_CAPABILITY_COMMANDS, fluidVolumeCommand, type HostCapabilityBindings } from './capabilities';
+import { sceneClothCoupled } from '../../cloth/coupling';
+import { BODY_CUT_CAPABILITY, BOX3D_CAPABILITY, CLOTH_CAPABILITY, FLUID_VOLUME_CAPABILITY, KIT_CAPABILITY_COMMANDS, bodyCutCommand, fluidVolumeCommand, type BodyCutShot, type HostCapabilityBindings } from './capabilities';
 export interface InteractionHostOptions {
   commitScene?(scene: SceneDescription, label: string, impact: UpdateImpact): void;
   transport?(action: 'play' | 'pause' | 'reset'): void;
@@ -44,6 +45,8 @@ export class SceneInteractionHost implements InteractionHost {
   private publications = new Map<string, Publication>();
   /** fluid-volume results by behavior key (entity/behavior), from the last fluid step that measured them. */
   private volumes = new Map<string, Record<string, number>>();
+  /** body-cut shots' results (BodyCutHit), delivered on the shooter's next tick. */
+  private bodyCuts = new Map<string, JsonValue[]>();
   readonly ready: Promise<void>;
   constructor(private scene: SceneDescription, private options: InteractionHostOptions = {}) {
     this.view = { generation: 0, documentRevision: 0, document: scene.interaction ?? EMPTY_INTERACTIONS, readiness: { state: 'preparing', reasons: [] }, running: false, context: 'edit', controlCandidates: [] };
@@ -90,13 +93,14 @@ export class SceneInteractionHost implements InteractionHost {
   }
   /** What this host offers plans (capabilities.ts): Box3D always, fluid-volume while the fluid runs, and the bound ones. */
   hostCapabilities(scene: SceneDescription = this.scene): string[] {
-    return [BOX3D_CAPABILITY, ...(scene.systems?.fluid !== false ? [FLUID_VOLUME_CAPABILITY] : []), ...Object.keys(this.options.capabilities ?? {})];
+    return [BOX3D_CAPABILITY, BODY_CUT_CAPABILITY, ...(scene.systems?.fluid !== false ? [FLUID_VOLUME_CAPABILITY] : []),
+      ...(sceneClothCoupled(scene) ? [CLOTH_CAPABILITY] : []), ...Object.keys(this.options.capabilities ?? {})];
   }
   private adopt(scene: SceneDescription, built: Awaited<ReturnType<SceneInteractionHost["build"]>>) {
     this.world?.destroy(); for (const r of this.runtimes.values()) r.dispose();
     this.world = built.world; this.runtimes = built.runtimes; this.plan = built.plan; this.scene = scene;
     this.generation++; this.solidRevision++; this.commandIds.clear(); this.lastSequence = -1; this.clearInput(); this.events = []; this.sensors = [];
-    this.publications.clear(); this.volumes.clear(); this.pointer = undefined;
+    this.publications.clear(); this.volumes.clear(); this.bodyCuts.clear(); this.pointer = undefined;
     this.publish({ publications: [], generation: this.generation, document: built.plan.document, snapshot: undefined, documentRevision: this.revision, readiness: { state: 'preparing', reasons: [] }, running: false, controlledEntityId: undefined,
       controlCandidates: built.plan.document.entities.filter(e => e.behaviors.some(b => interactionCatalog.behaviorType(b.type)?.provides?.includes("controllable"))).map(e => ({ entityId: e.id, availability: { available: true as const } })), target: undefined });
     this.updateReadiness(); this.publishSnapshot(0, 0);
@@ -337,6 +341,7 @@ export class SceneInteractionHost implements InteractionHost {
         if (!this.hostCapabilities().includes(c.capability)) throw new Error(`Missing host capability: ${c.capability}`);
         const validate = KIT_CAPABILITY_COMMANDS[c.capability];
         if (validate) validate(c.command, c.payload);
+        if (c.capability === BODY_CUT_CAPABILITY) { shots.push({ key: `${entity.id}/${behavior.id}`, shot: bodyCutCommand(c.command, c.payload) }); return; }
         if (c.capability === FLUID_VOLUME_CAPABILITY) {
           if (stepped) throw new Error('Host capability fluid-volume: probes are requested before physics (intent or before-physics)');
           const probe = fluidVolumeCommand(c.command, c.payload), key = `${entity.id}/${behavior.id}`, id = `${key}/${probe.id}`;
@@ -346,7 +351,9 @@ export class SceneInteractionHost implements InteractionHost {
         }
         hostCommands.push({ capability: c.capability, command: c.command, payload: copy(c.payload) });
       };
+      const shots: { key: string; shot: BodyCutShot }[] = [];
       const flushHost = () => {
+        for (const { key, shot } of shots.splice(0)) this.bodyCuts.set(key, [...(this.bodyCuts.get(key) ?? []), world.shoot(shot) as unknown as JsonValue]);
         for (const c of hostCommands.splice(0)) {
           const binding = this.options.capabilities?.[c.capability];
           if (!binding) throw new Error(`Missing host capability: ${c.capability}`);
@@ -357,11 +364,13 @@ export class SceneInteractionHost implements InteractionHost {
         for (const step of this.plan!.phases[phase]) {
           const entity = this.plan!.document.entities.find(e => e.id === step.entityId)!;
           const behavior = entity.behaviors.find(b => b.id === step.behaviorId)!;
-          const key = `${entity.id}/${behavior.id}`, volumes = this.volumes.get(key);
+          const key = `${entity.id}/${behavior.id}`, volumes = this.volumes.get(key), cuts = this.bodyCuts.get(key);
+          if (cuts) this.bodyCuts.delete(key);
+          const observations = { ...(volumes ? { [FLUID_VOLUME_CAPABILITY]: volumes } : {}), ...(cuts ? { [BODY_CUT_CAPABILITY]: cuts } : {}) };
           this.runtimes.get(key)!.tick(phase, { ...identity, dt_s, entity, behavior, viewDirection: this.direction, viewOrigin_m: this.origin,
             input: { ...identity, actions }, snapshot: this.view.snapshot!, sensors: this.sensors,
             ...(this.pointer ? { pointer: this.pointer } : {}),
-            ...(volumes ? { observations: { [FLUID_VOLUME_CAPABILITY]: volumes } } : {}),
+            ...(volumes || cuts ? { observations } : {}),
             events: this.events.filter(event => event.target.entity === entity.id && event.target.behavior === behavior.id),
             enqueue: c => enqueueFrom(entity, behavior, c),
             publish: (portId, value) => {

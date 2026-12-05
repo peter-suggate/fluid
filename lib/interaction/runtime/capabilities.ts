@@ -14,6 +14,11 @@
  * - `scene`: revert to the authored scene (a round's reset) or open another scene of the catalog (a level).
  * - `fluid-volume`: the liquid volume (m^3) inside authored boxes, measured by the fluid step itself; results come
  *   back as the behavior's `observations["fluid-volume"]`, by probe id.
+ * - `body-cut` (lane B): a ballistic shot that opens a local cut in the moving hull it lands on (BodyCutShot); offered
+ *   with Box3D, its hits come back as `observations["body-cut"]`.
+ * - `cloth` (lane N): the scene's cloth runs coupled to the world (lib/cloth/coupling.ts): attachments to moving bodies,
+ *   two-way contact with Box3D's moving bodies, and the water's drag and buoyancy. Offered when the scene's cloth has
+ *   attachments or water terms; it takes no commands yet (the cloth's behaviour is its document).
  */
 import type { Vec3 } from "../../core/model";
 import type { JsonValue } from "../contracts";
@@ -23,6 +28,10 @@ export const FLUID_VOLUME_CAPABILITY = "fluid-volume";
 export const SOLID_EDIT_CAPABILITY = "solid-edit";
 export const FLUID_SOURCE_CAPABILITY = "fluid-source";
 export const SCENE_CAPABILITY = "scene";
+/** Local cuts on a moving hull (BodyRecipe.cuts): the host flies a shot and opens the hull where it lands. */
+export const BODY_CUT_CAPABILITY = "body-cut";
+/** The scene's cloth coupled to the interactive world (attachments, contact with moving bodies, water). */
+export const CLOTH_CAPABILITY = "cloth";
 
 export type SolidEditCommand =
   | { readonly command: "sphere"; readonly operation: "clear" | "fill"; readonly center_m: Vec3; readonly radius_m: number; readonly materialId?: number }
@@ -33,6 +42,24 @@ export type FluidSourceCommand =
 export type SceneCommand =
   | { readonly command: "revert" }
   | { readonly command: "open"; readonly sceneId: string };
+
+/** A ballistic shot under the scene's gravity, flown against Box3D's shapes from `origin_m` for at most `flight_s`; it
+ * stops at the water (`surface_y_m`) or the first body it meets, and where that body is a hull it opens an
+ * axis-aligned (body-local) cube of half-size `radius_m` about the hit, through the shared cut path (the fluid's
+ * boundary and the drawn surface open together). `exclude` is the firing hull. */
+export interface BodyCutShot { readonly command: "shot"; readonly origin_m: Vec3; readonly velocity_m_s: Vec3; readonly radius_m: number; readonly flight_s: number; readonly surface_y_m?: number; readonly exclude?: string }
+/** What a shot did, reported as the behavior's `observations["body-cut"]` on its next tick. */
+export interface BodyCutHit { readonly hull?: string; readonly entityId?: string; readonly point_m: Vec3; readonly time_s: number }
+export const BODY_CUT_MAX_RADIUS_M = 1;
+export const BODY_CUT_MAX_FLIGHT_S = 6;
+export function bodyCutCommand(command: string, payload: JsonValue): BodyCutShot {
+  const c = BODY_CUT_CAPABILITY, p = object(c, payload);
+  if (command !== "shot") return fail(c, `unknown command ${JSON.stringify(command)}`);
+  if (p.exclude !== undefined && typeof p.exclude !== "string") fail(c, "exclude must be an entity id");
+  if (p.surface_y_m !== undefined && !(typeof p.surface_y_m === "number" && Number.isFinite(p.surface_y_m))) fail(c, "surface_y_m must be finite");
+  return { command, origin_m: vec(c, p.origin_m, "origin_m"), velocity_m_s: vec(c, p.velocity_m_s, "velocity_m_s"), radius_m: positive(c, p.radius_m, "radius_m", BODY_CUT_MAX_RADIUS_M),
+    flight_s: positive(c, p.flight_s, "flight_s", BODY_CUT_MAX_FLIGHT_S), ...(p.surface_y_m !== undefined ? { surface_y_m: p.surface_y_m as number } : {}), ...(p.exclude !== undefined ? { exclude: p.exclude as string } : {}) };
+}
 
 /** The owner's side of a capability: apply one validated command. Asynchronous effects (a solid edit, a scene
  * reopened) land on a later tick; a binding that cannot apply a command reports it, which halts the run. */
@@ -111,4 +138,6 @@ export const KIT_CAPABILITY_COMMANDS: Readonly<Record<string, (command: string, 
   [FLUID_SOURCE_CAPABILITY]: fluidSourceCommand,
   [SCENE_CAPABILITY]: sceneCommand,
   [FLUID_VOLUME_CAPABILITY]: fluidVolumeCommand,
+  [BODY_CUT_CAPABILITY]: bodyCutCommand,
+  [CLOTH_CAPABILITY]: (command: string) => fail(CLOTH_CAPABILITY, `unknown command ${JSON.stringify(command)}`),
 };

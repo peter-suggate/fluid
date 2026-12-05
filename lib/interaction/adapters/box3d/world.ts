@@ -1,7 +1,8 @@
 import { assertNoSolidOverlap } from "../solid-world/overlap";
 import { fluidSolidWorldForScene } from '../../../core/solid-world';
 import type { RigidBodyDescription, SceneDescription, Vec3 } from '../../../core/model';
-import { boundingRadius, initializeRigidBody, primitiveVolume, quaternionMultiply, type RigidBodyState } from '../../../core/rigid-body';
+import { boundingRadius, initializeRigidBody, primitiveVolume, quaternionInverseRotate, quaternionMultiply, type RigidBodyState } from '../../../core/rigid-body';
+import type { BodyCutHit, BodyCutShot } from '../../runtime/capabilities';
 import { cupWallThickness_m } from '../../../core/scene-shape';
 import type { BodySnapshot, EntityRecord, FluidExchange, PhysicsCommand, TickIdentity } from '../../contracts';
 import { assertFiniteSnapshot, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
@@ -9,6 +10,8 @@ import { compileSolidChunks, SolidCollisionCache } from '../solid-world/collisio
 import { loadBox3D, type B3Body, type B3Joint, type B3Ray, type B3Shape, type B3World } from './api';
 export interface WorldBody { entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string; bearing?: { anchor: B3Body; joint: B3Joint } }
 const zero = () => ({ x: 0, y: 0, z: 0 });
+/** A hull's cuts beyond its authored ones: each is a texel triple in the shared cut atlas and a loop in every hit test. */
+export const HULL_CUT_CAPACITY = 32;
 export class Box3DWorld {
   readonly bodies = new Map<string, WorldBody>();
   private tags = new Map<number, WorldBody>();
@@ -156,6 +159,33 @@ export class Box3DWorld {
     const ray: B3Ray = this.world.castRayClosest(origin, { x: direction.x * distance, y: direction.y * distance, z: direction.z * distance }, { maskBits });
     ray.shape?.delete();
     return ray.hit ? { entityId: this.tags.get(ray.bodyUserData!)?.entityId, point: ray.point!, normal: ray.normal!, distance: ray.fraction! * distance } : undefined;
+  }
+  /** The body-cut capability's shot (BodyCutShot): fly the arc in frame-long chords against Box3D's shapes; a hull
+   * it lands on (BodyRecipe.cuts) takes a body-local cube cut about the hit, which the fluid boundary and the renderer
+   * read from its description. Box3D's own walls are its mass and contact, and keep their shape. */
+  shoot(shot: BodyCutShot): BodyCutHit {
+    const g = this.scene.fluid.gravity_m_s2, dt = 1 / 60;
+    let p = { ...shot.origin_m }, v = { ...shot.velocity_m_s };
+    for (let t = 0; t < shot.flight_s; t += dt) {
+      const next = { x: p.x + v.x * dt + g.x * dt * dt / 2, y: p.y + v.y * dt + g.y * dt * dt / 2, z: p.z + v.z * dt + g.z * dt * dt / 2 };
+      const d = { x: next.x - p.x, y: next.y - p.y, z: next.z - p.z }, length = Math.hypot(d.x, d.y, d.z);
+      const hit = length > 0 ? this.ray(p, { x: d.x / length, y: d.y / length, z: d.z / length }, length, 1) : undefined;
+      const surface = shot.surface_y_m !== undefined && next.y < shot.surface_y_m ? (p.y - shot.surface_y_m) / (p.y - next.y) : Infinity;
+      if (hit && hit.entityId !== shot.exclude && hit.distance / length <= surface) {
+        const body = hit.entityId ? this.bodies.get(hit.entityId) : undefined, time_s = t + dt * hit.distance / length;
+        if (!body?.recipe?.cuts) return { entityId: hit.entityId, point_m: hit.point, time_s };
+        const position = body.native.getPosition(), rotation = body.native.getRotation();
+        const local = quaternionInverseRotate(rotation, { x: hit.point.x - position.x, y: hit.point.y - position.y, z: hit.point.z - position.z });
+        const cuts = body.description.cuts ?? [];
+        if (cuts.length >= HULL_CUT_CAPACITY) return { hull: body.entityId, entityId: body.entityId, point_m: hit.point, time_s };
+        const r = shot.radius_m;
+        body.description = { ...body.description, cuts: [...cuts, { center_m: local, halfExtents_m: { x: r, y: r, z: r }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] };
+        return { hull: body.entityId, entityId: body.entityId, point_m: hit.point, time_s };
+      }
+      if (surface <= 1) { const s = surface; return { point_m: { x: p.x + d.x * s, y: shot.surface_y_m!, z: p.z + d.z * s }, time_s: t + dt * s }; }
+      p = next; v = { x: v.x + g.x * dt, y: v.y + g.y * dt, z: v.z + g.z * dt };
+    }
+    return { point_m: p, time_s: shot.flight_s };
   }
   releaseGrab() { if (this.grab) { this.grab.joint.destroy(); this.grab.joint.delete(); this.bodies.get(this.grab.entityId)?.native.applyLinearImpulseToCenter(zero(), true); this.grab.anchor.destroy(); this.grab.anchor.delete(); this.grab = undefined; } }
   command(command: PhysicsCommand, dt: number) {

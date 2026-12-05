@@ -48,7 +48,7 @@ test('round, water sensor and HUD: probes go to the fluid step, volumes come bac
   const h = new SceneInteractionHost(scene(document()), { fluid, capabilities: { scene: { execute: (command, payload) => { commands.push({ command, payload }); } } } });
   try {
     await h.ready;
-    assert.deepEqual(h.hostCapabilities(), ['box3d', 'fluid-volume', 'scene']);
+    assert.deepEqual(h.hostCapabilities(), ['box3d', 'body-cut', 'fluid-volume', 'scene']);
     await h.setRunning(true);
     for (let i = 0; i < 4; i++) await h.advance(1 / 60);
     const probe = requests[0]!.volumeProbes![0]!;

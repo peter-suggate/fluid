@@ -22,6 +22,10 @@ export interface BodyRecipe {
   /** An axle to the world through the body's origin (a water wheel): a dynamic body turns freely about the unit
    * world-frame `axis`, resisted by a constant `friction_N_m`; the fluid's torque is what turns it. */
   bearing?: { axis: Vec3; friction_N_m: number };
+  /** A hull (a box minus body-local cuts: its hold, later its breaches). The fluid and the renderer see the box minus
+   * these cuts, and the `body-cut` capability appends to them while the scene runs; `colliders`, when given, are Box3D's
+   * mass and contact alone (a hull's walls). Box bodies only. */
+  cuts?: readonly import('../../core/solid-cuts').SolidBoxCut[];
 }
 export interface PhysicsBehaviorFactory extends BehaviorRuntimeFactory {
   body?(entity: EntityRecord): BodyRecipe;
@@ -73,6 +77,7 @@ export function shapeDescription(entity: EntityRecord, recipe: BodyRecipe): Rigi
     ...(recipe.appearance ? { appearance: recipe.appearance } : {}),
     ...(recipe.finish ? { finish: recipe.finish } : {}),
     ...(recipe.renderHidden ? { renderHidden: true } : {}),
+    ...(recipe.cuts ? { cuts: recipe.cuts.map(c => structuredClone(c)) } : {}),
   };
 }
 /** Publish a closed fluid domain or attached obstacles with the parent's
@@ -82,7 +87,8 @@ export function fluidBodyParts(root: RigidBodyState, recipe?: BodyRecipe, bounda
     return [{ ...root, description: { ...root.description, id: `${root.description.id}/interior`,
       shape: "box", dimensions_m: { ...recipe.fluidInterior_m }, fluidBoundary: "interior", renderHidden: true } }];
   }
-  if (!recipe?.colliders) return [root];
+  // A hull's fluid boundary is its cut box (description.cuts, live), never its Box3D walls.
+  if (!recipe?.colliders || recipe.cuts) return [root];
   const offsetPosition = (p: Vec3, r: Vec3): Vec3 => ({ x: p.x+r.x, y: p.y+r.y, z: p.z+r.z });
   const offsetVelocity = (v: Vec3, w: Vec3, r: Vec3): Vec3 => ({
     x: v.x+w.y*r.z-w.z*r.y, y: v.y+w.z*r.x-w.x*r.z, z: v.z+w.x*r.y-w.y*r.x,
