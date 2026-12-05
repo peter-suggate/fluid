@@ -409,6 +409,44 @@ fn rasterCoarseVisibility(position:vec3f,normal:vec3f)->f32{
 }
 `;
 
+/**
+ * The input guard of a partial deferred re-shade (webgpu-svo-dry-scene.ts). Only the pixels inside `shade` are relit;
+ * the rest keep last frame's lighting, so nothing they read may have changed. Drawn geometry changes only inside the
+ * shade (the retained primary's redraw), so the rest can differ only through the visibility the material shader reads:
+ * its own guide texel, and the atlas texels of its reduced quad and exact coordinate in every light layer (as
+ * rasterLoadVisibilityGuide and the light loaders address them). Each pixel outside the shade compares exactly those
+ * with last frame's copies; any difference redraws the whole frame through the indirect draw.
+ */
+const rasterShadeGuardWGSL = /* wgsl */ `
+@group(2) @binding(25) var<uniform> rasterShadeRect:vec4i;
+@group(2) @binding(26) var<storage,read_write> rasterShadeFullFrame:array<atomic<u32>,4>;
+@group(2) @binding(27) var rasterShadeGuideNow:texture_2d<u32>;
+@group(2) @binding(28) var rasterShadeGuidePrevious:texture_2d<u32>;
+@group(2) @binding(29) var rasterShadeLightNow:texture_2d_array<u32>;
+@group(2) @binding(30) var rasterShadeLightPrevious:texture_2d_array<u32>;
+fn rasterShadeLightChanged(c:vec2i,layer:i32)->bool{
+  return textureLoad(rasterShadeLightNow,c,layer,0).x!=textureLoad(rasterShadeLightPrevious,c,layer,0).x;
+}
+@compute @workgroup_size(8,8) fn rasterShadeGuardMain(@builtin(global_invocation_id) id:vec3u){
+  let dims=vec2i(textureDimensions(rasterShadeGuideNow));let pixel=vec2i(id.xy);
+  if(any(pixel>=dims)){return;}
+  if(all(pixel>=rasterShadeRect.xy)&&all(pixel<rasterShadeRect.zw)){return;}
+  var changed=any(textureLoad(rasterShadeGuideNow,pixel,0).xy!=textureLoad(rasterShadeGuidePrevious,pixel,0).xy);
+  let stride=f32(rasterVisibilityStride());let base=vec2i(floor((vec2f(pixel)+.5-(floor(stride*.5)+.5))/stride));
+  // The consumer clamps its quad to the reduced lattice; a gathered quad reads the atlas unclamped.
+  let reduced=(dims+vec2i(i32(stride))-1)/i32(stride);let atlas=vec2i(textureDimensions(rasterShadeLightNow));
+  let exact=rasterAtlasCoordinate(pixel);
+  for(var layer=0;layer<i32(textureNumLayers(rasterShadeLightNow));layer++){
+    changed=changed||rasterShadeLightChanged(exact,layer);
+    for(var y=0;y<2;y++){for(var x=0;x<2;x++){
+      let c=base+vec2i(x,y);
+      changed=changed||rasterShadeLightChanged(clamp(c,vec2i(0),reduced-1),layer)||rasterShadeLightChanged(clamp(c,vec2i(0),atlas-1),layer);
+    }}
+  }
+  if(changed){atomicMax(&rasterShadeFullFrame[0],3u);atomicMax(&rasterShadeFullFrame[1],1u);}
+}
+`;
+
 export function rasterAoProducerWGSL(backdrop: boolean): string {
   return /* wgsl */ `
 @group(2) @binding(4) var rasterContactOutput:texture_storage_2d<rgba16float,write>;
@@ -561,6 +599,7 @@ struct RasterTriangleShadowVertex { @builtin(position) position:vec4f, @location
 ${importedSurfaceShadowWGSL}
 ${rasterHorizonWGSL}
 ${rasterHorizonRangeProducerWGSL}
+${rasterShadeGuardWGSL}
 ${rasterCoarseAoWGSL}
 fn rasterContactAt(id:vec3u)->f32{
   let dims=textureDimensions(rasterContactOutput);if(any(id.xy>=dims)){return 1.0;}
@@ -636,6 +675,19 @@ export class SvoRasterAo {
   private exactIndirect?: GPUBuffer;
   readonly params: GPUBuffer;
   readonly aoRange: GPUBuffer;
+  /** A draw's indirect arguments: three vertices when this frame's visible AO footprint range differs from the
+   * last one this producer computed, else none. The range scales every receiver's contact taps, so a deferred
+   * lighting pass that re-shades only part of the frame redraws all of it through these arguments. */
+  readonly rangeChangedDrawArgs: GPUBuffer;
+  private readonly aoRangePrevious: GPUBuffer;
+  private readonly shadeGuardLayout: GPUBindGroupLayout;
+  private readonly shadeGuardParams: GPUBuffer;
+  private shadeGuardPipeline?: GPUComputePipeline;
+  private readonly shadeGuardWords = new Int32Array(4);
+  /** Last frame's guide and light atlas, for the partial re-shade input guard. */
+  private shadeHistory?: { guide: GPUTexture; light: GPUTexture; group: GPUBindGroup; source: GPUTexture };
+  private shadeHistoryValid = false;
+  private rangeGuard?: { pipeline: GPUComputePipeline; group: GPUBindGroup };
   shadow: GPUTexture;
   readonly cache: GPUBuffer;
   /** What the shadow passes of a frame redraw; written by the cache check on the GPU. */
@@ -705,6 +757,13 @@ export class SvoRasterAo {
 
   constructor(private readonly device: GPUDevice) {
     this.aoRange=device.createBuffer({label:"Visible AO footprint range",size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC});
+    this.aoRangePrevious=device.createBuffer({label:"Previous visible AO footprint range",size:16,usage:GPUBufferUsage.STORAGE});
+    this.rangeChangedDrawArgs=device.createBuffer({label:"AO range change full-frame draw",size:16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC});
+    this.shadeGuardLayout=device.createBindGroupLayout({label:"Partial re-shade input guard",entries:[
+      {binding:25,visibility:GPUShaderStage.COMPUTE,buffer:{type:"uniform"}},{binding:26,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}},
+      {binding:27,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint"}},{binding:28,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint"}},
+      {binding:29,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint",viewDimension:"2d-array"}},{binding:30,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint",viewDimension:"2d-array"}}]});
+    this.shadeGuardParams=device.createBuffer({label:"Partial re-shade rectangle",size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.importanceMipLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"unfilterable-float"}},{binding:1,visibility:GPUShaderStage.COMPUTE,storageTexture:{access:"write-only",format:"r32float"}}]});
     this.params=device.createBuffer({label:"Raster lighting parameters",size:(2+RASTER_MAX_LOCAL_SHADOW_VIEWS)*RASTER_LIGHTING_PARAM_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.cache=device.createBuffer({label:"Raster shadow cache generations and indirect draws",size:CACHE.bytes,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
@@ -757,6 +816,7 @@ export class SvoRasterAo {
   }
   async compile(module:GPUShaderModule,scene:GPUBindGroupLayout,mesh:GPUBindGroupLayout,split:GPUBindGroupLayout,nativeShadows=true,mappedModule?:GPUShaderModule):Promise<RasterAoPipelines>{
     this.importanceMipPipeline ??= await this.device.createComputePipelineAsync({label:"AO importance bounds",layout:this.device.createPipelineLayout({bindGroupLayouts:[this.importanceMipLayout]}),compute:{module:this.device.createShaderModule({code:rasterAoImportanceMipWGSL}),entryPoint:"main"}});
+    this.rangeGuard ??= await this.createRangeGuard();
     if(nativeShadows){
       this.nativeArgumentLayout ??= this.device.createBindGroupLayout({entries:[
         {binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:"uniform"}},
@@ -802,6 +862,8 @@ export class SvoRasterAo {
     const nativeCachedCut = nativeShadows ? await this.device.createRenderPipelineAsync({label:"Cached sculpt wall shadow triangles",layout,
       vertex:{module,entryPoint:"rasterCachedWallVertex",buffers:[sculptWallVertexLayout]},fragment:{module,entryPoint:"rasterCachedWallFragment",targets:[]},
       primitive:{topology:"triangle-list",cullMode:"none"},depthStencil:{format:"depth32float",depthWriteEnabled:true,depthCompare:"less"}}) : undefined;
+    this.shadeGuardPipeline = await this.device.createComputePipelineAsync({label:"Partial re-shade input guard",
+      layout:this.device.createPipelineLayout({bindGroupLayouts:[scene,split,this.shadeGuardLayout]}),compute:{module,entryPoint:"rasterShadeGuardMain"}});
     const triangleShadow = await this.device.createRenderPipelineAsync({label:"Moving triangle shadow casters",
       // The mesh arena's group stays empty: the vertex stage's storage-buffer
       // budget has no room for it beside the caster's own two buffers.
@@ -961,8 +1023,8 @@ export class SvoRasterAo {
       {binding:1,resource:this.aoImportance!.createView({baseMipLevel:i+1,mipLevelCount:1})},
     ]}));
     this.classifyGroup=this.device.createBindGroup({layout:this.classifyLayout,entries:[{binding:0,resource:{buffer:this.params,offset:0,size:RASTER_LIGHTING_PARAM_BYTES}},{binding:17,resource:{buffer:this.tileRequests}},{binding:22,resource:{buffer:this.aoRange}},{binding:24,resource:this.aoImportance.createView({baseMipLevel:0,mipLevelCount:1})}]});
-    this.lightVisibility?.destroy();this.lightVisibility=this.device.createTexture({label:"Current-frame all-light visibility RGB10",size:[fullWidth,fullHeight,this.storedVisibilityLayers],format:"r32uint",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
-    this.guide?.destroy();this.guide=this.device.createTexture({label:"Resolved visibility reconstruction",size:[fullWidth,fullHeight],format:"rg32uint",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
+    this.lightVisibility?.destroy();this.lightVisibility=this.device.createTexture({label:"Current-frame all-light visibility RGB10",size:[fullWidth,fullHeight,this.storedVisibilityLayers],format:"r32uint",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
+    this.guide?.destroy();this.guide=this.device.createTexture({label:"Resolved visibility reconstruction",size:[fullWidth,fullHeight],format:"rg32uint",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
     this.ao?.destroy();this.ao=this.device.createTexture({label:"Half-resolution sun visibility and horizon AO",size:[width,height],format:"rgba16float",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
     this.shadowVisibility?.destroy();this.shadowVisibility=this.device.createTexture({label:"Half-resolution sun visibility",size:[width,height],format:"r32float",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
     this.bindScreenTargets();
@@ -994,7 +1056,7 @@ export class SvoRasterAo {
   private readonly aoPassDescriptor: GPUComputePassDescriptor = { label: "Half-resolution sun visibility and horizon AO" };
   private renderedSettledGeneration = -1;
 
-  encode(encoder:GPUCommandEncoder,pipelines:RasterAoPipelines,scene:GPUBindGroup,mesh:GPUBindGroup,split:GPUBindGroup,state:GPUBuffer,arenaQuads:number,aoEnabled:boolean,shadowsEnabled:boolean,shadowComplete?:()=>void,aoComplete?:()=>void,settledMeshKey?:string,drawNative?:(pass:GPURenderPassEncoder,cutPipeline?:GPURenderPipeline,cachedPipeline?:GPURenderPipeline)=>void,receiverKey?:string):void{
+  encode(encoder:GPUCommandEncoder,pipelines:RasterAoPipelines,scene:GPUBindGroup,mesh:GPUBindGroup,split:GPUBindGroup,state:GPUBuffer,arenaQuads:number,aoEnabled:boolean,shadowsEnabled:boolean,shadowComplete?:()=>void,aoComplete?:()=>void,settledMeshKey?:string,drawNative?:(pass:GPURenderPassEncoder,cutPipeline?:GPURenderPipeline,cachedPipeline?:GPURenderPipeline)=>void,receiverKey?:string,partialShade?:{shade?:{x:number;y:number;width:number;height:number}}):void{
     if(state!==this.meshState){this.renderedSettledKey=undefined;this.meshState=state;this.cacheGroup=this.device.createBindGroup({layout:this.cacheLayout,entries:[{binding:0,resource:{buffer:state}},{binding:1,resource:{buffer:this.params,offset:0,size:64}},{binding:2,resource:{buffer:this.cache}},{binding:3,resource:{buffer:this.redraw}}]});}
     const settledKey=settledMeshKey;
     const staticReuse=settledKey!==undefined&&settledKey===this.renderedSettledKey&&this.renderedSettledGeneration===this.generation;
@@ -1056,6 +1118,8 @@ export class SvoRasterAo {
     const reuseVisibility=this.visibilityEnabled&&reuse&&receiverKey!==undefined&&receiverKey===this.visibilityCacheKey;
     this.visibilityCacheKey=receiverKey;
     this.visibilityLastFrameReused=reuseVisibility;
+    // The guards only raise the full-frame draw; a reused visibility frame changed nothing, so it stays at zero.
+    if(partialShade)encoder.clearBuffer(this.rangeChangedDrawArgs);
     if(reuseVisibility){this.visibilityReusedFrames++;return;}
     this.visibilityProducedFrames++;
     if(aoEnabled&&this.farAoTaps<36){
@@ -1063,6 +1127,8 @@ export class SvoRasterAo {
       const range=encoder.beginComputePass({label:"Normalize visible AO footprint"});
       range.setPipeline(pipelines.aoRange);range.setBindGroup(0,scene);range.setBindGroup(1,split);range.setBindGroup(2,this.classifyGroup!);
       range.dispatchWorkgroups(Math.ceil(this.ao!.width/16),Math.ceil(this.ao!.height/16));range.end();
+      const guard=this.rangeGuard;
+      if(guard){const changed=encoder.beginComputePass({label:"AO footprint range change"});changed.setPipeline(guard.pipeline);changed.setBindGroup(0,guard.group);changed.dispatchWorkgroups(1);changed.end();}
       if(this.farAoTaps<24){
         const bounds=encoder.beginComputePass({label:"Build AO importance bounds"});bounds.setPipeline(this.importanceMipPipeline!);
         this.importanceMipGroups.forEach((group,i)=>{bounds.setBindGroup(0,group);bounds.dispatchWorkgroups(Math.ceil(Math.max(1,this.ao!.width>>(i+1))/8),Math.ceil(Math.max(1,this.ao!.height>>(i+1))/8));});bounds.end();
@@ -1098,7 +1164,49 @@ export class SvoRasterAo {
       const exact=encoder.beginComputePass({label:"Exact visibility exceptions"});
       exact.setPipeline(this.mapsComplete&&pipelines.mappedExactEdges?pipelines.mappedExactEdges:pipelines.exactEdges);exact.setBindGroup(0,scene);exact.setBindGroup(1,split);exact.setBindGroup(2,this.lightGroup!);exact.dispatchWorkgroupsIndirect(this.exactIndirect!,0);exact.end();
     }
+    // A partial re-shade's guard compares this frame's visibility with the last copy, then keeps this frame's.
+    const produced=(aoEnabled||shadowsEnabled)&&this.visibilityEnabled;
+    if(partialShade&&produced&&this.shadeGuardPipeline){
+      const history=this.shadeHistoryFor();
+      if(partialShade.shade&&this.shadeHistoryValid){
+        const{shade}=partialShade;this.shadeGuardWords.set([shade.x,shade.y,shade.x+shade.width,shade.y+shade.height]);
+        this.device.queue.writeBuffer(this.shadeGuardParams,0,this.shadeGuardWords);
+        const guard=encoder.beginComputePass({label:"Partial re-shade input guard"});guard.setPipeline(this.shadeGuardPipeline);guard.setBindGroup(0,scene);guard.setBindGroup(1,split);guard.setBindGroup(2,history.group);
+        guard.dispatchWorkgroups(Math.ceil(this.fullWidth/8),Math.ceil(this.fullHeight/8));guard.end();
+      }
+      encoder.copyTextureToTexture({texture:this.guide!},{texture:history.guide},[this.fullWidth,this.fullHeight]);
+      encoder.copyTextureToTexture({texture:this.lightVisibility!},{texture:history.light},[this.fullWidth,this.fullHeight,this.lightVisibility!.depthOrArrayLayers]);
+      this.shadeHistoryValid=true;
+    }else if(produced)this.shadeHistoryValid=false;
     if(aoEnabled||shadowsEnabled)aoComplete?.();
   }
-  destroy():void{this.shadowTwin?.destroy();for(const caster of this.triangleCasters.values())caster.uniform.destroy();this.triangleCasters.clear();this.aoImportance?.destroy();this.aoRange.destroy();this.nativeDrawArguments?.destroy();this.params.destroy();this.cache.destroy();this.redraw.destroy();this.casters.destroy();this.shadow.destroy();this.ao?.destroy();this.shadowVisibility?.destroy();this.lightVisibility?.destroy();this.guide?.destroy();this.tileRequests?.destroy();this.tileIndirect?.destroy();this.exactRequests?.destroy();this.exactIndirect?.destroy();}
+  /** Whether a partial re-shade can be guarded this frame (rangeChangedDrawArgs): the guards are compiled and last
+   * frame's visibility was kept. */
+  get partialShadeReady():boolean{return this.rangeGuard!==undefined&&this.shadeGuardPipeline!==undefined&&this.shadeHistoryValid&&this.shadeHistory?.source===this.guide;}
+  private shadeHistoryFor():{guide:GPUTexture;light:GPUTexture;group:GPUBindGroup;source:GPUTexture}{
+    const guide=this.guide!,light=this.lightVisibility!;
+    if(this.shadeHistory?.source===guide&&this.shadeHistory.light.depthOrArrayLayers===light.depthOrArrayLayers)return this.shadeHistory;
+    this.shadeHistory?.guide.destroy();this.shadeHistory?.light.destroy();this.shadeHistoryValid=false;
+    const usage=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST;
+    const previousGuide=this.device.createTexture({label:"Previous visibility reconstruction",size:[guide.width,guide.height],format:guide.format,usage});
+    const previousLight=this.device.createTexture({label:"Previous all-light visibility",size:[light.width,light.height,light.depthOrArrayLayers],format:light.format,usage});
+    const group=this.device.createBindGroup({label:"Partial re-shade input guard",layout:this.shadeGuardLayout,entries:[
+      {binding:25,resource:{buffer:this.shadeGuardParams}},{binding:26,resource:{buffer:this.rangeChangedDrawArgs}},
+      {binding:27,resource:guide.createView()},{binding:28,resource:previousGuide.createView()},
+      {binding:29,resource:light.createView({dimension:"2d-array"})},{binding:30,resource:previousLight.createView({dimension:"2d-array"})}]});
+    return this.shadeHistory={guide:previousGuide,light:previousLight,group,source:guide};
+  }
+  private async createRangeGuard():Promise<{pipeline:GPUComputePipeline;group:GPUBindGroup}>{
+    const pipeline=await this.device.createComputePipelineAsync({label:"AO footprint range change",layout:"auto",compute:{entryPoint:"main",module:this.device.createShaderModule({code:/* wgsl */`
+@group(0) @binding(0) var<storage,read> current:array<u32,4>;
+@group(0) @binding(1) var<storage,read_write> previous:array<u32,4>;
+@group(0) @binding(2) var<storage,read_write> draw:array<u32,4>;
+@compute @workgroup_size(1) fn main(){
+  var changed=false;
+  for(var i=0u;i<4u;i++){if(current[i]!=previous[i]){changed=true;}previous[i]=current[i];}
+  draw[0]=select(0u,3u,changed);draw[1]=select(0u,1u,changed);draw[2]=0u;draw[3]=0u;
+}`})}});
+    return {pipeline,group:this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:this.aoRange}},{binding:1,resource:{buffer:this.aoRangePrevious}},{binding:2,resource:{buffer:this.rangeChangedDrawArgs}}]})};
+  }
+  destroy():void{this.shadeGuardParams.destroy();this.shadeHistory?.guide.destroy();this.shadeHistory?.light.destroy();this.aoRangePrevious.destroy();this.rangeChangedDrawArgs.destroy();this.shadowTwin?.destroy();for(const caster of this.triangleCasters.values())caster.uniform.destroy();this.triangleCasters.clear();this.aoImportance?.destroy();this.aoRange.destroy();this.nativeDrawArguments?.destroy();this.params.destroy();this.cache.destroy();this.redraw.destroy();this.casters.destroy();this.shadow.destroy();this.ao?.destroy();this.shadowVisibility?.destroy();this.lightVisibility?.destroy();this.guide?.destroy();this.tileRequests?.destroy();this.tileIndirect?.destroy();this.exactRequests?.destroy();this.exactIndirect?.destroy();}
 }

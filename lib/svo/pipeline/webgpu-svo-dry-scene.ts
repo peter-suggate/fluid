@@ -1,4 +1,6 @@
 import { enclosingScreenRect, type ScreenRect } from "../features/primary-visibility/rigid-screen-bounds";
+import { expandScreenRect } from "../features/primary-visibility/rigid-shade-bounds";
+import { SVO_CONTACT_VISIBILITY_CONTRACT } from "../features/lighting-visibility/svo-contact-visibility";
 import {RigidCutRenderAtlas} from '../../core/rigid-cut-render';
 import type {RigidBodyDescription} from '../../core/model';
 import { GPU_RIGID_BODY_CAPACITY } from "../../core/rigid-capacity";
@@ -5872,7 +5874,38 @@ export class SparseVoxelDrySceneRenderer {
   private previousBodyRect?: ScreenRect;
   private bodyRect?: ScreenRect;
   private primaryRedrawRect?: ScreenRect;
-  setCpuBodyScreenBounds(bounds: ScreenRect | undefined): void { this.bodyRect = bounds; }
+  /** The moving bodies' screen bounds, and the pixels they can shadow (rigid-shade-bounds.ts): their spheres, grown by
+   * the contact AO radius, swept along every light to the domain floor. Without a shade bound the deferred lighting
+   * re-shades the whole frame. */
+  setCpuBodyScreenBounds(bounds: ScreenRect | undefined, shade?: { shadow: ScreenRect }): void {
+    this.bodyRect = bounds; this.bodyShade = bounds ? shade : undefined;
+  }
+  private bodyShade?: { shadow: ScreenRect };
+  private previousBodyShade?: { shadow: ScreenRect };
+  private bodyShadeTarget?: GPUTextureView;
+  /** The deferred lighting's scissor this frame, when it re-shaded only the bodies' pixels. */
+  bodyShadeRect?: ScreenRect;
+  /** Why the deferred lighting re-shaded the whole frame instead (diagnostics). */
+  bodyShadeDecline?: string;
+  /** What a moving body's re-shade bound needs from this pipeline: the domain box, the contact AO radius
+   * (dryContactVisibilityRadius, or the exact contact floor of four cells when larger) and the direction toward every
+   * light. Undefined when a light is not directional, since a local light's body shadow has no bounded sweep. */
+  bodyShadeInputs(container_m: readonly [number, number, number]): { domainMin: { x: number; y: number; z: number };
+    contactRadius_m: number; towardLights: { x: number; y: number; z: number }[] } | undefined {
+    const domain = this.source?.structural?.domain, lights = this.scene?.lightRecords;
+    if (!domain || !lights || lights.byteLength % SVO_LIGHT_RECORD_STRIDE_BYTES) return undefined;
+    const values = new Float32Array(lights.buffer, lights.byteOffset, lights.byteLength / 4);
+    const towardLights: { x: number; y: number; z: number }[] = [];
+    for (let at = 0; at < lights.length; at += SVO_LIGHT_RECORD_WORDS) {
+      if (lights[at + 24] !== SVO_LIGHT_KINDS.directional) return undefined;
+      towardLights.push({ x: values[at + 4]!, y: values[at + 5]!, z: values[at + 6]! });
+    }
+    const cell = Math.max(...domain.cellSize_m), sceneScale = Math.max(...container_m);
+    const contact = this.renderTuning.aoRadiusScale * Math.min(sceneScale * SVO_CONTACT_VISIBILITY_CONTRACT.maximumSceneRadiusFraction,
+      Math.max(cell * SVO_CONTACT_VISIBILITY_CONTRACT.radiusCells, sceneScale * SVO_CONTACT_VISIBILITY_CONTRACT.minimumSceneRadiusFraction));
+    const [ox, oy, oz] = domain.worldOrigin_m;
+    return { domainMin: { x: ox, y: oy, z: oz }, contactRadius_m: Math.max(contact, cell * 4), towardLights };
+  }
   private readonly dryFrameReuse = new ExactDryFrameReuse();
   private dryFrameReuseEligibility = "not-evaluated";
   private dryFrameControlRevision = 0;
@@ -5885,6 +5918,9 @@ export class SparseVoxelDrySceneRenderer {
    * Only a fixed roster lets bodies stay in a still frame; any change to its key or descriptions redraws it. */
   setFixedRigidPresentation(key: string | undefined, descriptions: readonly RigidBodyDescription[]): void {
     const previous = this.fixedRigidDescriptions;
+    // A movable roster (no key) is drawn through the body rectangle, not keyed: its fresh descriptions each frame
+    // must not withdraw the retained primary.
+    if (key === undefined && this.fixedRigidKey === undefined) { this.fixedRigidDescriptions = descriptions; return; }
     if (key === this.fixedRigidKey && descriptions.length === previous.length
       && descriptions.every((description, index) => description === previous[index])) return;
     this.fixedRigidKey = key;
@@ -7020,7 +7056,7 @@ export class SparseVoxelDrySceneRenderer {
       && this.source && this.scene && targetTexture ? {
       viewRevision: this.visibilityViewRevision, parameterRevision: this.visibilityInputsRevision, controlRevision: this.dryFrameControlRevision,
       sourceRevision: this.source.revision, sceneRevision: this.scene.renderRevision ?? 0,
-      meshReceipt: this.surfaceMeshShadowReceipt, sceneMaintenanceActivity: this.source.structural?.sceneMaintenance?.activity ?? 0, derivedContentRevision: content?.revision ?? 0,
+      meshReceipt: this.surfaceMeshShadowReceipt, sceneMaintenanceActivity: this.source.structural?.sceneMaintenance?.activity ?? 0, derivedContentRevision: derivedRequired ? content?.revision ?? 0 : 0,
       source: this.source, scene: this.scene, bindings: this.bindGroup,
       pipeline: this.splitLightingPipeline!, optimizedPipeline: this.splitOptimizedLightingPipeline, precomputedPipeline: this.splitPrecomputedLightingPipeline, target: targetTexture, gBuffer: gBufferViews,
     } : undefined;
@@ -7035,6 +7071,7 @@ export class SparseVoxelDrySceneRenderer {
       this.sculptWallMesh.encode(encoder, this.sculptSubstrate?.bakePlan, this.sculptWallSourceKey, this.bindGroup, this.sculptWallBuild);
     }
     if (this.dryFrameReuse.matches(dryFrameKey)) {
+      this.previousBodyRect = undefined; this.previousBodyShade = undefined;
       if (this.encodeResult?.sampledTargetView !== targetView) this.encodeResult = { encoded: true, sampledTargetView: targetView };
       return this.encodeResult;
     }
@@ -7227,6 +7264,36 @@ export class SparseVoxelDrySceneRenderer {
         tracePhase?.("voxel-light-cache");
       }
 
+      const skyEnabled = !this.disabledStages.has("sky-lighting");
+      const surfacesEnabled = !this.disabledStages.has("deferred-lighting");
+      this.rasterLightingCapability.coneMode = this.lightingOptions.coneTracingMode ?? DEFAULT_SVO_LIGHTING_OPTIONS.coneTracingMode;
+      this.rasterLightingCapability.globalIllumination = this.lightingOptions.globalIlluminationEnabled === true;
+      this.rasterLightingCapability.precomputedVisibility = this.rasterAo?.visibilityEnabled === true;
+      const precomputedLighting = !!this.splitPrecomputedLightingPipeline && this.rasterLightingCapability.precomputedVisibility
+        && canUseOpaqueRasterLighting(this.scene, this.rasterLightingCapability);
+      const surfacePipeline = precomputedLighting ? this.splitPrecomputedLightingPipeline! : this.splitOptimizedLightingPipeline && (canUseOpaqueRasterLighting(this.scene, this.rasterLightingCapability) || usePrepass && canUseOpaqueConeLighting(this.scene, {
+          coneMode: this.lightingOptions.coneTracingMode ?? DEFAULT_SVO_LIGHTING_OPTIONS.coneTracingMode,
+          hierarchyReady: this.derivedLightingReady(),
+          globalIllumination: this.lightingOptions.globalIlluminationEnabled === true,
+          reconstruction: this.renderTuning.coneRadianceReconstruction,
+        })) ? this.splitOptimizedLightingPipeline : this.splitLightingPipeline!;
+      // A moving body relights its own pixels and its shadow's while the rest of the primary is retained: the
+      // material-only shader reads its geometry, redrawn only inside the scissor, and its visibility from the raster
+      // producers. The producers' input guard checks that every pixel outside the scissor reads the same visibility
+      // as last frame, and the range guard that the AO footprint normalisation is unchanged; either failing redraws
+      // the whole frame through the producer's indirect draw, so the last frame's lighting stands only where exact.
+      let shade: ScreenRect | undefined;
+      const width = targetTexture!.width, height = targetTexture!.height;
+      this.bodyShadeDecline = !this.primaryRedrawRect ? "primary" : !this.bodyShade || !this.previousBodyShade ? "bounds"
+        : this.bodyShadeTarget !== targetView ? "target" : !precomputedLighting || usePrepass ? "lighting"
+        : !skyEnabled || !surfacesEnabled || !this.rasterAo?.partialShadeReady ? "stages" : undefined;
+      const current = this.bodyShade, previous = this.previousBodyShade, redrawn = this.primaryRedrawRect;
+      if (!this.bodyShadeDecline && current && previous && redrawn) {
+        // The margin covers the shader's own neighbourhood reads of the redrawn geometry.
+        shade = expandScreenRect(enclosingScreenRect(enclosingScreenRect(previous.shadow, current.shadow), redrawn), 16, width, height);
+        if (shade.width * shade.height > .5 * width * height) { this.bodyShadeDecline = `area ${shade.width}x${shade.height}`; shade = undefined; }
+      }
+      this.bodyShadeRect = shade;
       if (this.rasterAo && this.rasterAoPipelines) {
         const sourceRevision = this.source?.revision, sceneRevision = this.scene?.renderRevision;
         if (this.shadowReuseKey === undefined || this.shadowReuseSourceRevision !== sourceRevision
@@ -7245,7 +7312,8 @@ export class SparseVoxelDrySceneRenderer {
           this.experiments.rasterShadowPassReuse !== false && surfaceMeshGeometrySettled(this.surfaceMeshStatus)
             ? this.shadowReuseKey : undefined, this.drawImportedShadows,
           this.visibilityViewValid && this.renderTuning.rasterStillViewReuse && !this.experiments.waterShadows && this.disabledStages.size===0 && !this.rigidBodiesRequested()
-            ? `${this.visibilityViewRevision}:${this.visibilityInputsRevision}` : undefined);
+            ? `${this.visibilityViewRevision}:${this.visibilityInputsRevision}` : undefined,
+          precomputedLighting && !usePrepass && this.rigidBodiesRequested() ? { shade } : undefined);
         this.rasterAoTrace = undefined;
       }
 
@@ -7405,18 +7473,18 @@ export class SparseVoxelDrySceneRenderer {
       // attachment (~0.5 ms at 3456×1744 on a tiler) to price a draw that is
       // mostly the clear it already pays for. Sky's switch still withholds its
       // draw; its time now reads inside deferred lighting.
+      const loadOp: GPULoadOp = shade ? "load" : "clear";
       const cachedLighting = this.deferredLightingPass;
+      const cachedColor = (cachedLighting?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0];
       if (!cachedLighting || cachedLighting.depthStencilAttachment?.view !== gBufferViews.hardwareDepth
-        || (cachedLighting.colorAttachments as GPURenderPassColorAttachment[])[0]!.view !== targetView) {
+        || cachedColor!.view !== targetView || cachedColor!.loadOp !== loadOp) {
         this.deferredLightingPass = {
           label: "Sparse voxel deferred dry lighting",
-          colorAttachments: [{ view: targetView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
+          colorAttachments: [{ view: targetView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp, storeOp: "store" }],
           depthStencilAttachment: { view: gBufferViews.hardwareDepth, depthReadOnly: true },
         };
       }
       const lighting = encoder.beginRenderPass(this.deferredLightingPass!);
-      const skyEnabled = !this.disabledStages.has("sky-lighting");
-      const surfacesEnabled = !this.disabledStages.has("deferred-lighting");
       if (skyEnabled || surfacesEnabled) {
         lighting.setBindGroup(0, this.bindGroup);
         if (usePrepass) lighting.setBindGroup(1, this.conePrepassBindGroup!);
@@ -7424,30 +7492,34 @@ export class SparseVoxelDrySceneRenderer {
         if (this.rasterAo) lighting.setBindGroup(2, this.rasterAo.consumer!);
         if (voxelLightBindingsRequired) lighting.setBindGroup(splitGroup + 1, this.voxelLightConsumerBindGroup!);
       }
-      // Withheld, the miss pixels keep the clear: they go black rather than
-      // keeping the previous sky, and the delta is what the sky resolve was worth.
-      if (skyEnabled) {
-        lighting.setPipeline(this.splitSkyLightingPipeline!);
-        lighting.draw(3);
-      }
-      // Withheld, the surface pixels keep the clear — the frame's geometry goes
-      // black while the sky stays, so the delta is the whole cost of deferred
-      // shading and the image says which half is missing.
-      if (surfacesEnabled) {
-        if (usePrepass && reconstructReducedRadiance && this.experiments.singlePassReconstruction === false) {
-          lighting.setPipeline(this.splitReconstructedLightingPipeline!);
+      if (shade) {
+        const fullFrame = this.rasterAo!.rangeChangedDrawArgs;
+        if (shade.width && shade.height) {
+          lighting.setScissorRect(shade.x, shade.y, shade.width, shade.height);
+          lighting.setPipeline(this.splitSkyLightingPipeline!); lighting.draw(3);
+          lighting.setPipeline(surfacePipeline); lighting.draw(3);
+          lighting.setScissorRect(0, 0, width, height);
+        }
+        lighting.setPipeline(this.splitSkyLightingPipeline!); lighting.drawIndirect(fullFrame, 0);
+        lighting.setPipeline(surfacePipeline); lighting.drawIndirect(fullFrame, 0);
+      } else {
+        // Withheld, the miss pixels keep the clear: they go black rather than
+        // keeping the previous sky, and the delta is what the sky resolve was worth.
+        if (skyEnabled) {
+          lighting.setPipeline(this.splitSkyLightingPipeline!);
           lighting.draw(3);
         }
-        this.rasterLightingCapability.coneMode = this.lightingOptions.coneTracingMode ?? DEFAULT_SVO_LIGHTING_OPTIONS.coneTracingMode;
-        this.rasterLightingCapability.globalIllumination = this.lightingOptions.globalIlluminationEnabled === true;
-        this.rasterLightingCapability.precomputedVisibility = this.rasterAo?.visibilityEnabled === true;
-        lighting.setPipeline(this.splitPrecomputedLightingPipeline && this.rasterLightingCapability.precomputedVisibility && canUseOpaqueRasterLighting(this.scene, this.rasterLightingCapability) ? this.splitPrecomputedLightingPipeline : this.splitOptimizedLightingPipeline && (canUseOpaqueRasterLighting(this.scene, this.rasterLightingCapability) || usePrepass && canUseOpaqueConeLighting(this.scene, {
-            coneMode: this.lightingOptions.coneTracingMode ?? DEFAULT_SVO_LIGHTING_OPTIONS.coneTracingMode,
-            hierarchyReady: this.derivedLightingReady(),
-            globalIllumination: this.lightingOptions.globalIlluminationEnabled === true,
-            reconstruction: this.renderTuning.coneRadianceReconstruction,
-          })) ? this.splitOptimizedLightingPipeline : this.splitLightingPipeline!);
-        lighting.draw(3);
+        // Withheld, the surface pixels keep the clear — the frame's geometry goes
+        // black while the sky stays, so the delta is the whole cost of deferred
+        // shading and the image says which half is missing.
+        if (surfacesEnabled) {
+          if (usePrepass && reconstructReducedRadiance && this.experiments.singlePassReconstruction === false) {
+            lighting.setPipeline(this.splitReconstructedLightingPipeline!);
+            lighting.draw(3);
+          }
+          lighting.setPipeline(surfacePipeline);
+          lighting.draw(3);
+        }
       }
       lighting.end();
       tracePhase?.("deferred-lighting");
@@ -7489,6 +7561,8 @@ export class SparseVoxelDrySceneRenderer {
     this.dryFrameReuse.publish(dryFrameKey);
     this.staticPrimaryReuse.publish(primaryKey);
     this.previousBodyRect = this.bodyRect;
+    this.previousBodyShade = this.bodyShade;
+    this.bodyShadeTarget = useSplit ? targetView : undefined;
     if (this.encodeResult?.sampledTargetView !== targetView) this.encodeResult = { encoded: true, sampledTargetView: targetView };
     return this.encodeResult;
   }

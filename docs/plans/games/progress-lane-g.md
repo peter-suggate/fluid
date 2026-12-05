@@ -533,6 +533,70 @@ the collision has open.
   - Pools hold: every peak is under its pool. Level 3's unplayed round (`post/pools-l3-r8-none2.log`) peaked at
     particles 25032, so the level 3 pool is now 31290.
 
+## Dry-frame partial re-shade (lane G, 2026-12-06)
+
+Coordinator's contract: reuse the still dry frame outside a conservative region around each moving body, re-shade only
+inside it, pixel-identical to a full re-render outside, identical at t=0, no scene lists, full re-render when the bound
+covers most of the screen. Files: `webgpu-svo-dry-scene.ts`, `svo-raster-ao.ts`, `webgpu-renderer.ts`,
+`primary-visibility/rigid-shade-bounds.ts`, `tests/rigid-shade-bounds.test.ts`.
+
+- **Primary retention was dead with bodies.** Two keys changed every frame and withdrew the retained G-buffer:
+  - a movable roster (no fixed key) re-sent its descriptions each frame and bumped the dry-frame control revision;
+  - the scene key carried `derivedContentRevision`, which moves every physics step, even when the frame's lighting
+    does not read derived content.
+  Now a keyless roster keeps the retained primary, and the derived revision is only part of the key when the
+  frame needs derived lighting. The surface-mesh redraw is then scissored to the bodies' old and new rectangles.
+- **Partial deferred lighting.** With the primary retained and the material-only (precomputed visibility) shader in
+  use, the one lighting pass loads the old frame and draws sky and surfaces only inside a scissor. The scissor is
+  the primary redraw ∪ each body's sphere (grown by the contact AO radius) swept along every directional light to
+  the domain floor, for this frame and the last, + 16 px. Above half the screen, or with any non-directional light,
+  it re-shades the whole frame.
+- **Exactness is checked on the GPU, not assumed.** Two guards write one indirect draw (3 vertices or 0). After the
+  scissored draws the pass draws sky and surfaces again full-frame through it:
+  - *range guard*: the AO footprint normalisation (a global min/max) changed since last frame;
+  - *input guard*: every pixel outside the scissor reloads exactly what the material shader reads for it (its guide
+    texel, its reduced quad and exact atlas coordinate in every light layer, clamped both ways) and compares them
+    with last frame's copies.
+  The copies (guide rg32uint + light atlas r32uint, full-res) are kept only while bodies are requested and the
+  precomputed shader is in use.
+- **Why not a CPU AO reach.** The first version bounded the contact AO's reach on the CPU: five projected supports
+  at the bodies' nearest depth. That came to 224 px on L2 and 467 px on Dam, so every frame exceeded half the
+  screen and nothing was saved. Measured instead (`DRYDELTA` in `game-play.mts`): between two consecutive frames
+  only 0.6–2% of 16-px tiles of the dry HDR target change, all inside the body redraw box. The input guard turns
+  that measurement into the exactness check.
+- **Gate** (`gate-shade.sh`, g-head4 = HEAD 1be6c1d5 + these files). At the gate tick the normal frame is compared
+  byte for byte with a forced full re-render of the same state: presented pixels and the dry HDR target.
+  - L2 tick 540: shade 478×481 active, guard 0, **differing 0 / 0**. 425 of 600 frames partial, mean scissor 27%.
+  - Dam tick 900: shade 541×522 active, guard 0, **differing 0 / 0**. 990 of 1000 frames partial, mean scissor 31%.
+  - Tick 2 (t≈0) on both and L2 tick 300: no shade (full frame), differing 0 / 0. Dam tick 450: shade active, 0 / 0.
+- **Frame p50, before (clean HEAD, g-head5) / after (g-head4), 2400-tick rounds, interleaved:**
+  | Level | before frame p50 / p90 | after frame p50 / p90 | step p50 before / after | partial frames, mean scissor |
+  | --- | --- | --- | --- | --- |
+  | Canal 2 (wheel) | 26.83 / 27.95 | **23.81** / 25.03 | 11.81 / 11.51 | 1329 of 2400, 27% |
+  | Canal 3 (boat) | 22.98 / 25.35 | **20.82** / 27.07 | 9.51 / 9.51 | 790 of 2400, 25% |
+  | Dam Keeper (bags) | 23.89 / 26.94 | **22.02** / 24.98 | 11.34 / 11.40 | 2378 of 2400, 32% |
+  "After" is primary retention plus the partial re-shade together. Logs `post/shade-{before,after}-{l2,l3,dam}.log`.
+  Results differ between runs (L2 won 160 vs 240, L3 before was still in play at 2400): the step is not bit-
+  deterministic, not something the renderer changes. No level reaches 16.7 ms.
+- **Guard probe** (scratch only, g-head4 patched for one run and restored): with the scissor forced to 1×1 px, the
+  input guard fired ([3,1,0,0]) at both Dam gate ticks and the frame was still byte-identical to a full re-render.
+  With the scissor forced to the redraw box alone it stayed at 0: the bodies' shadows changed nothing outside it.
+- Pass trace (Dam, with the CPU-reach version, which never engaged): render span 8.4 ms, of which deferred lighting 2.0, raster
+  shadows + AO 2.0, water surface extraction 1.7, optical composite 1.6, mesh draw 0.6. So the most this re-shade
+  can save on Dam is about 2 ms; 16.7 ms whole frames still need the step (11–12 ms) and the CPU host cut.
+
+## Dam Keeper scripted throws (parked)
+
+`damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
+flies and lands), but scripted aim cannot win: `post/dam-throw.log` lost 0, `post/dam-throw2.log` lost 25 (1 of 4
+leaks). Parked; the win plan stays the patch tool (`PLAN=dam`).
+
+## HEAD presentation start-up
+
+On HEAD 1be6c1d5 the sparse presentation on L2 came up very late: the harness wait loop hit its 4000-iteration cap
+while still "pending", so most frames rendered without the dry path. `game-play.mts` now waits up to `WAIT_MAX`
+(30000). Not investigated further; an engine start-up cost, not a game one.
+
 ## Resume list after the reboot (lane G, consolidated 2026-12-05)
 
 1. Write the game sculpt-cut CPU regression described above. If it fails, fix the shared path, not the game.

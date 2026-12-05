@@ -1,5 +1,6 @@
 import { sceneDetailRegions } from "./refinement-regions";
 import { rigidScreenBounds } from "../svo/features/primary-visibility/rigid-screen-bounds";
+import { rigidShadowScreenBounds } from "../svo/features/primary-visibility/rigid-shade-bounds";
 import { ROUNDED_PLATE_RENDER_TAG, SAMPLED_VOLUME_RENDER_TAG } from "./rigid-cut-render";
 import {publishSceneRigidSurfaces} from './rigid-surface';
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
@@ -3197,9 +3198,15 @@ export class FluidLabRenderer {
     const rigidCuts=this.rigidCutRenderAtlas??=new RigidCutRenderAtlas(this.device);
     rigidCuts.setBodies(surfaceBodies);this.waterPipeline.setRigidSurfaceCuts(rigidCuts.view);
     if (sparsePresentationRequired) {
-      this.svoDryScenePipeline?.setCpuBodyScreenBounds(this.currentInteractionScene && bodies.length && !residentRigidBuffer
-        ? rigidScreenBounds(this.bodyUploadWords, Math.min(bodies.length, GPU_RIGID_BODY_CAPACITY), basis,
-          cameraTanHalfFov(camera), this.presentationTexture.width, this.presentationTexture.height) : undefined);
+      const bodyCount = Math.min(bodies.length, GPU_RIGID_BODY_CAPACITY), tanHalfFov = cameraTanHalfFov(camera);
+      const presentWidth = this.presentationTexture.width, presentHeight = this.presentationTexture.height;
+      const bodyBounds = this.currentInteractionScene && bodies.length && !residentRigidBuffer
+        ? rigidScreenBounds(this.bodyUploadWords, bodyCount, basis, tanHalfFov, presentWidth, presentHeight) : undefined;
+      // The pixels the bodies can relight: their spheres and swept shadows, grown by the contact AO radius (rigid-shade-bounds.ts).
+      const shadeInputs = bodyBounds && this.svoDryScenePipeline?.bodyShadeInputs([scene.container.width_m, scene.container.height_m, scene.container.depth_m]);
+      this.svoDryScenePipeline?.setCpuBodyScreenBounds(bodyBounds, shadeInputs ? {
+        shadow: rigidShadowScreenBounds(this.bodyUploadWords, bodyCount, basis, tanHalfFov, presentWidth, presentHeight, shadeInputs.towardLights, shadeInputs.domainMin.y, shadeInputs.contactRadius_m),
+      } : undefined);
       this.svoDryScenePipeline?.setRigidSurfaceBodies(surfaceBodies);
       this.svoDryScenePipeline?.setFixedRigidPresentation(fixedRigidPresentationKey(bodies, selectedBodyId), surfaceBodies);
       this.svoDryScenePipeline?.setRigidBodyCount(bodies.length, svoDryRigidBounds(bodies, this.rigidBoundsScratch));
