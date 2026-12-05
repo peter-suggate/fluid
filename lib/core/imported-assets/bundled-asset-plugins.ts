@@ -125,6 +125,9 @@ export const bundledAssetPlugins = [
       { "id":"beach-rocks","name":"Beach Rocks","meshUrl":"/assets/beach/beach-rocks.glb","sourceFiles":["assets/beach/beach.blend"], volume: { url: "/assets/beach/beach-rocks.fvx.gz", header: header9 as unknown as MeshVolumeHeader } },
       { "id":"beach-seaweed","name":"Beach Seaweed","meshUrl":"/assets/beach/beach-seaweed.glb","sourceFiles":["assets/beach/beach.blend"] },
     ] },
+  { id: "canal-digger", label: "Canal Digger", sources: ["assets/canal-digger/canal-digger.blend"], assets: [
+      { "id":"farm-props","name":"Farm Props","meshUrl":"/assets/canal-digger/farm-props.glb","sourceFiles":["assets/canal-digger/canal-digger.blend"] },
+    ] },
   { id: "characters", label: "Characters", sources: ["assets/characters/bub.blend"], assets: [
       { "id":"bub","name":"Bub","meshUrl":"/assets/characters/bub.glb","sourceFiles":["assets/characters/bub.blend"] },
     ] },

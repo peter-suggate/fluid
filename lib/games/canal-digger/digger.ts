@@ -1,0 +1,71 @@
+/**
+ * The digger: the player's hands on the hillside. It has no body; it reads the pointer's nearest visible surface
+ * (ctx.pointer, the editor's own query) and turns a held button into local voxel strokes through the `solid-edit`
+ * host capability. Left drag digs a sphere out of whatever is drawn under the pointer; right drag builds a stone
+ * sphere onto it. Strokes stay inside the authored dig area and above its bedrock, walls never grow into a body, and strokes are spaced
+ * along the drag so a held button is a channel, not a flood of edits.
+ */
+import type { BehaviorPlugin, BehaviorTickContext, EntityKindPlugin } from "../../interaction/contracts";
+import type { PhysicsBehaviorFactory } from "../../interaction/runtime/physics";
+import { SOLID_EDIT_CAPABILITY } from "../../interaction/runtime/capabilities";
+import type { Vec3 } from "../../core/model";
+import { gameEditor, gameSchema, held, num, type SettingRule } from "../kit";
+
+export const DIGGER_KIND = "canal.digger";
+export const DIGGER_BEHAVIOR = "canal.digger";
+const rules: Record<string, SettingRule> = {
+  digRadius: { min: 0.03, max: 0.5 }, buildRadius: { min: 0.03, max: 0.5 }, spacing: { min: 0.01, max: 0.5 }, interval_s: { min: 0, max: 1 },
+  minX: { min: -50, max: 50 }, maxX: { min: -50, max: 50 }, minZ: { min: -50, max: 50 }, maxZ: { min: -50, max: 50 },
+  bedrockY: { min: 0, max: 50 }, maxY: { min: 0, max: 50 }, material: { min: 1, max: 255 },
+};
+const schema = gameSchema({ digRadius: 0.11, buildRadius: 0.08, spacing: 0.05, interval_s: 0.05,
+  minX: -1, maxX: 1, minZ: -1, maxZ: 1, bedrockY: 0.1, maxY: 2, material: 2 }, rules);
+
+export const diggerBehavior: BehaviorPlugin = {
+  id: DIGGER_BEHAVIOR, schema, editor: gameEditor("Digger", "Canal Digger", 0, schema, rules),
+  provides: ["controllable"], requiresHost: [SOLID_EDIT_CAPABILITY], phases: [{ phase: "before-physics" }],
+  actions: [
+    { id: "dig", label: "Dig", kind: "button", bindings: [{ device: "pointer-button", button: 0, value: true }] },
+    { id: "build", label: "Build wall", kind: "button", bindings: [{ device: "pointer-button", button: 2, value: true }] },
+  ],
+};
+export const diggerKind: EntityKindPlugin = {
+  id: DIGGER_KIND, schema, editor: gameEditor("Digger", "Canal Digger", 0, schema, rules),
+  placement: { alignment: "upright", overlap: "allow" },
+  preview: () => ({ shape: "sphere", radius_m: 0.05 }),
+  compose: config => [{ id: "digger", type: DIGGER_BEHAVIOR, version: schema.version, config }],
+};
+
+/** Where a stroke lands, or why it does not: outside the dig area, below bedrock (a dig), or touching a body (a wall). */
+export function strokeCentre(ctx: Pick<BehaviorTickContext, "pointer" | "snapshot">, config: Record<string, unknown>, build: boolean): Vec3 | undefined {
+  const hit = ctx.pointer?.hit;
+  if (!hit) return undefined;
+  const c = config as Record<string, number>, r = build ? c.buildRadius! : c.digRadius!;
+  // A wall grows out of the surface; a dig is centred on it.
+  const at = build ? { x: hit.point_m.x + hit.normal.x * r * 0.6, y: hit.point_m.y + hit.normal.y * r * 0.6, z: hit.point_m.z + hit.normal.z * r * 0.6 } : hit.point_m;
+  if (at.x < c.minX! || at.x > c.maxX! || at.z < c.minZ! || at.z > c.maxZ! || at.y > c.maxY!) return undefined;
+  if (!build && at.y - r < c.bedrockY!) return undefined;
+  // A wall never grows into a body (it would embed it); a dig only opens space, so it may run beside one.
+  if (build) for (const body of ctx.snapshot.bodies) {
+    const b = body.bounds_m, m = r + 0.02;
+    if (at.x > b.min.x - m && at.x < b.max.x + m && at.y > b.min.y - m && at.y < b.max.y + m && at.z > b.min.z - m && at.z < b.max.z + m) return undefined;
+  }
+  return at;
+}
+
+export const diggerRuntime: PhysicsBehaviorFactory = { type: DIGGER_BEHAVIOR, create: () => {
+  let last: Vec3 | undefined, lastBuild = false, wait = 0;
+  return { tick: (_phase, ctx) => {
+    const c = ctx.behavior.config, dig = held(ctx, "dig"), build = !dig && held(ctx, "build");
+    wait -= ctx.dt_s;
+    if (!dig && !build) { last = undefined; return; }
+    const at = strokeCentre(ctx, c, build);
+    if (!at || wait > 0) return;
+    // Space strokes along the drag; a still pointer deepens a dig only as fast as the interval allows.
+    if (last && lastBuild === build && Math.hypot(at.x - last.x, at.y - last.y, at.z - last.z) < num(c, "spacing") && build) return;
+    last = at; lastBuild = build; wait = num(c, "interval_s");
+    ctx.enqueue({ kind: "host", capability: SOLID_EDIT_CAPABILITY, command: "sphere", payload: build
+      ? { operation: "fill", center_m: { ...at }, radius_m: num(c, "buildRadius"), materialId: num(c, "material") }
+      : { operation: "clear", center_m: { ...at }, radius_m: num(c, "digRadius") } });
+  }, dispose() {} };
+} };

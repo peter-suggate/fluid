@@ -6,9 +6,11 @@
 import type { GameBundle } from "./kit/bundle";
 import { gameKitBundle } from "./kit";
 import { broadsideBundle } from "./broadside";
+import { canalDiggerBundle } from "./canal-digger";
 
 export const GAME_BUNDLES: readonly GameBundle[] = Object.freeze([
   gameKitBundle,
+  canalDiggerBundle,
   broadsideBundle,
 ]);
 

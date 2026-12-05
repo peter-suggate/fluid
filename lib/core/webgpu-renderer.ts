@@ -2273,7 +2273,11 @@ export class FluidLabRenderer {
    * that, by pinning only for drafts it knows are geometry-preserving.
    */
   /** Preflight both consumers without submitting work or pausing the fluid clock. */
-  validateLiveSolidEdit(scene: SceneDescription): void {
+  validateLiveSolidEdit(scene: SceneDescription): void { this.validateDerivedLiveSolidEdit(interactionScene(scene)); }
+
+  /** The preflight on the scene the consumers run (`draw`'s interactionScene: an interactive document's bodies in its
+   * rigid roster), so a stroke in a scene with bodies differs from the running one in its solids alone. */
+  private validateDerivedLiveSolidEdit(scene: SceneDescription): void {
     const solver = this.gpuFluid;
     if (this.solverBuild || !this.lifecycle.open) {
       throw new Error("Wait for the scene to be ready before editing voxels.");
@@ -2295,8 +2299,9 @@ export class FluidLabRenderer {
    * changed. Nothing is awaited, so edits are accepted in the order they
    * arrive and one that arrives while the last is being accepted cannot exist.
    */
-  acceptLiveSolidEdit(scene: SceneDescription): void {
-    this.validateLiveSolidEdit(scene);
+  acceptLiveSolidEdit(document: SceneDescription): void {
+    const scene = interactionScene(document);
+    this.validateDerivedLiveSolidEdit(scene);
     const solver = this.gpuFluid, display = this.svoSceneSidecar ?? solver;
     if (planSceneRuntime(scene).fluidSolver) {
       if (solver!.applySceneUniforms!(scene) === false) throw new Error("This fluid solver cannot take this voxel edit live; reset the scene to apply it.");
