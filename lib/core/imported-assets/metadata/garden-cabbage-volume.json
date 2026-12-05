@@ -7,7 +7,7 @@
   "origin": [
     -0.221,
     -0.013,
-    -0.2145
+    -0.221
   ],
   "dimensions": [
     72,
@@ -16,7 +16,7 @@
   ],
   "cellSize": 0.0065,
   "bandWidth": 0.013,
-  "brickCount": 276,
+  "brickCount": 277,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -54,6 +54,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 151617,
-  "insideNodes": 11965
+  "uniqueNodes": 152321,
+  "insideNodes": 21809
 }

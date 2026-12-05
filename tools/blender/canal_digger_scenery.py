@@ -888,15 +888,29 @@ def plants():
                 r = spread * (sin(t * pi * 0.56) ** 1.35) - layer * 0.015 * t**3
                 mid = outward * r + up * (0.013 + rise * (1 - cos(t * pi * 0.58)) / 0.99)
                 curl = up * (0.22 * w + 0.15 * w * t)
+                # Give the steep heart leaves thickness perpendicular to their blades.
+                # A vertical-only underside vanishes as the leaf turns upright.
+                angle = t * pi * 0.56
+                dr = spread * 1.35 * max(sin(angle), 1e-6) ** 0.35 * cos(angle) * pi * 0.56 - layer * 0.045 * t**2
+                dh = rise * sin(t * pi * 0.58) * pi * 0.58 / 0.99
+                back = (outward * dh - up * dr).normalized() * (0.009 + 0.005 * t)
+                mid -= back * 0.37
                 rows.append(
                     [
                         mid - side * w + curl,
                         mid + up * 0.002,
                         mid + side * w + curl,
-                        mid - up * max(0.0065, 0.32 * w),
+                        mid + side * (0.92 * w) + curl + back * 0.82,
+                        mid + back * 1.24,
+                        mid - side * (0.92 * w) + curl + back * 0.82,
                     ]
                 )
-            parts.append(leaf_sheet("Ruffled cabbage wrapper leaf", rows, ["jade", "sage", "lavender"][layer]))
+            wrapper = skin("Ruffled cabbage wrapper leaf", rows, [["jade", "sage", "lavender"][layer]], smooth=True)
+            for edge in wrapper.data.edges:
+                first, second = edge.vertices
+                if first % 6 == second % 6 and first % 6 in (0, 2, 3, 5):
+                    edge.use_edge_sharp = True
+            parts.append(wrapper)
     parts.append(bulb("Cabbage heart", (0, 0.103, 0), (0.046, 0.049, 0.043), "lavender"))
     cabbage = asset("cabbage", "January King cabbage", 0.0065, parts, "foliage")
     parts = []
