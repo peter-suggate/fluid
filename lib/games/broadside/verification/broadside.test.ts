@@ -1,22 +1,31 @@
 /**
- * Broadside's bundle on the CPU: the scene plans and validates, both hulls reach the fluid as cut boxes that start
- * dry, Box3D weighs exactly the shell, the helm's forces are the sail's and the rudder's, a broadside flies toward the
- * enemy and a shot opens a local cut in the hull it lands on (and nothing else).
+ * Broadside's bundle on the CPU: the scene plans and validates, both galleons reach the fluid as sampled-volume bodies
+ * whose holds start dry, Box3D weighs exactly the geometry, the helm's forces are the sail's and the rudder's, a
+ * broadside flies toward the enemy and a shot opens a local cut in the hull it lands on (and nothing else).
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { validateScene } from "../../../core/model";
-import { cutMassProperties } from "../../../core/cut-mass";
+import { decodeMeshVolume } from "../../../core/imported-assets/mesh-volume";
+import { registerSampledBodyGeometry, SampledBodyGeometry } from "../../../core/sampled-body";
 import { initialBodyEnvelopeDistance } from "../../../core/initial-liquid-lattice";
+import { quaternionInverseRotate } from "../../../core/rigid-body";
 import { interactionCatalog } from "../../../interaction/installed";
 import { interactionScene } from "../../../interaction/adapters/scene";
 import { bodyCutCommand } from "../../../interaction/runtime/capabilities";
 import { GAME_BUNDLES } from "../../registry";
-import { ARENA, BROADSIDE_SCENE_ID, broadside, broadsideBundle, createBroadsideScene, foundered, helmRuntime, helmWrench, HULL, hullHold, hullRestY, hullWalls } from "..";
+import { ARENA, BROADSIDE_SCENE_ID, broadside, broadsideBundle, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
 
 const turn = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+/** The galleon's geometry, loaded from the published bake as the app's loader would (sampled-body-loader.ts). */
+let geometry: SampledBodyGeometry | undefined;
+const galleon = () => geometry ??= registerSampledBodyGeometry(new SampledBodyGeometry(GALLEON.spec,
+  decodeMeshVolume(gunzipSync(readFileSync(new URL("../../../../public/assets/galleons/sailing-galleon.fvx.gz", import.meta.url))), false)));
 
-test("Broadside installs as one bundle, and its arena plans, validates and hands the fluid two dry cut hulls", () => {
+test("Broadside installs as one bundle, and its arena plans, validates and hands the fluid two dry galleons", () => {
+  galleon();
   assert.ok(GAME_BUNDLES.includes(broadsideBundle));
   assert.equal(broadsideBundle.scenes[0]!.id, BROADSIDE_SCENE_ID);
   const scene = createBroadsideScene();
@@ -27,97 +36,121 @@ test("Broadside installs as one bundle, and its arena plans, validates and hands
   assert.equal(plan.document.connections.filter(c => c.source.port === "phase").length, 4);
   assert.equal(plan.document.connections.filter(c => c.target.entity === "round").length, 4);
   const physics = interactionScene(scene), hulls = physics.rigidBodies.filter(b => b.id.startsWith("interactive:"));
-  assert.equal(hulls.length, 2, "each hull reaches the fluid once, as its cut box, never as its Box3D walls");
+  assert.equal(hulls.length, 2, "each galleon reaches the fluid once, as its geometry, never as its Box3D proxy");
   for (const hull of hulls) {
-    assert.equal(hull.shape, "box");
-    assert.deepEqual(hull.cuts, [hullHold()]);
+    assert.equal(hull.shape, "sampled-volume");
+    assert.deepEqual(hull.sampledVolume, GALLEON.spec);
+    assert.deepEqual(hull.cuts, []);
     assert.equal(hull.motion, "dynamic");
+    assert.ok(Math.abs(hull.position_m.y + GALLEON.waterline_m - ARENA.waterline_m) < 1e-12, "released at its waterline");
   }
-  // A free cut hull's box displaces the t = 0 sea: its hold starts dry.
-  const envelope = initialBodyEnvelopeDistance(physics)!;
-  assert.ok(envelope(hulls[0]!.position_m) < 0);
+  // The galleon's envelope displaces the t = 0 sea: its hold starts dry (a point in the lower hold, world frame).
+  const envelope = initialBodyEnvelopeDistance(physics)!, jackdaw = hulls.find(h => h.id === "interactive:jackdaw")!;
+  const holdPoint = { x: jackdaw.position_m.x + 0.2, y: jackdaw.position_m.y - 0.1, z: jackdaw.position_m.z };
+  assert.ok(galleon().distance({ x: 0, y: -0.1, z: 0.2 }) > 0, "the probe point is hold, not oak");
+  assert.ok(envelope(holdPoint) < 0);
   assert.ok(envelope({ x: 0, y: 1, z: 0 }) > 0);
   // The legend names both players' keys; at most four keys each.
   const round = plan.document.entities.find(e => e.id === "round")!;
   assert.match(String(round.config.controls), /Player 1: A\/D steer .* Player 2: /);
 });
 
-test("the hull floats with a third of its height clear and its walls weigh exactly the shell", () => {
-  const d = HULL.size_m, shell = cutMassProperties("box", d, HULL.density_kg_m3, [hullHold()]);
-  const walls = hullWalls().reduce((v, w) => v + w.dimensions_m.x * w.dimensions_m.y * w.dimensions_m.z, 0);
-  assert.ok(Math.abs(walls - shell.volume_m3) < 1e-12, `walls ${walls} vs shell ${shell.volume_m3}`);
-  const draft = ARENA.waterline_m - (hullRestY() - d.y / 2);
-  assert.ok(draft > .6 * d.y && draft < .7 * d.y, `draft ${draft}`);
-  // A flooded hold outweighs the intact reserve, and the shell alone is denser than the sea: it founders.
-  const hold = 8 * hullHold().halfExtents_m.x * hullHold().halfExtents_m.y * hullHold().halfExtents_m.z;
-  assert.ok(hold > d.x * d.z * (d.y - draft) && HULL.density_kg_m3 > 1000);
+test("the galleon floats at its authored waterline and its proxy weighs what the geometry weighs", () => {
+  const g = galleon(), mass = g.massProperties(GALLEON.density_kg_m3).mass_kg;
+  // The balance waterline: the envelope below it holds the ship's mass of sea, to a millimetre; it is the authored one
+  // (asset y = 0) to a millimetre too.
+  const below = (y: number) => 1000 * g.envelopeVolumeBelow(y);
+  assert.ok(below(GALLEON.waterline_m - 1e-3) < mass && below(GALLEON.waterline_m + 1e-3) > mass, `mass ${mass}, sea below ${below(GALLEON.waterline_m)}`);
+  assert.ok(Math.abs(GALLEON.waterline_m + g.offset_m.y) < 1e-3, `authored waterline ${-g.offset_m.y}`);
+  assert.equal(galleonRestY(1.25), 1.25 - GALLEON.waterline_m);
+  // (Flooding alone cannot sink it: the collision body's oak, its 0.15 m shell included, displaces 1.75 t against the
+  // ship's 0.91 t. A holed galleon settles and lists; it founders by capsizing or by its deck going under.
+  // docs/plans/games/progress-lane-b.md has the probe's numbers.)
   const recipe = helmRuntime.body!({ id: "s", kind: "broadside.ship", name: "s", version: 1, config: {}, behaviors: [], transform: { position_m: { x: 0, y: 0, z: 0 }, orientation: turn(0) } });
-  assert.deepEqual(recipe.cuts, [hullHold()]);
-  assert.equal(recipe.colliders!.length, 6);
+  assert.deepEqual(recipe.cuts, []);
+  assert.deepEqual(recipe.sampledVolume, GALLEON.spec);
+  const proxy = recipe.colliders!.reduce((m, c) => m + c.dimensions_m.x * c.dimensions_m.y * c.dimensions_m.z * c.density_kg_m3!, 0);
+  // Box3D's blocks weigh the geometry to 0.2% (proxyBoxes: each block's solid fraction at its own density).
+  assert.ok(Math.abs(proxy - mass) < 2e-3 * mass, `proxy ${proxy} vs geometry ${mass}`);
+  // The app's loader loads what the recipe builds on before the recipe is asked for.
+  assert.deepEqual(helmRuntime.sampledBodies, [GALLEON.spec]);
+  // The hull meter's probe is hold: inside the envelope everywhere.
+  const h = galleonHold();
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1])
+    assert.ok(g.envelopeDistance({ x: h.center_m.x + sx * h.halfExtents_m.x, y: h.center_m.y + sy * h.halfExtents_m.y, z: h.center_m.z + sz * h.halfExtents_m.z }) < 0);
 });
 
 test("helm: the sail drives along the heading and heels the hull; the rudder needs way on", () => {
-  const q = turn(Math.PI / 2), ahead = { x: 0, y: 0, z: -1 };
-  const sail = helmWrench(q, { x: 0, y: 0, z: 0 }, 1, 0, 2000, 900);
-  assert.ok(Math.abs(sail.force_N.x - ahead.x * 2000) < 1e-9 && Math.abs(sail.force_N.z - ahead.z * 2000) < 1e-9);
-  // The pull at the mast head heels the hull about its keel (x body axis, -z.. here world x).
-  assert.ok(Math.abs(sail.torque_N_m.x) > 2000 * HULL.mastHeight_m * .99 && Math.abs(sail.torque_N_m.y) < 1e-9);
-  const still = helmWrench(q, { x: 0, y: 0, z: 0 }, 0, 1, 2000, 900);
+  // Heading -z (a quarter turn from +x toward -z): the bow (body +z) points along world -z.
+  const q = galleonHeading(Math.PI / 2), ahead = { x: 0, y: 0, z: -1 };
+  const sail = helmWrench(q, { x: 0, y: 0, z: 0 }, 1, 0, 200, 130);
+  assert.ok(Math.abs(sail.force_N.x - ahead.x * 200) < 1e-9 && Math.abs(sail.force_N.z - ahead.z * 200) < 1e-9);
+  // The pull at the sails' centre of effort heels the hull about its keel (here world z) by its height.
+  assert.ok(Math.abs(Math.abs(sail.torque_N_m.x) - 200 * GALLEON.sailEffort_m.y) < 1e-9 && Math.abs(sail.torque_N_m.y) < 1e-9);
+  const still = helmWrench(q, { x: 0, y: 0, z: 0 }, 0, 1, 200, 130);
   assert.equal(Math.hypot(still.torque_N_m.x, still.torque_N_m.y, still.torque_N_m.z), 0, "no rudder force at rest");
-  const moving = helmWrench(turn(0), { x: 2, y: 0, z: 0 }, 0, 1, 2000, 900), fast = helmWrench(turn(0), { x: 4, y: 0, z: 0 }, 0, 1, 2000, 900);
-  // Starboard helm turns the bow to starboard (+z): a negative yaw rate about +y for a bow on +x.
+  const east = galleonHeading(0), moving = helmWrench(east, { x: 2, y: 0, z: 0 }, 0, 1, 200, 130), fast = helmWrench(east, { x: 4, y: 0, z: 0 }, 0, 1, 200, 130);
+  // Starboard helm turns the bow to starboard (+z for a bow on +x): a negative yaw rate about +y.
   assert.ok(moving.torque_N_m.y < 0);
   assert.ok(Math.abs(fast.torque_N_m.y / moving.torque_N_m.y - 4) < 1e-9, "rudder lift grows as the square of the speed");
 });
 
 test("cannons: a broadside leaves the side facing the enemy; founder rules", () => {
-  const pose = { position_m: { x: 0, y: 1, z: 0 }, orientation: turn(0) };
+  const g = galleon(), pose = { position_m: { x: 0, y: 1, z: 0 }, orientation: galleonHeading(0) };
   for (const target of [{ x: 0, y: 1, z: 5 }, { x: 1, y: 1, z: -5 }]) {
     const guns = broadside(pose, { x: 0, y: 0, z: 0 }, target, 14, 4);
-    assert.equal(guns.length, HULL.guns_x_m.length);
+    assert.equal(guns.length, GALLEON.guns_z_m.length);
     for (const gun of guns) {
       assert.ok(Math.sign(gun.velocity_m_s.z) === Math.sign(target.z) && Math.sign(gun.origin_m.z) === Math.sign(target.z));
-      assert.ok(gun.velocity_m_s.y > 0 && gun.origin_m.y > pose.position_m.y + HULL.size_m.y / 2);
+      assert.ok(gun.velocity_m_s.y > 0 && gun.origin_m.y > pose.position_m.y + GALLEON.deck_y_m);
+      // Each muzzle is clear of the ship's own oak (a shot never starts inside its hull).
+      const o = gun.origin_m, local = quaternionInverseRotate(pose.orientation, { x: o.x - pose.position_m.x, y: o.y - pose.position_m.y, z: o.z - pose.position_m.z });
+      assert.ok(g.distance(local) > 0, JSON.stringify(local));
       assert.doesNotThrow(() => bodyCutCommand("shot", { ...gun, radius_m: .2, flight_s: 3 } as never));
     }
   }
-  const rest = { position_m: { x: 0, y: hullRestY(), z: 0 }, orientation: turn(0) };
+  const rest = { position_m: { x: 0, y: galleonRestY(), z: 0 }, orientation: galleonHeading(0) };
   assert.equal(foundered(rest, ARENA.waterline_m, 75), false);
   assert.equal(foundered({ ...rest, position_m: { ...rest.position_m, y: ARENA.waterline_m - 1 } }, ARENA.waterline_m, 75), true, "deck under");
+  assert.equal(foundered({ ...rest, position_m: { ...rest.position_m, y: galleonRestY() - .3 } }, ARENA.waterline_m, 75), false, "low in the water, deck still clear");
   assert.equal(foundered({ ...rest, orientation: { x: Math.sin(.7), y: 0, z: 0, w: Math.cos(.7) } }, ARENA.waterline_m, 75), true, "capsized past 75 degrees");
   assert.throws(() => bodyCutCommand("shot", { origin_m: { x: 0, y: 0, z: 0 }, velocity_m_s: { x: 1, y: 0, z: 0 }, radius_m: 5, flight_s: 1 }), /radius_m/);
   assert.throws(() => bodyCutCommand("blast", {}), /unknown command/);
 });
 
-test("body-cut: a shot opens a body-local cut in the hull it lands on, keeps the rest, and stops at the sea", async () => {
+test("body-cut: a shot opens a body-local cut in the galleon it lands on, keeps the rest, and stops at the sea", async () => {
   const { Box3DWorld } = await import("../../../interaction/adapters/box3d/world");
-  const scene = createBroadsideScene();
+  const g = galleon(), scene = createBroadsideScene();
   scene.systems = { ...scene.systems, fluid: false };
   const plan = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities);
   const ships = plan.document.entities.filter(e => e.kind === "broadside.ship").map(entity => ({ entity, recipe: helmRuntime.body!(entity) }));
   const world = await Box3DWorld.create(scene, ships, 1);
   try {
     const [jackdaw, kestrel] = ["jackdaw", "kestrel"].map(id => world.bodies.get(id)!);
-    // Box3D weighs the shell.
-    assert.ok(Math.abs(jackdaw!.native.getMass() - cutMassProperties("box", HULL.size_m, HULL.density_kg_m3, [hullHold()]).mass_kg) < 1e-3 * jackdaw!.native.getMass());
+    // Box3D weighs the geometry (oak and ballast).
+    const mass = g.massProperties(GALLEON.density_kg_m3).mass_kg;
+    assert.ok(Math.abs(jackdaw!.native.getMass() - mass) < 2e-3 * mass, `${jackdaw!.native.getMass()} vs ${mass}`);
     const pose = { position_m: jackdaw!.native.getPosition(), orientation: jackdaw!.native.getRotation() };
     const target = kestrel!.native.getPosition();
-    // A flat shot from Jackdaw's side, abreast of Kestrel (the ships start staggered) and at its waterline, lands on
-    // its facing side. (From the rail the same shot clears Kestrel's low rail and lands on its deck.)
-    const flat = broadside(pose, { x: 0, y: 0, z: 0 }, target, 14, 0)[1]!, gun = { ...flat, origin_m: { ...flat.origin_m, x: target.x, y: ARENA.waterline_m + .15 } };
+    // A flat shot from Jackdaw's side, abreast of Kestrel (the ships start staggered), lands on Kestrel's facing side
+    // between the sea and the rail (it drops 0.28 m on the way).
+    const flat = broadside(pose, { x: 0, y: 0, z: 0 }, target, 14, 0)[1]!, gun = { ...flat, origin_m: { ...flat.origin_m, x: target.x, y: ARENA.waterline_m + .45 } };
     const hit = world.shoot({ command: "shot", ...gun, radius_m: .2, flight_s: 3, surface_y_m: ARENA.waterline_m, exclude: "jackdaw" });
     assert.equal(hit.hull, "kestrel", JSON.stringify({ hit, gun, target }));
     const cuts = kestrel!.description.cuts!;
-    assert.equal(cuts.length, 2, "the hold and one breach");
-    assert.deepEqual(cuts[0], hullHold(), "the authored hold is kept");
-    const breach = cuts[1]!;
-    // Kestrel faces -x (half a turn about y): Jackdaw's shot meets its local +z side (world -z).
-    assert.ok(Math.abs(Math.abs(breach.center_m.z) - HULL.size_m.z / 2) < .02, JSON.stringify(breach));
+    assert.equal(cuts.length, 1, "one breach");
+    const breach = cuts[0]!;
+    // Kestrel's bow points along -x: its starboard (body -x) faces Jackdaw. The breach is centred where the shot meets
+    // the authored hull (the visible surface, not Box3D's proxy blocks), at the shot's height.
+    assert.ok(breach.center_m.x < -0.3 && breach.center_m.x > -0.6, JSON.stringify(breach));
+    assert.ok(Math.abs(g.surfaceDistance(breach.center_m)) < 0.01, `surface distance ${g.surfaceDistance(breach.center_m)}`);
+    assert.ok(breach.center_m.y > GALLEON.waterline_m && breach.center_m.y < GALLEON.deck_y_m, JSON.stringify(breach));
+    assert.ok(Math.abs(hit.point_m.y - target.y - breach.center_m.y) < 1e-6, "the reported point is the breach's");
     assert.deepEqual(breach.halfExtents_m, { x: .2, y: .2, z: .2 });
-    assert.equal(jackdaw!.description.cuts!.length, 1, "the shooter is untouched");
+    assert.equal(jackdaw!.description.cuts!.length, 0, "the shooter is untouched");
     // The fluid and the renderer read the same live cut list.
     const parts = world.renderBodies().find(b => b.description.id === "interactive:kestrel")!;
-    assert.equal(parts.description.cuts!.length, 2);
+    assert.equal(parts.description.cuts!.length, 1);
     // Fired straight down from above the sea beside the ships, a shot stops at the water.
     const splash = world.shoot({ command: "shot", origin_m: { x: 0, y: 2, z: 0 }, velocity_m_s: { x: 0, y: -5, z: 0 }, radius_m: .2, flight_s: 3, surface_y_m: ARENA.waterline_m });
     assert.equal(splash.hull, undefined);

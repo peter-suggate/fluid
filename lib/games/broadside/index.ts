@@ -7,10 +7,9 @@ import type { GameBundle } from "../kit";
 import { GAMES_SHELF, gameDocument, gameEntity, roundKind, gameKitBundle } from "../kit";
 import { createEmptyScene } from "../../core/empty-scene";
 import type { SceneDescription } from "../../core/model";
-import { cutMassProperties } from "../../core/cut-mass";
 import { ARENA } from "./arena";
 import { applyBroadsideLook, broadsidePresentation } from "./look";
-import { BROADSIDE_KEYS, HULL, cannonBehavior, cannonRuntime, helmBehavior, helmRuntime, hullBehavior, hullHold, hullRuntime, shipKind } from "./ship";
+import { BROADSIDE_KEYS, GALLEON, cannonBehavior, cannonRuntime, galleonHeading, helmBehavior, helmRuntime, hullBehavior, hullRuntime, shipKind } from "./ship";
 
 export * from "./ship";
 export { ARENA } from "./arena";
@@ -18,10 +17,9 @@ export { applyBroadsideLook, broadsidePresentation } from "./look";
 
 export const BROADSIDE_SCENE_ID = "broadside";
 
-/** The intact hull's rest height (its centre): its shell's mass over the sea's density and its waterplane. */
-export function hullRestY(): number {
-  const d = HULL.size_m, mass = cutMassProperties("box", d, HULL.density_kg_m3, [hullHold()]).mass_kg;
-  return ARENA.waterline_m - mass / (1000 * d.x * d.z) + d.y / 2;
+/** The intact galleon's rest height (its centre): released upright at its balance waterline (GALLEON.waterline_m). */
+export function galleonRestY(waterline_m: number = ARENA.waterline_m): number {
+  return waterline_m - GALLEON.waterline_m;
 }
 
 const plugins = [cannonBehavior, helmBehavior, hullBehavior, ...gameKitBundle.behaviors];
@@ -38,12 +36,13 @@ export function createBroadsideScene(): SceneDescription {
   scene.fluid = { ...scene.fluid, initialCondition: "tank-fill", density_kg_m3: 1000, dynamicViscosity_Pa_s: 0, surfaceTension_N_m: 0,
     initialVelocity_m_s: { x: 0, y: 0, z: 0 }, gravity_m_s2: { x: 0, y: -9.81, z: 0 } };
   applyBroadsideLook(scene);
-  const y = hullRestY();
+  const y = galleonRestY();
   const ships = [
-    gameEntity(shipKind, "jackdaw", { position_m: { x: -2.2, y, z: -2.2 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
+    // Jackdaw's bow points along +x (the galleon's keel is its body z: a quarter turn about y).
+    gameEntity(shipKind, "jackdaw", { position_m: { x: -2.2, y, z: -2.2 }, orientation: galleonHeading(0) },
       { player: "1", name: "Jackdaw", enemy: "kestrel", waterline_m: ARENA.waterline_m }, "Jackdaw"),
     // Kestrel sails the other way: half a turn about y, so the two broadsides face across the cove.
-    gameEntity(shipKind, "kestrel", { position_m: { x: 2.2, y, z: 2.2 }, orientation: { x: 0, y: 1, z: 0, w: 0 } },
+    gameEntity(shipKind, "kestrel", { position_m: { x: 2.2, y, z: 2.2 }, orientation: galleonHeading(Math.PI) },
       { player: "2", name: "Kestrel", enemy: "jackdaw", waterline_m: ARENA.waterline_m }, "Kestrel"),
   ];
   const round = gameEntity(roundKind, "round", { x: 0, y: ARENA.height_m - .3, z: 0 }, {

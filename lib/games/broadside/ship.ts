@@ -1,10 +1,11 @@
 /**
  * Broadside's ship (lane B, docs/plans/games/PLAN.md): one free hull and three behaviors.
  *
- * - The hull is a box minus its sealed hold (BodyRecipe.cuts). Box3D owns the body, and its mass and contact are the
- *   hull's five walls (colliders), so it weighs exactly the shell (cut-mass.ts). The fluid and the renderer see the box
- *   minus its cuts, so water meets the outer skin and, once a shot opens a breach, pours through it into the hold.
- *   Nothing scripts a sink: the flood's weight reaches the hull through the pressure coupling.
+ * - The hull is the sailing galleon, a sampled-volume body (lib/core/sampled-body.ts) minus its live cuts
+ *   (BodyRecipe.cuts, empty until a shot lands). The fluid, the raster and picking read the galleon's own geometry; Box3D
+ *   owns the body through its proxy boxes (SampledBodyGeometry.proxyBoxes), which weigh what the geometry weighs. Water
+ *   meets the authored hull and, once a shot opens a breach, pours through it into the hold. Nothing scripts a sink:
+ *   the flood's weight reaches the hull through the pressure coupling.
  * - `broadside.helm`: the sail (furled, half, full) drives the hull along its heading with a force at the mast head,
  *   so a full sail heels it; the rudder turns it with a lift that grows with the square of the speed through the water.
  * - `broadside.cannon`: a broadside from the side facing the enemy. Each gun's shot flies through the `body-cut` host
@@ -21,6 +22,7 @@ import { BODY_CUT_CAPABILITY, FLUID_VOLUME_CAPABILITY } from "../../interaction/
 import { quaternionRotate } from "../../core/rigid-body";
 import type { Quaternion, Vec3 } from "../../core/model";
 import type { SolidBoxCut } from "../../core/solid-cuts";
+import { sampledBodyGeometry, type SampledBodySpec } from "../../core/sampled-body";
 import { gameEditor, gameSchema, num, roundPorts, str, type SettingRule } from "../kit";
 
 export const SHIP_KIND = "broadside.ship";
@@ -36,35 +38,50 @@ export const BROADSIDE_KEYS = {
 export type BroadsidePlayer = keyof typeof BROADSIDE_KEYS;
 
 /**
- * The hull, body-local, x along the keel (+x the bow), y up. Walls two cells thick at h = 12.5 cm. The shell's
- * density (oak and ballast) is above water's, so a hold that floods to the sea sinks the ship; intact, the hull
- * floats with a third of its height clear (draft 0.83 of 1.25 m), and its hold (3.9 m^3) outweighs that reserve.
+ * The galleon, body-local (the body frame of SampledBodyGeometry: the intact centre of mass at the origin), z along
+ * the keel (+z the bow), y up, +x to port. At a tenth of the asset's size it is 3.6 m from stern to bow, 1 m in the
+ * beam and its main deck stands 0.38 m above the centre. Sails, rigging and the pennant are cloth's, not the body's.
+ * Oak at 261 kg/m^3 with the keel's ballast (eight times as dense below asset height -2.5 m) weighs 911 kg and floats
+ * at its authored waterline (asset y = 0, 0.0377 m above the centre): the envelope below body y = 0.0374 m holds
+ * exactly that mass of sea (GALLEON.waterline_m, asserted against the geometry by verification/broadside.test.ts).
+ * Its hold (the envelope less the oak, 0.84 m^3) floods to more than the ship's reserve, so a holed ship founders.
  */
-export const HULL = {
-  size_m: { x: 4, y: 1.25, z: 2 },
-  wall_m: .25,
-  density_kg_m3: 1100,
-  mastHeight_m: 2.5,
-  /** Guns along each rail, local x, on the deck. */
-  guns_x_m: [-1.2, 0, 1.2],
-  gunHeight_m: .15,
+export const GALLEON = {
+  spec: { asset: "sailing-galleon", scale: 0.1, exclude: ["sail", "rope", "Tar-black pennant"], shell_m: 0.15,
+    ballast: { below_m: -2.5, factor: 8 } } satisfies SampledBodySpec as SampledBodySpec,
+  density_kg_m3: 261,
+  /** The balance waterline, body y (the sea's surface on the upright intact ship). */
+  waterline_m: 0.0374,
+  /** The hull's box, body frame (keel to main deck, stern to bow; the masts and bowsprit stand clear of it). */
+  hull_m: { min: { x: -0.5, y: -0.38, z: -1.6 }, max: { x: 0.5, y: 0.4, z: 2.0 } },
+  deck_y_m: 0.38,
+  /** Where the sails' pull acts: the centre of effort, above the main mast. */
+  sailEffort_m: { x: 0, y: 1.6, z: 0.2 },
+  /** The rudder's lever arm: the sternpost. */
+  stern_z_m: -1.6,
+  /** Guns along each rail: body z, at `gunHeight_m` over the centre, `gunReach_m` out from the keel. */
+  guns_z_m: [-0.2, 0.4, 1.0],
+  gunHeight_m: 0.5,
+  gunReach_m: 0.55,
+  /** Proxy boxes per side of Box3D's blocks (SampledBodyGeometry.proxyBoxes), in envelope cells. */
+  proxyBlock: 8,
 } as const;
-export function hullHold(): SolidBoxCut {
-  const { size_m: d, wall_m: w } = HULL;
-  return { center_m: { x: 0, y: 0, z: 0 }, halfExtents_m: { x: d.x / 2 - w, y: d.y / 2 - w, z: d.z / 2 - w }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
+/** Yaw (about +y) that sails the galleon's bow (+z body) along world heading `heading` (radians from +x toward -z). */
+export function galleonHeading(heading: number): Quaternion {
+  const yaw = heading + Math.PI / 2;
+  return { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
 }
-/** The shell as Box3D boxes that partition it: keel and deck slabs, then the sides and ends between them. */
-export function hullWalls(): NonNullable<BodyRecipe["colliders"]> {
-  const { size_m: d, wall_m: w } = HULL, inner = d.y - 2 * w;
-  return [
-    { id: "keel", offset_m: { x: 0, y: -(d.y - w) / 2, z: 0 }, dimensions_m: { x: d.x, y: w, z: d.z } },
-    { id: "deck", offset_m: { x: 0, y: (d.y - w) / 2, z: 0 }, dimensions_m: { x: d.x, y: w, z: d.z } },
-    { id: "port", offset_m: { x: 0, y: 0, z: -(d.z - w) / 2 }, dimensions_m: { x: d.x, y: inner, z: w } },
-    { id: "starboard", offset_m: { x: 0, y: 0, z: (d.z - w) / 2 }, dimensions_m: { x: d.x, y: inner, z: w } },
-    { id: "stern", offset_m: { x: -(d.x - w) / 2, y: 0, z: 0 }, dimensions_m: { x: w, y: inner, z: d.z - 2 * w } },
-    { id: "bow", offset_m: { x: (d.x - w) / 2, y: 0, z: 0 }, dimensions_m: { x: w, y: inner, z: d.z - 2 * w } },
-  ];
+/** The lower hold, body frame: the probe the hull's meter measures (inside the envelope, clear of the oak walls). */
+export function galleonHold(): SolidBoxCut {
+  return { center_m: { x: 0, y: 0.025, z: 0 }, halfExtents_m: { x: 0.25, y: 0.175, z: 1.2 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
 }
+/** Box3D's proxy (the geometry must be loaded: lib/core/sampled-body-loader.ts, `sampledBodies` below). */
+export function galleonColliders(): NonNullable<BodyRecipe["colliders"]> {
+  return sampledBodyGeometry(GALLEON.spec).proxyBoxes(GALLEON.density_kg_m3, GALLEON.proxyBlock).map((box, i) => ({
+    id: `proxy-${i}`, offset_m: { ...box.center_m }, density_kg_m3: box.density_kg_m3,
+    dimensions_m: { x: 2 * box.halfExtents_m.x, y: 2 * box.halfExtents_m.y, z: 2 * box.halfExtents_m.z } }));
+}
+const hullSize = (): Vec3 => ({ x: GALLEON.hull_m.max.x - GALLEON.hull_m.min.x, y: GALLEON.hull_m.max.y - GALLEON.hull_m.min.y, z: GALLEON.hull_m.max.z - GALLEON.hull_m.min.z });
 
 const rules: Record<string, SettingRule> = {
   player: { choices: ["1", "2"] }, name: { maxLength: 40 }, enemy: { maxLength: 80 },
@@ -72,7 +89,7 @@ const rules: Record<string, SettingRule> = {
   muzzle_m_s: { min: 1, max: 60 }, elevation_deg: { min: -10, max: 45 }, reload_s: { min: .2, max: 30 }, shotRadius_m: { min: .05, max: 1 },
   waterline_m: { min: -100, max: 100 }, capsize_deg: { min: 10, max: 120 },
 };
-const schema = gameSchema({ player: "1", name: "Jackdaw", enemy: "kestrel", sailForce_N: 2200, rudderLift_N_s2_m2: 900,
+const schema = gameSchema({ player: "1", name: "Jackdaw", enemy: "kestrel", sailForce_N: 200, rudderLift_N_s2_m2: 130,
   muzzle_m_s: 14, elevation_deg: -6, reload_s: 4, shotRadius_m: .2, waterline_m: 1, capsize_deg: 75 }, rules);
 const player = (ctx: BehaviorTickContext): BroadsidePlayer => (str(ctx.entity.config, "player") === "2" ? 2 : 1);
 const playing = (phase: { value: string }) => phase.value === "play";
@@ -102,7 +119,7 @@ export const hullBehavior: BehaviorPlugin = {
 export const shipKind: EntityKindPlugin = {
   id: SHIP_KIND, schema, editor: gameEditor("Ship", "Broadside", 0, schema, rules),
   placement: { alignment: "upright", overlap: "reject" },
-  preview: () => ({ shape: "box", dimensions_m: { ...HULL.size_m } }),
+  preview: () => ({ shape: "box", dimensions_m: hullSize() }),
   compose: config => [
     { id: "helm", type: HELM_BEHAVIOR, version: schema.version, config },
     { id: "cannon", type: CANNON_BEHAVIOR, version: schema.version, config },
@@ -130,19 +147,21 @@ export const SAIL_LEVELS = [0, .5, 1] as const;
 
 /** The helm's force and torque this tick, world frame, about the hull's centre: pure, for the tests. */
 export function helmWrench(q: Quaternion, v: Vec3, sail: number, steer: number, sailForce_N: number, rudderLift: number): { force_N: Vec3; torque_N_m: Vec3 } {
-  const ahead = rotate(q, { x: 1, y: 0, z: 0 }), up = rotate(q, { x: 0, y: 1, z: 0 }), side = rotate(q, { x: 0, y: 0, z: 1 });
-  // The sail pulls at the mast head: forward drive, and a heel moment from the height it acts at.
-  const thrust = scale(ahead, sail * sailForce_N), mast = scale(up, HULL.mastHeight_m);
+  // Bow +z, starboard -x (the right hand of a helmsman facing the bow with +y up).
+  const ahead = rotate(q, { x: 0, y: 0, z: 1 }), starboard = rotate(q, { x: -1, y: 0, z: 0 });
+  // The sail pulls at its centre of effort: forward drive, and a heel moment from the height it acts at.
+  const thrust = scale(ahead, sail * sailForce_N), effort = rotate(q, GALLEON.sailEffort_m);
   // The rudder at the stern: a side force growing as the square of the speed through the water, so a ship at rest
   // cannot turn; its moment about the centre turns the bow toward `steer` (+1 starboard).
-  const u = dot(v, ahead), lift = scale(side, -steer * rudderLift * u * Math.abs(u)), stern = scale(ahead, -HULL.size_m.x / 2);
-  return { force_N: add(thrust, lift), torque_N_m: add(cross(mast, thrust), cross(stern, lift)) };
+  const u = dot(v, ahead), lift = scale(starboard, -steer * rudderLift * u * Math.abs(u)), stern = scale(ahead, GALLEON.stern_z_m);
+  return { force_N: add(thrust, lift), torque_N_m: add(cross(effort, thrust), cross(stern, lift)) };
 }
 
 export const helmRuntime: PhysicsBehaviorFactory = {
   type: HELM_BEHAVIOR,
-  body: entity => ({ shape: { shape: "box", dimensions_m: { ...HULL.size_m } }, motion: "dynamic", density: HULL.density_kg_m3, friction: .4, restitution: .05,
-    colliders: hullWalls(), cuts: [hullHold()] }),
+  sampledBodies: [GALLEON.spec],
+  body: () => ({ shape: { shape: "box", dimensions_m: hullSize() }, sampledVolume: GALLEON.spec, motion: "dynamic", density: GALLEON.density_kg_m3,
+    friction: .4, restitution: .05, colliders: galleonColliders(), cuts: [] }),
   create: () => {
     const phase = { value: "play" };
     let sail = 0;
@@ -163,11 +182,11 @@ export const helmRuntime: PhysicsBehaviorFactory = {
 
 /** The guns' muzzles and shot velocities for a broadside toward `target_m`, world frame: pure, for the tests. */
 export function broadside(pose: { position_m: Vec3; orientation: Quaternion }, velocity_m_s: Vec3, target_m: Vec3, muzzle_m_s: number, elevation_deg: number) {
-  const q = pose.orientation, side = rotate(q, { x: 0, y: 0, z: 1 }), to = { x: target_m.x - pose.position_m.x, y: 0, z: target_m.z - pose.position_m.z };
+  const q = pose.orientation, side = rotate(q, { x: 1, y: 0, z: 0 }), to = { x: target_m.x - pose.position_m.x, y: 0, z: target_m.z - pose.position_m.z };
   const facing = dot(to, side) >= 0 ? 1 : -1, out = scale(side, facing), flat = Math.hypot(out.x, out.z) || 1;
   const e = elevation_deg * Math.PI / 180, dir = { x: out.x / flat * Math.cos(e), y: Math.sin(e), z: out.z / flat * Math.cos(e) };
-  return HULL.guns_x_m.map(x => {
-    const local = { x, y: HULL.size_m.y / 2 + HULL.gunHeight_m, z: facing * (HULL.size_m.z / 2 + .05) };
+  return GALLEON.guns_z_m.map(z => {
+    const local = { x: facing * GALLEON.gunReach_m, y: GALLEON.gunHeight_m, z };
     return { origin_m: add(pose.position_m, rotate(q, local)), velocity_m_s: add(velocity_m_s, scale(dir, muzzle_m_s)) };
   });
 }
@@ -189,17 +208,17 @@ export const cannonRuntime: PhysicsBehaviorFactory = {
   },
 };
 
-/** The deck is under when its centre is below the sea by a quarter of the hull's height; capsized past capsize_deg. */
+/** The main deck is under when it is 0.2 m below the sea (a quarter of the hull's depth); capsized past capsize_deg. */
 export function foundered(pose: { position_m: Vec3; orientation: Quaternion }, waterline_m: number, capsize_deg: number): boolean {
-  const up = rotate(pose.orientation, { x: 0, y: 1, z: 0 }), deck = add(pose.position_m, scale(up, HULL.size_m.y / 2));
-  return deck.y < waterline_m - HULL.size_m.y / 4 || up.y < Math.cos(capsize_deg * Math.PI / 180);
+  const up = rotate(pose.orientation, { x: 0, y: 1, z: 0 }), deck = add(pose.position_m, scale(up, GALLEON.deck_y_m));
+  return deck.y < waterline_m - hullSize().y / 4 || up.y < Math.cos(capsize_deg * Math.PI / 180);
 }
 
 export const hullRuntime: PhysicsBehaviorFactory = {
   type: HULL_BEHAVIOR,
   create: () => {
     let wait = 0, reported = -1, sunk = false;
-    const hold = hullHold().halfExtents_m, capacity_L = Math.round(8 * hold.x * hold.y * hold.z * 1000);
+    const holdBox = galleonHold(), hold = holdBox.halfExtents_m, capacity_L = Math.round(8 * hold.x * hold.y * hold.z * 1000);
     return { tick: (phase, ctx) => {
       const b = body(ctx); if (!b) return;
       const c = ctx.entity.config, name = str(c, "name");
@@ -207,7 +226,7 @@ export const hullRuntime: PhysicsBehaviorFactory = {
         wait -= ctx.dt_s; if (wait > 0) return; wait += .25;
         // The hold's water, measured over the world box that holds the hold at this pose (a listing hull's box
         // grows; the measurement reads the hold and a sliver of the sea at its corners).
-        const p = b.transform.position_m, q = b.transform.orientation, e = { x: 0, y: 0, z: 0 };
+        const q = b.transform.orientation, p = add(b.transform.position_m, rotate(q, holdBox.center_m)), e = { x: 0, y: 0, z: 0 };
         for (const [i, a] of (["x", "y", "z"] as const).entries()) {
           const unit = { x: i === 0 ? 1 : 0, y: i === 1 ? 1 : 0, z: i === 2 ? 1 : 0 }, col = rotate(q, unit);
           e.x += Math.abs(col.x) * hold[a]; e.y += Math.abs(col.y) * hold[a]; e.z += Math.abs(col.z) * hold[a];
