@@ -52,7 +52,7 @@ import { ClothFrameTimer, ClothStagePasses, type ClothConvergence, type ClothDoc
 import { usePerformanceInstrumentationStore } from '../core/stores/performance-instrumentation-store';
 import { fluidStepResult, type FluidStepRequest, type FluidStepResult } from '../interaction/runtime/physics';
 import type { FluidExchange } from '../interaction/contracts';
-import { addClothReactions, clothCoupled, clothCouplingTerms, clothStepFrames, type ClothCouplingTerms } from './coupling';
+import { addClothReactions, clothCoupled, clothCouplingTerms, clothSampledSlots, clothStepFrames, type ClothCouplingTerms } from './coupling';
 import { ClothFluidSampler, clothFluidSource } from './fluid-sample';
 import type { ClothFrameReaction } from './gpu-solver';
 
@@ -374,7 +374,7 @@ export class ClothSystem {
         hooks: { afterFrame: hooks.afterFrame, filter: hooks.filter, afterNewtonStep: hooks.afterNewtonStep, beforeFinish: hooks.beforeFinish, stepEnd: hooks.stepEnd },
         ...(this.options.contactLinearizationAB ? { contactLinearizationAB: this.options.contactLinearizationAB } : {}),
         // The world's bodies meet the cloth at the scene contact's radius and stiffness.
-        ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r } } : {}),
+        ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r, sampledSlots: clothSampledSlots(this.scene) } } : {}),
       });
       if (terms) solver.setExternalVertices(terms.vertices);
       contact.bind({ positions: solver.positions, velocities: solver.velocities, stepStart: solver.stepStart, ...(prediction === 'target' ? { target: solver.inertialTarget } : {}), direction: solver.newtonDirection, control: solver.newtonControl });

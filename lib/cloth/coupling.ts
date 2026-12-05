@@ -18,6 +18,7 @@ import type { RigidBodyState } from '../core/rigid-body';
 import type { SceneDescription } from '../core/model';
 import type { ClothExternalFrame, ClothExternalVertex, ClothFrameReaction } from './gpu-solver';
 import { CLOTH_EXT_FRAMES } from './external-wgsl';
+import { sampledBodyGeometry, sampledBodySlot, type SampledBodySpec } from '../core/sampled-body';
 import type { ClothDocument, ClothVector } from './types';
 
 export interface ClothCouplingTerms {
@@ -105,8 +106,30 @@ export function clothBodyShape(body: RigidBodyState['description']): ClothExtern
     case 'box': return { kind: 'box', halfExtents_m: [d.x / 2, d.y / 2, d.z / 2] };
     case 'sphere': return { kind: 'sphere', radius_m: d.x };
     case 'capsule': return { kind: 'capsule', radius_m: d.x, halfLength_m: d.y / 2 };
+    case 'sampled-volume':
+      if (!body.sampledVolume) throw new Error(`Cloth contact: sampled-volume body '${body.id}' has no sampledVolume spec`);
+      return clothSampledShape(body.sampledVolume);
     default: throw new Error(`Cloth contact with an interactive body of shape '${body.shape}' is not supported ('${body.id}')`);
   }
+}
+
+/** The sampled-volume geometry slots of the scene's bodies the cloth may contact (ClothExternalOptions.sampledSlots):
+ * every moving, non-boundary `sampled-volume` body. Its geometry must be loaded (sampledBodyGeometry throws). */
+export function clothSampledSlots(scene: SceneDescription): number[] {
+  const slots = new Set<number>();
+  for (const b of scene.rigidBodies ?? []) {
+    if (b.shape !== 'sampled-volume' || b.motion === 'static' || b.fluidBoundary) continue;
+    if (!b.sampledVolume) throw new Error(`Cloth contact: sampled-volume body '${b.id}' has no sampledVolume spec`);
+    slots.add(sampledBodySlot(b.sampledVolume));
+  }
+  return [...slots].sort((x, y) => x - y);
+}
+
+/** A sampled-volume body's contact shape: the fluid's collision `distance` grid of its loaded geometry (the solver's
+ * ClothExternalOptions.sampledSlots must hold its slot); reach covers its bounds' farthest corner. */
+export function clothSampledShape(spec: SampledBodySpec): ClothExternalFrame['shape'] {
+  const { min, max } = sampledBodyGeometry(spec).bounds;
+  return { kind: 'sampled', slot: sampledBodySlot(spec), reach_m: Math.hypot(Math.max(-min.x, max.x), Math.max(-min.y, max.y), Math.max(-min.z, max.z)) };
 }
 
 /** Whether the cloth contacts this body of the world: a moving body (dynamic or kinematic), not a fluid enclosure. */
@@ -126,6 +149,7 @@ export function clothStepFrames(terms: ClothCouplingTerms, bodies: readonly Rigi
     // the only difference, as Box3D adds the reaction impulse to the same step).
     const I = b.inertiaBody_kg_m2, dynamic = b.inverseMass_kg > 0 && !b.held && !b.kinematic, a = dynamic ? gravity.map(c => c * dt * dt) : [0, 0, 0];
     return { shape: contact ? clothBodyShape(b.description) : { kind: 'none' }, contact,
+      ...(contact && b.description.cuts?.length ? { cuts: b.description.cuts } : {}),
       ...(dynamic ? { body: { mass_kg: b.mass_kg, inertia_kg_m2: [I.x, I.y, I.z] as ClothVector } } : {}),
       start: { position_m: [p.x, p.y, p.z], orientation: q },
       end: { position_m: [p.x + v.x * dt + a[0]!, p.y + v.y * dt + a[1]!, p.z + v.z * dt + a[2]!], orientation: clothAdvanceOrientation(q, [w.x, w.y, w.z], dt) } };

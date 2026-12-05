@@ -33,7 +33,9 @@ import {
   CLOTH_BINDING, CLOTH_DISPATCH_STRIDE, CLOTH_SCRIPT_KIND, CLOTH_SEGMENT_ALIGN, CLOTH_SLOT, CLOTH_STATE, CLOTH_STATE_SEGMENTS, CLOTH_STATUS,
   CLOTH_STATUS_RING_BASE, CLOTH_STATUS_RING_SLOTS, CLOTH_STATUS_WORD, CLOTH_STATUS_SLOT_WORDS, CLOTH_STATUS_WORDS, CLOTH_WORKGROUP, clothSolverWGSL,
 } from './gpu-solver-wgsl';
-import { CLOTH_EXT, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
+import { CLOTH_EXT, CLOTH_EXT_CUT_RECORDS, CLOTH_EXT_CUTS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
+import { packSolidBoxCuts, type SolidBoxCut } from '../core/solid-cuts';
+import { packSampledFluidTables } from '../core/sampled-body-gpu';
 
 /** Storage buffers per stage the solver binds (topo counts twice, as topo and topo4); C2's contact adds three (its
  * block, the line-search filter output and the contact state). */
@@ -126,13 +128,22 @@ export interface ClothExternalOptions {
   /** The frame contact's penalty stiffness (N/m) and radius (m): the document's own (clothContactStiffness, clothContactRadius). */
   readonly kc_N_m: number;
   readonly radius_m: number;
+  /** Sampled-volume geometry slots (lib/core/sampled-body.ts) the frames may contact: their collision distance grids
+   * (`packSampledFluidTables`, the fluid's own `distance` field) are copied once into the state buffer after the cut
+   * region. A frame of a slot not listed here is refused. */
+  readonly sampledSlots?: readonly number[];
 }
 
 /** A rigid frame over one step (world metres, quaternions xyzw): a body's pose at the step start and its predicted
  * pose at the step end. `shape` is what the cloth contacts (none: attachments only); `contact` false skips it. */
 export interface ClothExternalFrame {
   readonly shape: { readonly kind: 'none' } | { readonly kind: 'sphere'; readonly radius_m: number } | { readonly kind: 'capsule' | 'cylinder'; readonly radius_m: number; readonly halfLength_m: number }
-    | { readonly kind: 'box'; readonly halfExtents_m: ClothVector };
+    | { readonly kind: 'box'; readonly halfExtents_m: ClothVector }
+    /** A sampled-volume body: geometry slot `slot` (ClothExternalOptions.sampledSlots), `reach_m` the body-frame
+     * distance from its origin to the farthest corner of its bounds. */
+    | { readonly kind: 'sampled'; readonly slot: number; readonly reach_m: number };
+  /** Body-local box cuts (the body description's `cuts`): the contact distance is max(d, -box) per cut, as the fluid's. */
+  readonly cuts?: readonly SolidBoxCut[];
   readonly contact: boolean;
   readonly start: { readonly position_m: ClothVector; readonly orientation: readonly [number, number, number, number] };
   /** The body's predicted end pose (its own velocity over dt). A dynamic body's end pose then moves within the step. */
@@ -585,6 +596,8 @@ export class ClothGPUSolver {
   private externalFrames = 0;
   /** Whether any of the step's frames is a dynamic body (the joint step's extBodyPrep and extBodyDir run). */
   private externalDynamic = false;
+  /** The sampled geometry slots packed into the state buffer (ClothExternalOptions.sampledSlots). */
+  private readonly sampledSlots: ReadonlySet<number>;
   private externalAnchorsPending = false;
   private externalNormalsPending = false;
   /** Every attachment begins at the next setExternalFrames (after setExternalVertices or a new state); a step encoded
@@ -629,7 +642,16 @@ export class ClothGPUSolver {
     const label = options.label ?? 'Cloth', storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     const make = (name: string, bytes: number, usage = storage) => device.createBuffer({ label: `${label} ${name}`, size: Math.max(256, align(bytes, 256)), usage });
     this.positions = make('positions', 16 * this.tables.stride);
-    this.state = make('state', 16 * this.tables.stateRecords);
+    // With external terms the state buffer ends with the frames' cut region and the sampled bodies' distance grids
+    // (extCutBase, extSampledBase): written here and by setExternalFrames, never by uploadState (stateRecords only).
+    const sampledSlots = options.external?.sampledSlots ?? [];
+    for (const slot of sampledSlots) if (!(Number.isInteger(slot) && slot >= 0)) throw new Error(`Cloth sampled slot ${slot} is not a geometry slot`);
+    const sampled = sampledSlots.length ? packSampledFluidTables(new Set(sampledSlots), Math.max(...sampledSlots) + 1) : undefined;
+    for (const slot of sampledSlots) if (!sampled!.packed.has(slot)) throw new Error(`Cloth sampled slot ${slot} has no registered geometry`);
+    this.sampledSlots = sampled?.packed ?? new Set();
+    const tail = options.external ? CLOTH_EXT_CUT_RECORDS + (sampled ? sampled.data.length / 4 : 0) : 0;
+    this.state = make('state', 16 * (this.tables.stateRecords + tail));
+    if (sampled) writeBufferChunked(device.queue, this.state, 16 * (this.tables.stateRecords + CLOTH_EXT_CUT_RECORDS), sampled.data);
     this.status = make('status', 4 * CLOTH_STATUS_WORDS);
     this.topo = make('topology', 4 * this.tables.topo.length);
     this.rest = make('rest data', 4 * this.tables.rest.length);
@@ -832,8 +854,8 @@ export class ClothGPUSolver {
     this.requireExternal('frames');
     if (frames.length > CLOTH_EXT_FRAMES) throw new Error(`Cloth external terms take at most ${CLOTH_EXT_FRAMES} frames, got ${frames.length}`);
     const o = this.options.origin_m, R = CLOTH_EXT_FRAME_RECORDS, F = CLOTH_EXT_FRAME, table = new Float32Array(4 * R * Math.max(frames.length, 1));
-    const pending = new Set(beginning);
-    let dynamic = false;
+    const pending = new Set(beginning), cuts = new Float32Array(12 * CLOTH_EXT_CUTS);
+    let dynamic = false, cutCount = 0;
     if (this.externalBeginAll) { frames.forEach((_, i) => pending.add(i)); this.externalBeginAll = false; }
     frames.forEach((f, i) => {
       const unit = (q: readonly number[], what: string) => {
@@ -850,8 +872,13 @@ export class ClothGPUSolver {
       if (s.kind === 'sphere') { kind = CLOTH_EXT_SHAPE.sphere; dims = [s.radius_m, 0, 0]; reach = s.radius_m; }
       else if (s.kind === 'capsule' || s.kind === 'cylinder') { kind = CLOTH_EXT_SHAPE[s.kind]; dims = [s.radius_m, s.halfLength_m, 0]; reach = Math.hypot(s.radius_m + (s.kind === 'capsule' ? s.halfLength_m : 0), s.kind === 'cylinder' ? s.halfLength_m : 0); }
       else if (s.kind === 'box') { kind = CLOTH_EXT_SHAPE.box; dims = [...s.halfExtents_m]; reach = Math.hypot(...s.halfExtents_m); }
+      else if (s.kind === 'sampled') {
+        if (!this.sampledSlots.has(s.slot)) throw new Error(`Cloth frame ${i}: sampled slot ${s.slot} is not in the solver's sampledSlots`);
+        if (!(s.reach_m > 0 && Number.isFinite(s.reach_m))) throw new Error(`Cloth frame ${i}: a sampled body's reach must be positive and finite`);
+        kind = CLOTH_EXT_SHAPE.sampled; dims = [s.slot, 0, 0]; reach = s.reach_m;
+      }
       else if (s.kind !== 'none') throw new Error(`Cloth frame ${i}: unknown shape kind ${String((s as { kind: unknown }).kind)}`);
-      if (!dims.every(d => d >= 0 && Number.isFinite(d)) || (kind !== CLOTH_EXT_SHAPE.none && !(dims[0]! > 0))) throw new Error(`Cloth frame ${i}: shape dimensions must be positive and finite`);
+      if (!dims.every(d => d >= 0 && Number.isFinite(d)) || (kind !== CLOTH_EXT_SHAPE.none && kind !== CLOTH_EXT_SHAPE.sampled && !(dims[0]! > 0))) throw new Error(`Cloth frame ${i}: shape dimensions must be positive and finite`);
       table.set([...local(f.end.position_m, 'end'), kind], at(F.end));
       table.set(unit(f.end.orientation, 'end'), at(F.endOrientation));
       table.set([...dims, f.contact && kind !== CLOTH_EXT_SHAPE.none ? reach : 0], at(F.shape));
@@ -862,6 +889,11 @@ export class ClothGPUSolver {
         if (!(m > 0 && Number.isFinite(m) && I.every(c => c > 0 && Number.isFinite(c)))) throw new Error(`Cloth frame ${i}: a body's mass and inertia must be positive and finite`);
         table.set([m, ...I], at(F.body)); dynamic = true;
       }
+      if (f.cuts?.length) {
+        if (cutCount + f.cuts.length > CLOTH_EXT_CUTS) throw new Error(`Cloth frames take at most ${CLOTH_EXT_CUTS} cuts in all, frame ${i} brings the total to ${cutCount + f.cuts.length}`);
+        cuts.set(packSolidBoxCuts(f.cuts), 12 * cutCount);
+        table.set([3 * cutCount, f.cuts.length], at(F.cuts)); cutCount += f.cuts.length;
+      }
       table.set(table.subarray(at(F.end), at(F.end) + 3), at(F.predicted));
       table.set(table.subarray(at(F.endOrientation), at(F.endOrientation) + 4), at(F.predictedOrientation));
     });
@@ -871,6 +903,7 @@ export class ClothGPUSolver {
     this.externalDynamic = dynamic;
     for (const i of pending) if (!(Number.isInteger(i) && i >= 0 && i < frames.length)) throw new Error(`Cloth frame slot ${i} is not in the frame list`);
     this.device.queue.writeBuffer(this.state, 16 * this.tables.frameRecord, table);
+    if (cutCount) this.device.queue.writeBuffer(this.state, 16 * this.tables.stateRecords, cuts, 0, 12 * cutCount);
     if (frames.length !== this.externalFrames) {
       this.externalFrames = frames.length;
       this.device.queue.writeBuffer(this.params, 4 * (PARAM_EXT + 1), new Uint32Array([frames.length]));

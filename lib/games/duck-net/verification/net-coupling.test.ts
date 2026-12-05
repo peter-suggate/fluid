@@ -18,7 +18,8 @@ import { createEmptyScene } from '../../../core/empty-scene';
 import { validateScene, type SceneDescription } from '../../../core/model';
 import { gameEntity } from '../../kit';
 import { netKind, poleKind } from '../net';
-import { duckKind } from '../duck';
+import { duckDimensions, duckKind, duckRuntime } from '../duck';
+import type { SampledBodyGeometry } from '../../../core/sampled-body';
 import { netClothDocument } from '../net-cloth';
 import type { ClothPerformanceSample } from '../../../cloth/stage-timing';
 
@@ -61,7 +62,30 @@ test('the probe scenes validate', () => {
   for (const net of [true, false]) assert.deepEqual(validateScene(createNetProbeScene(net)), []);
 });
 
+/**
+ * DUCK_NET_PROBE_MESH=1 (measurement): the duck as the rubber duck's sampled-volume mesh (a solid body at the box's
+ * 76 g, its Box3D proxy boxes), so the cloth contacts the fluid's collision grid of the mesh. The duck kind itself
+ * stays a box: a mesh duck in the game needs its geometry loaded per entity (the host's `sampledBodies`).
+ */
+let meshDuck: SampledBodyGeometry | undefined;
+async function useMeshDuck(): Promise<SampledBodyGeometry> {
+  if (meshDuck) return meshDuck;
+  const { readFileSync } = await import('node:fs'), { gunzipSync } = await import('node:zlib');
+  const { decodeMeshVolume } = await import('../../../core/imported-assets/mesh-volume');
+  const { registerSampledBodyGeometry, SampledBodyGeometry } = await import('../../../core/sampled-body');
+  const spec = { asset: 'brook-rubber-duck', scale: 1, shell_m: 0.05 };
+  const g = registerSampledBodyGeometry(new SampledBodyGeometry(spec, decodeMeshVolume(gunzipSync(readFileSync(new URL('../../../../public/assets/duck-net/brook-rubber-duck.fvx.gz', import.meta.url))), false)));
+  const density = DUCK_MASS_KG / g.massProperties(1).volume_m3;
+  const colliders = g.proxyBoxes(density, 4).map((box, i) => ({ id: `proxy-${i}`, offset_m: { ...box.center_m }, density_kg_m3: box.density_kg_m3,
+    dimensions_m: { x: 2 * box.halfExtents_m.x, y: 2 * box.halfExtents_m.y, z: 2 * box.halfExtents_m.z } }));
+  (duckRuntime as { body: typeof duckRuntime.body }).body = e => ({ shape: { shape: 'box', dimensions_m: duckDimensions(e.config) }, sampledVolume: spec,
+    motion: 'dynamic', density, friction: 0.6, restitution: 0.2, colliders, cuts: [], appearance: 'rubber-duck' });
+  console.log(`# mesh duck: grid ${g.cells.join('x')} at ${(1000 * g.cell_m).toFixed(2)} mm, ${colliders.length} proxies, density ${density.toFixed(1)}`);
+  return meshDuck = g;
+}
+
 async function run(withNet: boolean) {
+  if (process.env.DUCK_NET_PROBE_MESH) await useMeshDuck();
   const { withUniformDevice } = await import('../../../../tests/helpers/uniform-geometric');
   const { getMethod } = await import('../../../core/method-registry');
   const { resolveMethodValues } = await import('../../../core/method-contract');
@@ -183,7 +207,7 @@ test('the net billows in the current, scoops a floating duck out of the water, a
     const u = [-q.x, -q.y, -q.z], c1 = [u[1]! * d[2]! - u[2]! * d[1]!, u[2]! * d[0]! - u[0]! * d[2]!, u[0]! * d[1]! - u[1]! * d[0]!];
     const c2 = [u[1]! * c1[2]! - u[2]! * c1[1]!, u[2]! * c1[0]! - u[0]! * c1[2]!, u[0]! * c1[1]! - u[1]! * c1[0]!];
     const l = d.map((di, i) => di + 2 * q.w * c1[i]! + 2 * c2[i]!);
-    const depth = Math.min(...l.map((li, i) => DUCK_HALF[i]! - Math.abs(li)));
+    const depth = meshDuck ? -meshDuck.fluidDistance({ x: l[0]!, y: l[1]!, z: l[2]! }) : Math.min(...l.map((li, i) => DUCK_HALF[i]! - Math.abs(li)));
     assert.ok(depth < 0.005, `vertex ${v} outside the duck (inside by ${depth.toFixed(4)} m)`);
   }
 });

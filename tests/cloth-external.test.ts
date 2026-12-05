@@ -24,9 +24,12 @@ import { clothGridData } from '../lib/cloth/grid';
 import { prepareClothTopology } from '../lib/cloth/topology';
 import type { ClothMaterial, ClothTopologyData, ClothVector } from '../lib/cloth/types';
 import { buildClothSolverModel } from '../lib/cloth/oracle';
-import { CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS } from '../lib/cloth/external-wgsl';
+import { CLOTH_EXT_CUTS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS } from '../lib/cloth/external-wgsl';
 import { ClothGPUSolver, type ClothExternalFrame, type ClothExternalVertex, type ClothFrameReaction } from '../lib/cloth/gpu-solver';
 import { CLOTH_NEWTON_SCENE_DEFAULTS } from '../lib/cloth/newton-defaults';
+import { clothSampledShape } from '../lib/cloth/coupling';
+import { registerSampledBoxFixture } from '../lib/cloth/sampled-box-fixture';
+import type { SolidBoxCut } from '../lib/core/solid-cuts';
 
 const gpu = !!process.env.WEBGPU_NODE_MODULE;
 const DT = 1 / 60, G = 9.81;
@@ -46,10 +49,10 @@ async function withDevice(run: (device: GPUDevice) => Promise<void>) {
   finally { device.destroy(); }
 }
 
-async function solverFor(device: GPUDevice, data: ClothTopologyData, gravity: ClothVector, origin: ClothVector) {
+async function solverFor(device: GPUDevice, data: ClothTopologyData, gravity: ClothVector, origin: ClothVector, sampledSlots?: number[]) {
   const model = buildClothSolverModel(prepareClothTopology(data, [net]), [net], []);
   const solver = await ClothGPUSolver.create(device, model, { dt_s: DT, gravity_m_s2: gravity, integrator: 'bdf2', newton: { ...CLOTH_NEWTON_SCENE_DEFAULTS, iterations: 16 },
-    origin_m: origin, external: { kc_N_m: 2000, radius_m: 2e-3 } });
+    origin_m: origin, external: { kc_N_m: 2000, radius_m: 2e-3, ...(sampledSlots ? { sampledSlots } : {}) } });
   const mass = Array.from(model.topology.mass_kg).reduce((a, b) => a + b, 0);
   return { solver, model, mass };
 }
@@ -179,20 +182,23 @@ test('normal drag carries a free sheet with the stream as s0 / (1 + s0 (c/m) t),
 });
 
 /** The light box's drop: the harness steps the box as Box3D does from the cloth's reactions for 150 steps. */
-async function lightBoxDrop(device: GPUDevice) {
+async function lightBoxDrop(device: GPUDevice, sampled = false) {
   const n = 14, data = clothGridData({ columns: n, rows: n, width_m: 0.3, height_m: 0.3, origin_m: [-0.15, 0.15, -0.15] });
-  const { solver, mass: sheet } = await solverFor(device, data, [0, -G, 0], [0, 0.15, 0]);
+  const m = 0.06, half: ClothVector = [0.04, 0.03, 0.04], I: ClothVector = [m * (half[1] ** 2 + half[2] ** 2) / 3, m * (half[0] ** 2 + half[2] ** 2) / 3, m * (half[0] ** 2 + half[1] ** 2) / 3];
+  // The same box as a sampled-volume body: the fluid's collision grid at 2.5 mm.
+  const fixture = sampled ? registerSampledBoxFixture('cloth-light-box', half, 0.005, 0.02, 0.01) : undefined;
+  const shape: ClothExternalFrame['shape'] = fixture ? clothSampledShape(fixture.spec) : { kind: 'box', halfExtents_m: half };
+  const { solver, mass: sheet } = await solverFor(device, data, [0, -G, 0], [0, 0.15, 0], fixture ? [(shape as { slot: number }).slot] : undefined);
   const corners = [0, n - 1, n * (n - 1), n * n - 1];
   solver.setExternalVertices(Array.from({ length: n * n }, (_, v) => corners.includes(v) ? { frame: corners.indexOf(v), weight: 1 } : undefined));
   const cornerFrames = corners.map(v => frameAt([data.restPositions_m[3 * v]!, data.restPositions_m[3 * v + 1]! + 0.01, data.restPositions_m[3 * v + 2]!], [0, 0, 0], { kind: 'none' }));
-  const m = 0.06, half: ClothVector = [0.04, 0.03, 0.04], I: ClothVector = [m * (half[1] ** 2 + half[2] ** 2) / 3, m * (half[0] ** 2 + half[2] ** 2) / 3, m * (half[0] ** 2 + half[1] ** 2) / 3];
   let p: ClothVector = [0.01, 0.15 + half[1] + 0.02, -0.005], v: ClothVector = [0, 0, 0];
   const R = CLOTH_EXT_FRAME_RECORDS, F = CLOTH_EXT_FRAME, sums: number[] = [];
   let highest = -Infinity, deepest = Infinity, mismatch = 0, contact = -1;
   const speeds: number[] = [];
   for (let s = 0; s < 150; s++) {
     const predicted: ClothVector = [p[0] + v[0] * DT, p[1] + (v[1] - G * DT) * DT, p[2] + v[2] * DT];
-    const box: ClothExternalFrame = { shape: { kind: 'box', halfExtents_m: half }, contact: true, body: { mass_kg: m, inertia_kg_m2: I },
+    const box: ClothExternalFrame = { shape, contact: true, body: { mass_kg: m, inertia_kg_m2: I },
       start: { position_m: p, orientation: IDENTITY }, end: { position_m: predicted, orientation: IDENTITY } };
     solver.setExternalFrames([...cornerFrames, box]);
     const staging = device.createBuffer({ size: solver.frameTableBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -245,6 +251,63 @@ test('the light box: corners carry box and sheet, and the box lands on the pose 
   });
 });
 
+/** A sheet dropped on a box (`shape`, optional cuts) for 150 steps: its rest positions and the weight the box carries. */
+async function sheetOnBox(device: GPUDevice, shape: ClothExternalFrame['shape'], cuts: SolidBoxCut[] = [], sampledSlots?: number[]) {
+  const n = 14, data = clothGridData({ columns: n, rows: n, width_m: 0.3, height_m: 0.3, origin_m: [-0.15, 0.15, -0.15] });
+  const { solver, mass } = await solverFor(device, data, [0, -G, 0], [0, 0.15, 0], sampledSlots);
+  solver.setExternalVertices(Array.from({ length: n * n }, () => undefined));
+  const box: ClothExternalFrame = { ...frameAt([0, 0, 0], [0, 0, 0], shape, true), ...(cuts.length ? { cuts } : {}) };
+  const sums: number[] = [];
+  for (let s = 0; s < 150; s++) {
+    const r = await step(device, solver, [box]);
+    if (s >= 120) sums.push(r[0]!.linear_N_s[1]);
+  }
+  const x = (await solver.readState()).positions_m, status = (await solver.readStatus()).status;
+  solver.destroy();
+  return { x, carried: -sums.reduce((a, b) => a + b, 0) / sums.length / DT, weight: mass * G, status, n };
+}
+
+test('a sheet on a sampled-volume box rests as on the analytic box within the grid cell, and a body cut opens the sampled surface', { skip: !gpu }, async t => {
+  await withDevice(async device => {
+    const half: ClothVector = [0.25, 0.05, 0.25], { spec, geometry } = registerSampledBoxFixture('cloth-rest-box', half, 0.01, 0.04, 0.02);
+    const shape = clothSampledShape(spec), slots = [(shape as { slot: number }).slot], g = geometry.cell_m;
+    const analytic = await sheetOnBox(device, { kind: 'box', halfExtents_m: half });
+    const sampled = await sheetOnBox(device, shape, [], slots);
+    assert.equal(sampled.status, 0);
+    let worst = 0;
+    for (let v = 0; v < sampled.n ** 2; v++) for (let a = 0; a < 3; a++) worst = Math.max(worst, Math.abs(sampled.x[3 * v + a]! - analytic.x[3 * v + a]!));
+    assert.ok(worst < g, `the sheet rests within the grid cell of the analytic rest (${(1000 * worst).toFixed(3)} mm, cell ${(1000 * g).toFixed(1)} mm)`);
+    assert.ok(Math.abs(sampled.carried / sampled.weight - 1) < 0.03, `the sampled box carries ${sampled.carried.toFixed(4)} N of ${sampled.weight.toFixed(4)} N`);
+    // A cut takes a 2 cm deep, 10 cm wide pit out of the top (floor y 0.03): the sheet sags into it and stays out of it,
+    // and rests on the top either side (a symmetric pit: frictionless contact has no net sideways push).
+    const floor = 0.03, cut: SolidBoxCut = { center_m: { x: 0, y: half[1], z: 0 }, halfExtents_m: { x: 0.05, y: half[1] - floor, z: 0.3 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
+    const opened = await sheetOnBox(device, shape, [cut], slots);
+    assert.equal(opened.status, 0);
+    let high = Infinity, low = Infinity;
+    for (let v = 0; v < opened.n ** 2; v++) {
+      const x = opened.x[3 * v]!, y = opened.x[3 * v + 1]!;
+      if (Math.abs(x) > 0.1) high = Math.min(high, y - half[1]);
+      if (Math.abs(x) < 0.02) low = Math.min(low, y - floor);
+    }
+    t.diagnostic(`sampled rest ${(1000 * worst).toFixed(3)} mm from the analytic rest (cell ${(1000 * g).toFixed(1)} mm); carries ${(sampled.carried / sampled.weight).toFixed(4)} x; cut pit: sides ${(1000 * high).toFixed(3)} mm, floor ${(1000 * low).toFixed(3)} mm`);
+    assert.ok(Math.abs(high - 2e-3) < g, `either side rests on the top (${(1000 * high).toFixed(3)} mm above it)`);
+    assert.ok(low < 0.5 * (half[1] - floor) && low > 1e-3 - g, `the sheet sags into the pit and rests outside its floor (${(1000 * low).toFixed(3)} mm above it)`);
+  });
+});
+
+test('a light dynamic sampled-volume box on the sheet: corners carry box and sheet, and the box lands on the pose the cloth solved for', { skip: !gpu }, async t => {
+  await withDevice(async device => {
+    const { p, half, contact, highest, deepest, mismatch, mean, weight, status } = await lightBoxDrop(device, true);
+    t.diagnostic(`corners carry ${(mean / weight).toFixed(4)} x box and sheet; solved pose ${(1000 * mismatch).toFixed(4)} mm from the box's step`);
+    assert.equal(status, 0);
+    assert.ok(contact > 0 && highest < 0.15 + half[1] + 0.02, `the box reaches the sheet and never rises to its release height (${highest.toFixed(4)} m)`);
+    assert.ok(deepest > -1e-3, `no sheet vertex enters the box (deepest ${(1000 * deepest).toFixed(2)} mm past its bottom face)`);
+    assert.ok(p[1] - half[1] < 0.15, 'the box rests on the sagging sheet');
+    assert.ok(Math.abs(mean / weight - 1) < 0.05, `the corners carry ${mean.toFixed(4)} N of box and sheet ${weight.toFixed(4)} N`);
+    assert.ok(mismatch < 2e-4, `the cloth's solved pose is the box's own step (${(1000 * mismatch).toFixed(3)} mm apart)`);
+  });
+});
+
 test('external terms fail explicitly on invalid frames, vertices and solvers', { skip: !gpu }, async () => {
   await withDevice(async device => {
     const n = 4, data = clothGridData({ columns: n, rows: n, width_m: 0.1, height_m: 0.1, origin_m: [0, 0, 0] });
@@ -258,7 +321,22 @@ test('external terms fail explicitly on invalid frames, vertices and solvers', {
     assert.throws(() => solver.setExternalFrames(Array.from({ length: 17 }, () => frameAt([0, 0, 0], [0, 0, 0]))), /at most 16/);
     assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), shape: { kind: 'cup' } as never }]), /unknown shape kind/);
     assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), end: { position_m: [0, 0, 0], orientation: [0, 0, 0, 2] } }]), /unit quaternion/);
+    // A sampled body the solver was not built with, a bad reach, too many cuts, a malformed cut.
+    assert.throws(() => solver.setExternalFrames([frameAt([0, 0, 0], [0, 0, 0], { kind: 'sampled', slot: 0, reach_m: 0.1 }, true)]), /not in the solver's sampledSlots/);
+    const cut: SolidBoxCut = { center_m: { x: 0, y: 0, z: 0 }, halfExtents_m: { x: 0.01, y: 0.01, z: 0.01 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
+    assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), cuts: Array.from({ length: CLOTH_EXT_CUTS + 1 }, () => cut) }]), /at most \d+ cuts/);
+    assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), cuts: [{ ...cut, halfExtents_m: { x: -1, y: 0.01, z: 0.01 } }] }]), /Invalid oriented solid box cut/);
     solver.destroy();
+    {
+      const fixture = registerSampledBoxFixture('cloth-fail-box', [0.02, 0.02, 0.02], 0.005, 0.02, 0.01), slot = (clothSampledShape(fixture.spec) as { slot: number }).slot;
+      const { solver: s } = await solverFor(device, data, [0, -G, 0], [0, 0, 0], [slot]);
+      s.setExternalVertices(none);
+      assert.throws(() => s.setExternalFrames([frameAt([0, 0, 0], [0, 0, 0], { kind: 'sampled', slot, reach_m: 0 }, true)]), /reach must be positive/);
+      s.setExternalFrames([frameAt([0, 0, 0], [0, 0, 0], { kind: 'sampled', slot, reach_m: 0.05 }, true)]);
+      s.destroy();
+      await assert.rejects(solverFor(device, data, [0, -G, 0], [0, 0, 0], [slot + 1000]), /no registered geometry/);
+      await assert.rejects(solverFor(device, data, [0, -G, 0], [0, 0, 0], [-1]), /not a geometry slot/);
+    }
     // The joint step sums a body's coupling inside the one-workgroup solve: past 256 vertices dynamic bodies fail.
     const wide = clothGridData({ columns: 17, rows: 17, width_m: 0.3, height_m: 0.3, origin_m: [0, 0, 0] });
     const { solver: big } = await solverFor(device, wide, [0, -G, 0], [0, 0, 0]);

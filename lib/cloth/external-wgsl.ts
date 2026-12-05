@@ -1,3 +1,4 @@
+import { RIGID_BODY_CUT_ATLAS_WIDTH } from '../core/solid-cuts';
 /**
  * The cloth's external terms (ClothGPUSolverOptions.external): per-vertex energies the Newton solve takes like its
  * pins, coupling one cloth document to moving frames and to the water around it. All are global terms of the step's
@@ -8,9 +9,11 @@
  *   k = weight x the vertex's reference stiffness (m/h~^2 + elastic, the mouse grab's scale) and a the vertex in the
  *   frame's coordinates, taken on the GPU from the live pose at the frame's start pose when the attachment begins
  *   (extBegin; a new attachment starts at zero stretch);
- * - body contact: a penalty E = (kc/2)(r - d)^2 while the signed distance d of x to a frame's analytic shape (sphere,
- *   capsule, cylinder, box) is under the cloth's contact radius r, valid through penetration (no barrier: the frame is
- *   another solver's body, so no filter bounds the cloth against it), with Gauss-Newton Hessian kc n n^T;
+ * - body contact: a penalty E = (kc/2)(r - d)^2 while the signed distance d of x to a frame's shape (an analytic
+ *   sphere, capsule, cylinder or box, or a sampled-volume body's collision distance, the grid the fluid reads) less its
+ *   solid box cuts is under the cloth's contact radius r, valid through penetration (no barrier: the frame is another
+ *   solver's body, so no filter bounds the cloth against it), with Gauss-Newton Hessian kc n n^T, n = grad d (a sampled
+ *   body's: the exact gradient of its trilinear field, so force and energy agree in the line search);
  * - drag: netting's quadratic drag on the relative velocity w = v - u (Loland), normal and tangential to the sheet,
  *   f = -c_n |w_n| w_n - c_t |w_t| w_t with c = rho_w C A_v / 2 x the wet fraction, from the convex dissipation
  *   potential h~ (c_n |w_n|^3 + c_t |w_t|^3) / 3 in x (v = (x - x^) / h~, the step's own velocity; the normal frozen at
@@ -36,7 +39,11 @@
  * on, which restarts the BDF2 history exactly as an OGC contact onset does.
  *
  * Storage: no new binding (the solver's stages are at the M1's 10 storage buffers); the external region sits in the
- * solver's `state` buffer after its clock record: four per-vertex segments and the frame table.
+ * solver's `state` buffer after its clock record: four per-vertex segments and the frame table, then (past the records
+ * a new state rewrites) the live box cuts of the step's frames (CLOTH_EXT_CUT_RECORDS) and the sampled-volume bodies'
+ * distance grids. The grids are lane B's fluid tables byte for byte (packSampledFluidTables: two header records a
+ * geometry slot, then each grid four cells a record), so the cloth and the fluid read one field and cannot disagree;
+ * the brick engine's own copy sits in its body-cut buffer, which no cloth stage can bind.
  */
 
 /** Per-vertex segments of the external region (vec4 records, the solver's segment stride each). */
@@ -54,7 +61,10 @@ export const CLOTH_EXT_SEGMENTS = 4;
 /** Frames one document's table holds. */
 export const CLOTH_EXT_FRAMES = 16;
 /** vec4 records a frame. */
-export const CLOTH_EXT_FRAME_RECORDS = 25;
+export const CLOTH_EXT_FRAME_RECORDS = 26;
+/** Box cuts the step's frames hold together (the fluid's cut atlas's capacity, three records a cut). */
+export const CLOTH_EXT_CUTS = Math.floor(RIGID_BODY_CUT_ATLAS_WIDTH / 3);
+export const CLOTH_EXT_CUT_RECORDS = 3 * CLOTH_EXT_CUTS;
 /** Records of a frame: end position (xyz, cloth-local) and shape kind (w); end orientation (quaternion xyzw); shape
  * dimensions (xyz) and contact reach (w, the shape's bounding radius; 0: no contact with this frame); start position
  * (xyz) and anchors pending (w: 1 the step that begins an attachment to it); start orientation; the reaction's linear
@@ -63,12 +73,13 @@ export const CLOTH_EXT_FRAME_RECORDS = 25;
  * position (its own velocity over dt) and orientation, about which its inertia acts. A dynamic body's Newton records
  * (extBodyPrep, extBodyDir; zero for a kinematic frame): C^-1 by 3x3 blocks, columns xyz (the linear block, the
  * linear-angular block, the angular block); its gradient g_b (linear xyz and w 1 while it is not stationary; angular
- * xyz); C^-1 g_b (linear, angular); and the iteration's direction dp (linear, angular). */
+ * xyz); C^-1 g_b (linear, angular); and the iteration's direction dp (linear, angular); its box cuts (x: the first
+ * cut's record in the cut region, y: the cut count; body coordinates, packSolidBoxCuts' three records a cut). */
 export const CLOTH_EXT_FRAME = { end: 0, endOrientation: 1, shape: 2, start: 3, startOrientation: 4, linear: 5, angular: 6, body: 7, predicted: 8, predictedOrientation: 9,
-  inverseLinear: 10, inverseCross: 13, inverseAngular: 16, gradient: 19, gradientAngular: 20, rhs: 21, step: 23 } as const;
+  inverseLinear: 10, inverseCross: 13, inverseAngular: 16, gradient: 19, gradientAngular: 20, rhs: 21, step: 23, cuts: 25 } as const;
 /** Shape kinds: dimensions are a sphere's (radius), a capsule's (radius, half segment along y), a cylinder's (radius,
- * half height along y) or a box's half extents. */
-export const CLOTH_EXT_SHAPE = { none: 0, sphere: 1, capsule: 2, cylinder: 3, box: 4 } as const;
+ * half height along y), a box's half extents, or a sampled-volume body's (x: its geometry slot in the sampled tables). */
+export const CLOTH_EXT_SHAPE = { none: 0, sphere: 1, capsule: 2, cylinder: 3, box: 4, sampled: 5 } as const;
 
 /** WGSL inside clothSolverWGSL (after pinTerms' helpers): extSystem, extEnergy, and the kernels extBegin and extEnd.
  * Reads the solver's Params P (ext: region record, frame count, enabled, frame table record; extK: kc, r, dt). */
@@ -103,6 +114,50 @@ fn extShape(kind: u32, dims: vec3f, p: vec3f) -> vec4f {
   let l = length(c);
   return vec4f(select(vec3f(0.0, 1.0, 0.0), c / l, l > 0.0), l - dims.x);
 }
+// The cut region and the sampled tables, past the frame table (see Storage above).
+fn extCutBase() -> u32 { return P.ext.w + ${CLOTH_EXT_FRAMES}u * EXT_FR; }
+fn extSampledBase() -> u32 { return extCutBase() + ${CLOTH_EXT_CUT_RECORDS}u; }
+fn extSampledCell(base: u32, i: u32) -> f32 { return state[base + (i >> 2u)][i & 3u]; }
+// A sampled body's collision distance (w) and its gradient (xyz, unnormalized) at p in body coordinates: the fluid's
+// pbSampledDistance (trilinear over the grid's cell centres, clamped, plus the distance past the grid), with the exact
+// gradient of that interpolant (zero along a clamped axis, plus the outward direction past the grid).
+fn extSampled(slot: u32, p: vec3f) -> vec4f {
+  let at = extSampledBase() + 2u * slot; let h0 = state[at]; let h1 = state[at + 1u];
+  let n = vec3i(round(h1.xyz));
+  if (n.x < 2 || n.y < 2 || n.z < 2) { return vec4f(0.0, 1.0, 0.0, 1e20); }
+  let g = h0.w; let q = (p - h0.xyz) / g - 0.5; let top = vec3f(n - vec3i(1));
+  let c = clamp(q, vec3f(0.0), top); let out = q - c; let lo = length(out);
+  let i0 = min(vec3i(floor(c)), n - vec3i(2)); let f = c - vec3f(i0);
+  let sy = u32(n.x); let sz = u32(n.x * n.y); let i = u32(i0.x) + sy * u32(i0.y) + sz * u32(i0.z);
+  let base = extSampledBase() + u32(round(h1.w)) - ${RIGID_BODY_CUT_ATLAS_WIDTH}u;
+  let a00 = extSampledCell(base, i); let b00 = extSampledCell(base, i + 1u);
+  let a10 = extSampledCell(base, i + sy); let b10 = extSampledCell(base, i + sy + 1u);
+  let a01 = extSampledCell(base, i + sz); let b01 = extSampledCell(base, i + sz + 1u);
+  let a11 = extSampledCell(base, i + sy + sz); let b11 = extSampledCell(base, i + sy + sz + 1u);
+  let c00 = mix(a00, b00, f.x); let c10 = mix(a10, b10, f.x); let c01 = mix(a01, b01, f.x); let c11 = mix(a11, b11, f.x);
+  let e0 = mix(c00, c10, f.y); let e1 = mix(c01, c11, f.y);
+  var grad = vec3f(mix(mix(b00 - a00, b10 - a10, f.y), mix(b01 - a01, b11 - a11, f.y), f.z), mix(c10 - c00, c11 - c01, f.z), e1 - e0) / g;
+  grad = select(grad, vec3f(0.0), out != vec3f(0.0));
+  if (lo > 0.0) { grad += out / lo; }
+  return vec4f(grad, mix(e0, e1, f.z) + lo * g);
+}
+// Frame f's shape at p (its own coordinates): the outward unit normal (xyz) and signed distance (w), its box cuts
+// taken away (d = max(d, -d_cut), the fluid's applySolidBoxCuts; a cut that wins gives its own inward normal).
+fn extFrameShape(f: u32, p: vec3f) -> vec4f {
+  let kind = u32(extFrame(f, ${CLOTH_EXT_FRAME.end}u).w); let dims = extFrame(f, ${CLOTH_EXT_FRAME.shape}u).xyz;
+  var sd: vec4f;
+  if (kind == ${CLOTH_EXT_SHAPE.sampled}u) {
+    let s = extSampled(u32(dims.x), p); let l = length(s.xyz);
+    sd = vec4f(select(vec3f(0.0, 1.0, 0.0), s.xyz / l, l > 0.0), s.w);
+  } else { sd = extShape(kind, dims, p); }
+  let cuts = extFrame(f, ${CLOTH_EXT_FRAME.cuts}u);
+  for (var k = 0u; k < u32(cuts.y); k++) {
+    let at = extCutBase() + u32(cuts.x) + 3u * k; let rot = state[at + 2u];
+    let b = extShape(${CLOTH_EXT_SHAPE.box}u, state[at + 1u].xyz, qInvRot(rot, p - state[at].xyz));
+    if (-b.w > sd.w) { sd = vec4f(-qRot(rot, b.xyz), -b.w); }
+  }
+  return sd;
+}
 // A frame's pose: position (cloth-local) and orientation.
 struct ExtPose { p: vec3f, q: vec4f }
 // A body twist or wrench: linear and angular parts.
@@ -131,7 +186,7 @@ fn extContactPose(f: u32, x: vec3f, o: ExtPose) -> vec4f {
   if (!(s.w > 0.0)) { return vec4f(0.0); }
   let r = P.extK.y; let rel = x - o.p; let reach = s.w + r;
   if (dot(rel, rel) >= reach * reach) { return vec4f(0.0); }
-  let sd = extShape(u32(extFrame(f, ${CLOTH_EXT_FRAME.end}u).w), s.xyz, qInvRot(o.q, rel));
+  let sd = extFrameShape(f, qInvRot(o.q, rel));
   let pen = r - sd.w;
   if (!(pen > 0.0)) { return vec4f(0.0); }
   return vec4f(qRot(o.q, sd.xyz), pen);
