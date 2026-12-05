@@ -51,7 +51,11 @@
     - It holds no steady list: the hold is one full-beam compartment, so the floodwater lies level.
   - Swap held: the two-galleon arena runs a 229 ms frame p50 (draw 81, step 66) against 24 ms with box hulls.
     Attribution is next (raster steps per ray, Box3D proxy cost on the CPU, fluid sampling, host).
-- **4. Arena fine band (uncommitted, narrow-band brick-census/bodies-stage).** A tile is held only where the body
+  - **Galleon cost attributed** (side-session-notes `lane-b-galleon-cost.md`).
+    - Host CPU: 130 of the 145 ms host time was O(grid) mass and displacement recomputed several times a tick. Fixed in **3923d6cf** with caches per cut set: host 0.2 ms, frame about 55 ms.
+    - Draw: the sampled raster adds about 41 ms of GPU (65.6 ms against 24.4 ms with the galleons drawn as boxes). Causes: distance reads in empty bricks, 36-read bisection per hit, nearest-hit refinement in visibility passes, and re-tracing across passes. Raster redesign in progress.
+    - Fluid side: about 1 ms over the box hulls. Box3D: 0.07 ms.
+- **4. Arena fine band: landed (f4e9efd8).** A tile is held only where the body
   mark reaches it, not by the stamp's loose brick bound, and no body holds a dry tile outside the band.
   - Box arena: h tiles 2108 → 547, step p50 15.2 → 13.4 ms, whole frame 24.0 → 23.9 ms (draw 8–10 ms).
   - Hand-over note: `lane-b-arena-fineband.md`.
