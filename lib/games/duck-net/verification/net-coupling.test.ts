@@ -33,6 +33,8 @@ const NET_X = 0.15, CARRY_Y = 0.65, DIP_Y = 0.31, L = 0.45, W = 0.5, SPREAD = 0.
 const DUCK_X = Number(process.env.DUCK_NET_PROBE_DUCK_X ?? NET_X - 0.35);
 /** The duck's box (duck.duck's defaults): half extents. */
 const DUCK_HALF = [0.045, 0.035, 0.0375] as const;
+/** Its mass: density 160 kg/m^3 over the box (76 g). */
+const DUCK_MASS_KG = 160 * 8 * DUCK_HALF[0] * DUCK_HALF[1] * DUCK_HALF[2];
 
 export function createNetProbeScene(withNet = true): SceneDescription {
   const scene = createEmptyScene({ sceneId: 'duck-net-probe', extents_m: { x: 1.6, y: 0.8, z: 0.8 }, finestCellSize_m: 0.05 });
@@ -71,7 +73,7 @@ async function run(withNet: boolean) {
   const method = getMethod('uniform-narrow-band-flip'), scene = createNetProbeScene(withNet), derived = interactionScene(scene);
   const values = resolveMethodValues(method, 'balanced', { ...method.appDefaults, engine: 'brick', timeStep: 'scene', rigidCoupling: 'on' });
   const out = { frame_ms: [] as number[], duck: [] as { x: number; y: number; z: number }[], duckPose: undefined as { p: { x: number; y: number; z: number }; q: { w: number; x: number; y: number; z: number } } | undefined, poles: [] as { x: number; y: number; z: number }[][],
-    dipped: undefined as { net: Float64Array; fluid: Float32Array } | undefined, net: undefined as Float64Array | undefined, failure: undefined as string | undefined };
+    duckFluid_N_s: [] as number[], dipped: undefined as { net: Float64Array; fluid: Float32Array } | undefined, net: undefined as Float64Array | undefined, failure: undefined as string | undefined };
   // DUCK_NET_PROBE_TIMING=1: the cloth's stage timing (pass timestamps, sampled every few frames; measurement only).
   const timing = withNet && !!process.env.DUCK_NET_PROBE_TIMING;
   if (timing) (await import('../../../core/stores/performance-instrumentation-store')).usePerformanceInstrumentationStore.setState({ enabled: true });
@@ -79,8 +81,17 @@ async function run(withNet: boolean) {
   await withUniformDevice(`duck net probe ${withNet}`, async device => {
     const base = await method.createSolverAsync!(device, derived, 'balanced', values, undefined, () => {});
     await base.waitForSimulationReady?.();
+    // DUCK_NET_PROBE_REACT=a-b: from step a to b, the duck's state and the impulses on it each step, the fluid's and
+    // the cloth's apart (the composed exchange less the fluid's own).
+    const [reactA, reactB] = (process.env.DUCK_NET_PROBE_REACT ?? '').split('-').map(Number);
+    type Step = Awaited<ReturnType<NonNullable<typeof base.advanceExternalRigidStep>>>;
+    let fluidOut: Step | undefined, allOut: Step | undefined;
+    if (withNet) {
+      const own = base.advanceExternalRigidStep!.bind(base);
+      base.advanceExternalRigidStep = async request => (fluidOut = await own(request));
+    }
     const solver = withNet ? await composeSceneCloth(device, derived, base, true) : base;
-    const host = new SceneInteractionHost(scene, { fluid: { step: request => solver.advanceExternalRigidStep!(request) } });
+    const host = new SceneInteractionHost(scene, { fluid: { step: async request => (allOut = await solver.advanceExternalRigidStep!(request)) } });
     const read = async () => { await solver.readClothPose!(); return Float64Array.from(solver.clothSurfaces!.find(s => s.documentId === 'net')!.positions_m); };
     try {
       await host.ready;
@@ -90,10 +101,22 @@ async function run(withNet: boolean) {
         out.frame_ms.push(performance.now() - t);
         const bodies = host.getView().snapshot!.bodies, at = (id: string) => ({ ...bodies.find(x => x.entityId === id)!.transform.position_m });
         out.duck.push(at('duck-1'));
+        if (withNet) {
+          const j = (fluidOut as { exchanges?: readonly { bodyId: string; linearImpulse_N_s: { x: number; y: number; z: number } }[] } | undefined)?.exchanges?.find(x => x.bodyId.includes('duck-1'))?.linearImpulse_N_s;
+          out.duckFluid_N_s.push(j ? Math.hypot(j.x, j.y, j.z) : 0);
+        }
         if (withNet) out.poles.push([at('pole-left'), at('pole-right')]);
         // DUCK_NET_PROBE_LOG=n: the bodies every n steps.
         const every = Number(process.env.DUCK_NET_PROBE_LOG ?? 0);
         if (every && k % every === 0) console.log(k, JSON.stringify(bodies.map(b => [b.entityId, ...[b.transform.position_m, b.linearVelocity_m_s].flatMap(v => [v.x, v.y, v.z].map(c => +c.toFixed(3)))])));
+        if (withNet && reactA !== undefined && k >= reactA && k <= (reactB ?? reactA)) {
+          const ex = (o: Step | undefined, id: string) => (o as { exchanges?: readonly { bodyId: string; linearImpulse_N_s: { x: number; y: number; z: number }; angularImpulse_N_m_s: { x: number; y: number; z: number } }[] } | undefined)?.exchanges?.find(x => x.bodyId.includes(id));
+          const v3 = (v?: { x: number; y: number; z: number }) => v ? [v.x, v.y, v.z].map(c => +c.toFixed(4)) : null;
+          const f = ex(fluidOut, 'duck-1'), a = ex(allOut, 'duck-1'), b = bodies.find(x => x.entityId === 'duck-1')!;
+          const sub = (p?: { x: number; y: number; z: number }, q?: { x: number; y: number; z: number }) => p && q ? { x: p.x - q.x, y: p.y - q.y, z: p.z - q.z } : undefined;
+          console.log('react', k, JSON.stringify({ p: v3(b.transform.position_m), v: v3(b.linearVelocity_m_s), w: v3(b.angularVelocity_rad_s),
+            fluid: [v3(f?.linearImpulse_N_s), v3(f?.angularImpulse_N_m_s)], cloth: [v3(sub(a?.linearImpulse_N_s, f?.linearImpulse_N_s)), v3(sub(a?.angularImpulse_N_m_s, f?.angularImpulse_N_m_s))] }));
+        }
         if (solver.info.simulationFailure) { out.failure = solver.info.simulationFailure.message; break; }
         const sample = timing ? solver.info.clothPerformance : undefined;
         if (sample && sample.sampleId !== samples.at(-1)?.sampleId && !sample.unavailable) samples.push(sample);
@@ -136,10 +159,22 @@ test('the net billows in the current, scoops a floating duck out of the water, a
   assert.ok(wet > N / 2, `the dipped net is wet (${wet} of ${N} vertices)`);
   assert.ok(speed > 0.05, `the wet net samples the current (max ${speed.toFixed(3)} m/s)`);
   assert.ok(wetX / wet > poleX + 0.002, `the current billows the net downstream (wet mean x ${(wetX / wet).toFixed(3)}, poles ${poleX.toFixed(3)})`);
-  // The lifted net carries the duck out of the water: its bottom ends above the highest the free duck's top reaches
-  // over the last second (afloat it bobs a few centimetres), so the net holds it at least its own height higher.
-  const duck = netted.duck.at(-1)!, freeTop = Math.max(...plain.duck.slice(-60).map(p => p.y)) + DUCK_HALF[1];
-  assert.ok(duck.y - DUCK_HALF[1] > freeTop, `the lifted net carries the duck out of the water (bottom ${(duck.y - DUCK_HALF[1]).toFixed(3)}, the free duck's top up to ${freeTop.toFixed(3)})`);
+  // The lifted net carries the duck out of the water: over the last quarter second the water exchanges no impulse with
+  // it (under 5% of its weight's, where the free duck's buoyancy carries all of it), and it rides above the highest the
+  // free duck floats over the last second by at least its own half height. (The trough sags about 0.15 m below the
+  // carried poles, so the duck's bottom sits near the free duck's top: a geometric threshold there is not the claim.)
+  const duck = netted.duck.at(-1)!, freeHigh = Math.max(...plain.duck.slice(-60).map(p => p.y));
+  const weight_N_s = DUCK_MASS_KG * 9.80665 / 60, wetLast = Math.max(...netted.duckFluid_N_s.slice(-15));
+  assert.ok(wetLast < 0.05 * weight_N_s, `the lifted duck is out of the water (fluid impulse up to ${wetLast.toFixed(5)} N s a step over the last 15, weight ${weight_N_s.toFixed(5)})`);
+  assert.ok(duck.y > freeHigh + DUCK_HALF[1], `the lifted net carries the duck above its float (y ${duck.y.toFixed(3)}, the free duck up to ${freeHigh.toFixed(3)})`);
+  // And the duck ends in the net, not flung clear of it: between the poles (inside their span and length), never faster
+  // than 1.5 m/s once lifted (it may swing in the hanging net; the solver-energy ejection this guards against left at
+  // 13 to 21 m/s).
+  const pc = { x: (lastPoles[0]!.x + lastPoles[1]!.x) / 2, z: (lastPoles[0]!.z + lastPoles[1]!.z) / 2 };
+  assert.ok(Math.abs(duck.z - pc.z) < W / 2 && Math.abs(duck.x - pc.x) < L / 2, `the duck ends between the poles (duck ${duck.x.toFixed(3)}, ${duck.z.toFixed(3)}; poles' centre ${pc.x.toFixed(3)}, ${pc.z.toFixed(3)})`);
+  const moved = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const fastest = Math.max(...netted.duck.slice(108).map((p, i, a) => i ? moved(p, a[i - 1]!) * 60 : 0));
+  assert.ok(fastest < 1.5, `the lifted duck is never flung (fastest ${fastest.toFixed(2)} m/s after the dip)`);
   // No vertex inside the duck's box (in its own axes), past a few millimetres of penalty overlap.
   const x = netted.net!, { p, q } = netted.duckPose!;
   for (let v = 0; v < N; v++) {

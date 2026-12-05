@@ -28,9 +28,11 @@
  * takes the joint energy along (x + alpha dx, body pose + alpha dp), and nwChoose moves the end pose with the cloth.
  * So a light body pressed by a stiff net, or a pole carrying it, takes the reaction the joint problem's solution gives
  * (block Gauss-Seidel, one body step per cloth iteration, did not converge at a stiff contact: kc n >> m/dt^2 left the
- * box's corners carrying 2.6x its weight and the probe's duck ejected at 6.5 m/s). After the step extEnd sums each frame's reaction
- * impulse dt F (attachment springs and contact penalties at the step's final pose, the torque about the frame's end
- * position), deterministically (one workgroup a frame, no atomics), and marks each vertex whose body contact switched
+ * box's corners carrying 2.6x its weight and the probe's duck ejected at 6.5 m/s). After the step extEnd writes each frame's
+ * reaction: a dynamic body's is the momentum change of its solved end pose, M (pose - prediction) / dt, which is dt F at
+ * convergence and, at Newton's iteration cap, still moves the body exactly where the step put it; a kinematic frame's
+ * is dt F (attachment springs and contact penalties at the step's final pose, the torque about the frame's end
+ * position), summed deterministically (one workgroup a frame, no atomics). It also marks each vertex whose body contact switched
  * on, which restarts the BDF2 history exactly as an OGC contact onset does.
  *
  * Storage: no new binding (the solver's stages are at the M1's 10 storage buffers); the external region sits in the
@@ -253,9 +255,9 @@ fn extEnergy(v: u32, xv: vec3f) -> f32 { return extEnergyAt(v, xv, 0.0); }
   state[extSeg(EXT_ATT, v)] = vec4f(qInvRot(extFrame(f, ${CLOTH_EXT_FRAME.startOrientation}u), positions[v].xyz - p0.xyz), a.w);
 }
 
-// Step end, after the last Newton iteration: workgroups [0, frames) sum their frame's reaction over every vertex (the
-// attachment springs and the contact penalties at the final pose, as impulses over the step, torque about the frame's
-// end position); the rest take a vertex each, record whether it touches a frame and raise the BDF2 restart's onset
+// Step end, after the last Newton iteration: workgroups [0, frames) write their frame's reaction (a kinematic frame:
+// the attachment springs and the contact penalties at the final pose summed over every vertex, as impulses over the
+// step, torque about the frame's end position; a dynamic body: the momentum change of its solved end pose); the rest take a vertex each, record whether it touches a frame and raise the BDF2 restart's onset
 // (this step) and restart (the next) words where that contact switched on.
 var<workgroup> extLin: array<vec3f, ${workgroup}>;
 var<workgroup> extAng: array<vec3f, ${workgroup}>;
@@ -290,9 +292,23 @@ var<workgroup> extAng: array<vec3f, ${workgroup}>;
     workgroupBarrier();
   }
   if (lane == 0u) {
-    let base = P.ext.w + f * EXT_FR; let dt = P.extK.z;
-    state[base + ${CLOTH_EXT_FRAME.linear}u] = vec4f(dt * extLin[0], 0.0);
-    state[base + ${CLOTH_EXT_FRAME.angular}u] = vec4f(dt * extAng[0], 0.0);
+    let base = P.ext.w + f * EXT_FR; let dt = P.extK.z; let body = state[base + ${CLOTH_EXT_FRAME.body}u];
+    if (body.x > 0.0) {
+      // A dynamic body: the momentum change its solved end pose implies, M (pose - prediction) / dt (the inertia
+      // term of its stationarity, which equals dt [F; tau] once Newton converges). The world then integrates it to
+      // the pose the cloth solved for, as each cloth vertex's velocity comes from its solved position. The force at
+      // the last iterate does not: Newton stops at its iteration cap, and there a stiff contact's force can be far from
+      // stationary, which a light body takes whole (the probe's 76 g duck: 1.7 N s in one step, ejected at 21 m/s).
+      let ph = state[base + ${CLOTH_EXT_FRAME.predicted}u].xyz; let qh = state[base + ${CLOTH_EXT_FRAME.predictedOrientation}u];
+      let q = state[base + ${CLOTH_EXT_FRAME.endOrientation}u];
+      let R = mat3x3f(qRot(qh, vec3f(1.0, 0.0, 0.0)), qRot(qh, vec3f(0.0, 1.0, 0.0)), qRot(qh, vec3f(0.0, 0.0, 1.0)));
+      let Iw = R * mat3x3f(vec3f(body.y, 0.0, 0.0), vec3f(0.0, body.z, 0.0), vec3f(0.0, 0.0, body.w)) * transpose(R);
+      state[base + ${CLOTH_EXT_FRAME.linear}u] = vec4f(body.x * (pe - ph) / dt, 0.0);
+      state[base + ${CLOTH_EXT_FRAME.angular}u] = vec4f(Iw * extRotVec(q, qh) / dt, 0.0);
+    } else {
+      state[base + ${CLOTH_EXT_FRAME.linear}u] = vec4f(dt * extLin[0], 0.0);
+      state[base + ${CLOTH_EXT_FRAME.angular}u] = vec4f(dt * extAng[0], 0.0);
+    }
   }
 }
 

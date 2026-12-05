@@ -162,10 +162,20 @@ GPU healthy since the reboot: every run passed the guard (no rc 76/77/78, no 000
     exclusive timing.
   - Left: PCG conditioning. Uncapped, it takes about 130 iterations per solve (521 over 4) to reach 1e-3, at about
     13 µs per iteration in one workgroup; the cap of 40 always truncates.
-- **Open, correctness: the hem pinch still ejects the duck.** With the product's device features the current
-  differs: the duck stalls at the trough's upstream hem near a pole (x -0.09, z -0.10) when the lift starts, and
-  it leaves at 13 m/s between steps 141 and 144. The poles move at under 0.9 m/s, so this is solver energy. The
-  probe's lift check is relative and passed regardless. It needs a "duck ends inside the net" check. Diagnosing.
+- Fixed, correctness: the hem pinch ejected the duck (13 to 21 m/s between steps 141 and 144, with the poles under
+  0.9 m/s). `DUCK_NET_PROBE_REACT=a-b` logs the duck's state with the fluid's and the cloth's impulses on it each step.
+  - Cause: a dynamic body's reaction was dt F at Newton's last iterate. Newton stops at its iteration cap, and there a
+    stiff contact's force can be far from stationary. The 76 g duck took 1.7 N s in one step (21 m/s). Its inertia is
+    tiny too: 0.003 N m s spun it to -45 rad/s.
+  - Fix (`extEnd`): a dynamic body's reaction is the momentum change of its solved end pose, M (pose - prediction)
+    / dt (and Iw theta / dt). That equals dt F at convergence, and at the cap it still moves the body exactly where
+    the joint step put it, as each cloth vertex's velocity comes from its solved position. Kinematic frames keep dt F.
+  - Result: the cloth's impulses on the duck stay under 0.03 N s. The net carries it dry (zero fluid impulse from
+    step 138) and it ends between the poles, resting in the trough about 0.12 m below them. `cloth-external` 6/6.
+  - The probe now checks what the lift means: the duck is dry over the last 15 steps, rides above its float by at
+    least its half height, ends between the poles, and never exceeds 1.5 m/s after the dip. The old threshold (its
+    bottom above the free duck's top) was geometric. The trough sags about 0.15 m below the poles, so it missed by
+    6 mm on a correct carry.
 - Voxel-collision boundary (scenes request 2): see "Answers to the scenes agent".
 
 Working around other lanes' work in progress: lane B's uncommitted `scene-shape.ts` WGSL fails pipeline creation in
@@ -190,7 +200,7 @@ uncommitted change.
 
 ## Resume list
 
-1. The hem-pinch ejection (correctness), then the net's remaining cost: detection rounds and PCG conditioning
+1. The net's remaining cost: detection rounds and PCG conditioning
    (direct banded solve priced at about 0.5 to 1 ms per Newton iteration). The whole-frame target is 16.7 ms.
 2. Play each level once (60-step probe first, then one round). Re-measure pools from `H.PEAK_PARTICLES`; `scene.ts`
    POOLS is an estimate of 262144 particles.
