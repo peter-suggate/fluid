@@ -34,7 +34,7 @@
     y 0.328 at 5 s.
 
   Paddleboats with the patch: rc 0, healthy. `check:types` passes, and `test:unit` passes 2139 with 0 failures.
-- **3. Galleon on the GPU path: shape landed (b928bae3), Broadside swap held.** Shape `sampled-volume` (code 6,
+- **3. Galleon on the GPU path: done.** Shape b928bae3, raster 1f4ae988, Broadside swap **428ca1c8**. Shape `sampled-volume` (code 6,
   render tag 13). Brick fluid boundary reads the packed distance grid; the three rasters draw `surfaceDistance`; host
   mass, Box3D proxy, envelope, picking. Plane contact fixed for every shape: the reach is support(-n). Hand-over
   note: side-session-notes `lane-b-galleon-gpu.md`.
@@ -44,7 +44,7 @@
   - R6 contact parity is now a tolerance, not bitwise. Any sampled branch in `pbBodyDistance` changes how the
     closed-form distance compiles (bisected), and the 1/100-cell gradient amplifies that: at most 1.6e-4 cell and
     4.1e-3 m/s. The bound is 1e-3 cell and 1 cm/s.
-  - Galleon probe (`galleon-flood.test.ts`, h 12.5 cm, uncommitted with the swap): intact rests at 0.9626 ±1.5 cm,
+  - Galleon probe (`galleon-flood.test.ts`, h 12.5 cm, landed with the swap): intact rests at 0.9626 ±1.5 cm,
     under 1.3°. Holed floods and settles about 10 cm lower, rolling up to 4.7°.
     - It cannot sink: the oak alone displaces 1753 kg against 911 kg. Whether it should sink is a scene-owner
       decision.
@@ -55,6 +55,16 @@
     - Host CPU: 130 of the 145 ms host time was O(grid) mass and displacement recomputed several times a tick. Fixed in **3923d6cf** with caches per cut set: host 0.2 ms, frame about 55 ms.
     - Draw: the sampled raster adds about 41 ms of GPU (65.6 ms against 24.4 ms with the galleons drawn as boxes). Causes: distance reads in empty bricks, 36-read bisection per hit, nearest-hit refinement in visibility passes, and re-tracing across passes. Raster redesign in progress.
     - Fluid side: about 1 ms over the box hulls. Box3D: 0.07 ms.
+  - **Raster redesign landed (1f4ae988).** Draw over box hulls went from +41.7 ms to +7.7 ms.
+    - Empty bricks cost one index texel each (exact: an empty brick reads +band, and cuts only raise it).
+    - Illinois regula falsi replaces the 30-step bisection (about 3.3 reads per hit, to 1e-3 asset cell).
+    - Any-hit and distance-only entries for visibility callers. Every trace is bounded by its caller's limit.
+    - The primary raster discards the proxy's back faces before tracing.
+    - Draw GPU pass sum 66.1 → 32.1 ms (box hulls 24.4); draw wall 40.5 → 21.4 ms. Oracle parity 0/2304 pixels; the cut opens 93 pixels with 0 changed outside it.
+    - Hand-over note: `lane-b-raster.md`. Left open: about a third of steps are in occupied bricks outside the band (needs an all-out-of-band bit, changed in the CPU oracle and the GPU together); a depth-only proxy prepass (in lane G's dry-scene file); and the 6-read normal.
+  - **Swap landed (428ca1c8)** after re-verifying on HEAD 1f4ae988: types clean; unit 2166 pass, 1 fail (the editor lane's pen-tool golden); GPU 8/8, intact and holed probes as above.
+    - Galleon arena frame p50: host 12.6 + draw 21.4 ≈ 34 ms against 29 ms with box hulls. The step is unchanged (12.2 against 12.3 ms).
+    - The 16.7 ms floor is engine-wide (step/draw overlap, fixed step cost) and with the coordinator.
 - **4. Arena fine band: landed (f4e9efd8).** A tile is held only where the body
   mark reaches it, not by the stamp's loose brick bound, and no body holds a dry tile outside the band.
   - Box arena: h tiles 2108 → 547, step p50 15.2 → 13.4 ms, whole frame 24.0 → 23.9 ms (draw 8–10 ms).
