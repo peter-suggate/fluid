@@ -163,4 +163,70 @@ scripted player):
    - 2–3 PNGs into `~/code/me/fluid-scratch/games/canal-digger/`;
    - debug the 80 s wait for "active" (the effective status stayed `pending`).
 6. Live-edit hitch: up to 21.6 ms CPU per stroke (mask update over all patches). Profile it in the app.
-7. G3 Dam Keeper (`lib/games/dam-keeper/`, `tools/blender/dam_keeper.py`): see its section below.
+7. G3 Dam Keeper: see "G3 Dam Keeper" below for its GPU resume steps.
+8. `assets/canal-digger/canal-digger.blend1` (a Blender backup) went into c5d0a5c1 by mistake. Removing it is a
+   deletion: ask the user first. Both scripts now set `save_version = 0`, so no new backups are written.
+
+## G3 Dam Keeper (2026-12-05): implemented and unit-tested, GPU unverified
+
+Package `lib/games/dam-keeper/`, one scene, `dam-keeper`:
+- `keeper.ts`: `dam.keeper` is Bub (the robot's capsule with `appearance: "bub"`, driven by the character motor's
+  `character-move` with `turn_rad_s`). There is no jump, run or somersault, so the game needs four keys:
+  - W/S walk and A/D turn;
+  - left click patches: a stone sphere (r 0.13) filled at the pointer's nearest visible surface, within reach
+    (0.9 m). It must miss Bub's own capsule exactly and other bodies' bounds conservatively. The patch also goes on
+    the `patch` output.
+  - right click throws the nearest sandbag within 0.6 m on a ballistic arc to the pointer's surface (an impulse:
+    mass x the velocity change).
+- `leaks.ts`: `dam.leaks`. Leaks open on a seeded (mulberry32) schedule that quickens:
+  - first at 6 s, then every 14 s x 0.85, down to 5 s, with at most 4 open at once;
+  - each leak is a two-cell square tunnel through the dam, cut with `solid-edit` `box` clear, at a lattice spot in
+    the authored band, clear of the buttresses.
+  - Sealing: a patch seals a leak when the sphere encloses the whole cross-section at some x along it. A sandbag
+    seals it when the four corners of the mouth square, 1.5 cm out from either face, lie inside the bag's oriented
+    box and the bag is at rest. Box3D's `bounds_m` are loose (bounding sphere), so they are not used for this.
+  - Each seal scores 25. The objective shows "Leaks sealed n/m".
+- `sandbag.ts`: `dam.sandbag`, a 0.14 x 0.08 x 0.11 box at 1600 kg/m^3 with the saffron finish.
+- `scene.ts`:
+  - the reservoir water is an `initialLiquidVolumes` box (y 0.15 to 0.80, behind the dam);
+  - the river is the scene inflow from a culvert, run by `game.fluid-gate` in waves (on 10 s, pause 12 s x 0.8,
+    down to 4 s);
+  - the village is a `game.volume-sensor` with role `flood` and a 10 L target, so it loses the round;
+  - the round is `win: survive`, 120 s;
+  - a connection carries Bub's `patch` to the leaks.
+  - It reuses Canal Digger's `canalTerrainPatches` and `canalSceneryNode`.
+- Blender: `tools/blender/dam_keeper.py` writes the JSON, `assets/dam-keeper/dam-keeper.blend`,
+  `public/assets/dam-keeper/valley-props.glb` (asset catalog entry `dam-keeper`) and `preview.png` (Cycles on the
+  CPU, 16 samples, 6 s).
+  - Contents: the stone dam with coping stones and buttresses, the reservoir, the meadow with its duck pond and
+    reeds, five cottages, a well and a flag, Bub's shed with the sandbag pile, pines on the hills, and the
+    gatehouse and sluice.
+- Tests: `lib/games/dam-keeper/verification/dam.test.ts` (7 tests):
+  - the scene validates on the brick engine, uses only known capabilities and at most 4 keys, and Bub is drawn;
+  - leak spots;
+  - patch sealing geometry;
+  - sandbag coverage, which is orientation-aware;
+  - the throw lands on its target;
+  - patch reach and clearance;
+  - a host run with a dry fake fluid: the river waves, the first leak's cut and Bub's patch scoring 25.
+- **Unverified (GPU)**:
+  - leak flow rates and flood timing, so the difficulty is untuned;
+  - pools: no `brickPools` are authored, so the default rule (3x the boot particles) applies;
+  - whether a patch filled into flowing water seals cleanly in the solver;
+  - whether a sandbag over an upstream mouth holds;
+  - frame time;
+  - captures.
+
+### Dam Keeper resume list (GPU)
+
+1. Run a solver-only harness like `solver-play.mts` with `SCENE=dam-keeper PLAN=none` for 130 s (no keeper action):
+   - when does the village flood (loss time), and what are the peak F/C/K/particles?
+   - Author `brickPools` from those peaks.
+   - If the round is lost in under about 25 s, the leaks are too strong. Tune the scene, not the physics: a higher
+     meadow, a bigger duck pond, or a lower water line.
+2. Add a dam plan to `plans.mts`:
+   - possess `bub`;
+   - for each `leak` output event, aim at its downstream mouth `(-0.35, y + 0.05, z + 0.05)` and click patch.
+   - Bub must walk there first: steer W/A/D toward the mouth until it is within 0.9 m.
+   - The run must win (survive 120 s) with the score ≥ 25 x leaks.
+3. Use `game-play.mts` in timing mode for the frame time and 2–3 captures into `~/code/me/fluid-scratch/games/dam-keeper/`.

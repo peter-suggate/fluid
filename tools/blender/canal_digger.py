@@ -336,6 +336,7 @@ def add_terrain(L, collection):
 
 
 def build_blend(levels):
+    bpy.context.preferences.filepaths.save_version = 0  # no .blend1 backups beside the source
     bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
     for c in list(bpy.data.collections): bpy.data.collections.remove(c)
     props2 = []

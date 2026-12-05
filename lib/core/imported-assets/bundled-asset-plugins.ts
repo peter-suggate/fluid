@@ -131,6 +131,9 @@ export const bundledAssetPlugins = [
   { id: "characters", label: "Characters", sources: ["assets/characters/bub.blend"], assets: [
       { "id":"bub","name":"Bub","meshUrl":"/assets/characters/bub.glb","sourceFiles":["assets/characters/bub.blend"] },
     ] },
+  { id: "dam-keeper", label: "Dam Keeper", sources: ["assets/dam-keeper/dam-keeper.blend"], assets: [
+      { "id":"valley-props","name":"Valley Props","meshUrl":"/assets/dam-keeper/valley-props.glb","sourceFiles":["assets/dam-keeper/dam-keeper.blend"] },
+    ] },
   { id: "forest-waterfall", label: "Forest waterfall", sources: ["assets/forest-waterfall/forest-waterfall-runtime.blend","assets/forest-waterfall/stillwater-grove.blend"], assets: [
       { "id":"forest-fern-0","name":"Forest Fern 0","meshUrl":"/assets/forest-waterfall/forest-fern-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-0.fvx.gz", header: header10 as unknown as MeshVolumeHeader } },
       { "id":"forest-fern-1","name":"Forest Fern 1","meshUrl":"/assets/forest-waterfall/forest-fern-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-1.fvx.gz", header: header11 as unknown as MeshVolumeHeader } },
