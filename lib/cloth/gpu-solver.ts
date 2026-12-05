@@ -895,14 +895,17 @@ export class ClothGPUSolver {
     encoder.copyBufferToBuffer(this.state, 16 * this.tables.frameRecord, staging, offset, this.frameTableBytes);
   }
 
-  /** The frames' reactions from the copied table: impulses in world axes, torque moved to each frame's start position. */
+  /** The frames' reactions from the copied table: impulses in world axes; a kinematic frame's torque moved to its start
+   * position, a dynamic body's about its centre of mass. */
   decodeFrameReactions(table: ArrayBuffer, frames: number): ClothFrameReaction[] {
     const f = new Float32Array(table), R = CLOTH_EXT_FRAME_RECORDS, F = CLOTH_EXT_FRAME, out: ClothFrameReaction[] = [];
     for (let i = 0; i < frames; i++) {
       const at = (r: number, c: number) => f[4 * (R * i + r) + c]!;
       const J: ClothVector = [at(F.linear, 0), at(F.linear, 1), at(F.linear, 2)];
-      // Torque about the start position: tau_start = tau_end + (p_end - p_start) x J.
-      const d = [at(F.end, 0) - at(F.start, 0), at(F.end, 1) - at(F.start, 1), at(F.end, 2) - at(F.start, 2)];
+      // A kinematic frame's torque about the start position: tau_start = tau_end + (p_end - p_start) x J. A dynamic body
+      // takes J at its centre of mass and the angular impulse about it, which is extEnd's torque about the end pose's
+      // centre (where the step held the body), so no moment is moved.
+      const d = at(F.body, 0) > 0 ? [0, 0, 0] : [at(F.end, 0) - at(F.start, 0), at(F.end, 1) - at(F.start, 1), at(F.end, 2) - at(F.start, 2)];
       out.push({ linear_N_s: J, angular_N_m_s: [at(F.angular, 0) + d[1]! * J[2] - d[2]! * J[1], at(F.angular, 1) + d[2]! * J[0] - d[0]! * J[2], at(F.angular, 2) + d[0]! * J[1] - d[1]! * J[0]] });
     }
     return out;
