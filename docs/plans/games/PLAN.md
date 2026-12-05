@@ -1,0 +1,51 @@
+# Real-time physics games (2026-12-05)
+
+The user asked for four playful real-time games that combine the voxel world, water, rigid bodies and cloth. Each game must be easy to control, look beautiful through Blender-authored assets, and run at 60 fps. **All game logic and all entities must be plugins.**
+
+| Game | Lane | One-line pitch |
+| --- | --- | --- |
+| Canal Digger | G | Dig and build voxel channels to route a spring to water wheels and crop beds before time runs out. |
+| Dam Keeper | G | Bub patches leaks in a voxel dam as a reservoir rises, and the village floods if you fail. |
+| Broadside | B | Two galleons. Cannon shots hole the hulls, water floods in, ships list and sink, and sails tear. |
+| Duck Net | N | Hold the corners of a cloth net and scoop rubber ducks out of a river before they go over the falls. |
+
+## Plugin rule (user directive, 2026-12-05)
+
+- Game logic and entities are written only against `lib/interaction` contracts: `EntityKindPlugin`, `BehaviorPlugin` and runtime factories. Do not special-case a game in the host, renderer, UI or simulation. The UI already enumerates the catalog and never switches on kind IDs; keep it that way.
+- Each game is one colocated package `lib/games/<game>/` that exports a single game bundle: entities, behaviours, runtimes, scene builders, and HUD and score outputs. A registry composes the installed bundles, so adding a game edits no shared list beyond registering one bundle.
+- New engine capabilities (voxel dig/fill, fluid sources, projectiles, cloth grab, hull flooding) are host capability plugins that behaviours request through `requiresHost` and reach through commands. They are not game-specific code paths. Unknown kinds and missing capabilities fail explicitly.
+- Game state (rounds, timers, score, win and lose) is a behaviour plugin that communicates through ports and sensors. The HUD renders published outputs generically.
+
+## Game kit (lane G, milestone G1: land first and land small)
+
+Lanes B and N build on this, so G1 lands early and its contract stays stable:
+
+1. Bundle registry: `lib/games/registry.ts` and a `GameBundle` type. `lib/interaction/installed.ts` composes the core features plus the installed bundles.
+2. Host capability plugins with explicit commands for at least `solid-edit` (dig or fill a shape through the shared voxel-editor or solid-edit path, keeping the AGENTS.md contract) and `fluid-source` (start or stop a source, or add or remove water through the live fluid edit path). A shared `fluid-volume` sensor reports how much liquid is inside a box.
+3. A round and score behaviour: intro → play → won or lost → reset. Reset restores the authored scene through the existing save/load path.
+4. A generic HUD for published game outputs (score, timer, objectives, controls legend), plus a play entry point. Scenes appear in a "Games" shelf in `lib/core/scenes.ts`.
+5. Every play scene runs on the default (brick) engine with interaction wet coupling. If the interaction fluid driver only exists for the uniform solver, G1 fixes that properly. Lanes B and N must not each fork their own coupling.
+
+## Cross-lane ownership
+
+- **Lane G** owns `lib/games/registry.ts`, the kit, the host capabilities above, the HUD, and the canal and dam packages.
+- **Lane N** owns the new cloth physics: contact between cloth and dynamic rigid bodies, drag from fluid on cloth (real coupling, not a tuned force), and cloth pinned to or grabbed by a moving point or body.
+- **Lane B** owns floating dynamic hulls built from sampled-volume geometry, local cuts on dynamic bodies, water flooding through cuts, and cannons as a plugin that replaces `launcher`. B uses lane N's moving-pin cloth for sails once it lands. Until then B ships furled sails rather than forking cloth.
+- **Shared contract files:** keep additions small and backwards-compatible, and tell the other lanes through their progress files. These are `lib/interaction/contracts/index.ts`, `lib/interaction/runtime/*`, `lib/core/model.ts` and `lib/core/scenes.ts`.
+
+## Quality bars, checked per game before it counts as done
+
+- **Real time:** the whole frame (step plus render) measures 16.7 ms or less in its play arena on this M1 Max. Use one short timed run per gate through `tools/gpu/fluid-gpu-run.sh`, keep GPU runs exclusive, and check the log for silent Metal aborts. Use small, purpose-built domains and pools sized from the measured peak.
+- **Beautiful:** scenery and props are authored by a reproducible Blender script `tools/blender/<game>.py` (Blender: `/Applications/Blender 5.2 LTS.app/Contents/MacOS/Blender`). Editable sources go in `assets/<game>/`, GLB exports and baked FVX volumes in `public/assets/<game>/`, and metadata in `lib/core/imported-assets/metadata/` (see `docs/assets.md` and `tools/blender/README.md`). Deliver in-app captures, not Blender renders, to `~/code/me/fluid-scratch/games/<game>/`.
+- **Easy to control:** at most 4 keys plus the mouse, with an on-screen legend. Within 10 seconds a new player knows what to do.
+- **Correct physics:** no special cases, clamps or tuned fake forces. Prefer changing the scene to patching the solver.
+- **AGENTS.md:** every visible surface can be hit-tested and edited. Edits keep detail outside the cut. New representations need regressions covering hit tests, local edits, untouched fidelity and save/load/undo.
+- **Checks:** `npm run check:types` and `npm run test:unit` pass. Commit each verified milestone only through `tools/safe-commit.sh <msgfile> <paths…>`, in the main checkout. Never delete files without the user's OK.
+
+Progress: `docs/plans/games/progress-lane-{g,b,n}.md`, updated at each milestone. Record blockers that affect another lane at the top.
+
+## Scenes agent (2026-12-05 user decision)
+
+A separate agent now owns the scenes: the sets, Blender scenery, lighting, sky and camera. The bar is "incredibly high". The brief, ownership boundary and gameplay geometry are in `docs/plans/games/scenes-handoff.md`.
+- **Lanes G, B and N** keep game elements, engine and integration. They read `docs/plans/games/progress-scenes.md` "Requests" at each milestone.
+- **The scenes agent** owns `lib/games/<game>/look.ts` and `tools/blender/<game>_scenery.py`.
