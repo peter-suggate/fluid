@@ -127,7 +127,7 @@ def cottage(L, x, z, y):
     L.cyl((x - .1, y + .3, z + .05), .02, .05, 'stone', name='chimney')
 
 
-def spring(L, cx, cz, half=0.15, depth=0.25):
+def spring(L, cx, cz, half=0.15, depth=0.25, radius=0.05):
     """A stone-lined spring: a pit in the top terrace, its clay berm one hand high, stones on the berm, the source
     welling up from the pit floor."""
     L.clear((cx - half, TOP - depth, cz - half), (cx + half, TOP, cz + half))
@@ -139,7 +139,7 @@ def spring(L, cx, cz, half=0.15, depth=0.25):
         a = 2 * math.pi * k / 14
         r = half + .085
         L.ell((cx + r * math.cos(a), TOP + .115, cz + r * math.sin(a)), (.045, .03, .045), 'mossy' if k % 3 else 'stone', name='spring stone')
-    L.markers['spring'] = {'center': [cx, TOP - depth + .08, cz], 'radius': .05, 'velocity': [0, .5, 0]}
+    L.markers['spring'] = {'center': [cx, TOP - depth + .08, cz], 'radius': radius, 'velocity': [0, .5, 0]}
 
 
 def crops(L, x0, x1, z0, z1, y, kind, rnd):
@@ -161,6 +161,13 @@ def level_one(rnd):
     L = Level(1)
     hillside(L, rnd)
     spring(L, -1.6, 0.0)
+    # The spring's overflow: a gap in the berm's north side and an old ditch the long way round into the stream (as in
+    # level 2). Without it the pit brims over the berm, floods the flat terrace and pours over the edge into the bed,
+    # which then fills with no digging at all (40 s of a 75 s round). Undug, the water now goes to the stream.
+    L.clear((-1.7, TOP - .1, .15), (-1.5, TOP + .1, .8))
+    L.clear((-1.7, TOP - .1, .7), (X_TOP[1], TOP, .9))
+    L.clear((X_MID[0], MID - .1, .7), (X_MID[1], MID, .9))
+    L.clear((X_LOW[0], LOW - .1, .7), (X_STREAM[0], LOW, .9))
     # One bed just under the terrace edge: dig from the spring to the edge between the stakes.
     L.clear((-0.7, MID - .2, -.25), (-0.2, MID, .25))
     L.markers['beds'] = [{'id': 'bed', 'label': 'Cabbage bed', 'min': [-0.7, MID - .2, -.25], 'max': [-0.2, MID + .05, .25], 'target_m3': .03}]
@@ -168,10 +175,10 @@ def level_one(rnd):
         for x in (-1.3, -1.1, -.9):
             L.cyl((x, TOP + .06, z), .012, .06, 'oak', name='guide stake')
             L.box((x, TOP + .11, z), (.025, .015, .003), 'flag', name='guide flag')
-    crops(L, -0.65, -0.25, .4, .85, MID, 'cabbage', rnd)
+    crops(L, -0.65, -0.25, .4, .6, MID, 'cabbage', rnd)
     crops(L, -0.65, -0.25, -.85, -.4, MID, 'cabbage', rnd)
-    crops(L, .75, 1.4, -.8, .8, LOW, 'wheat', rnd)
-    face_stones(L, X_TOP[1], TOP, MID, rnd, [(-.3, .3)])
+    crops(L, .75, 1.4, -.8, .6, LOW, 'wheat', rnd)
+    face_stones(L, X_TOP[1], TOP, MID, rnd, [(-.3, .3), (.7, .9)])
     face_stones(L, X_MID[1], MID, LOW, rnd, [])
     common_props(L, rnd, (-1.6, .75), (-1.2, -.88))
     L.markers['digArea'] = {'minX': -1.95, 'maxX': 1.5, 'minZ': -.95, 'maxZ': .95, 'bedrockY': .1}
@@ -181,20 +188,22 @@ def level_one(rnd):
 def level_two(rnd):
     L = Level(2)
     hillside(L, rnd)
-    spring(L, -1.6, 0.0)
+    spring(L, -1.6, 0.0, radius=.08)  # a stronger source: the wheel takes a share of every bed's water
     # The old ditch: a gap in the berm's north side and a channel that runs the long way round into the stream.
     L.clear((-1.7, TOP - .1, .15), (-1.5, TOP + .1, .8))
     L.clear((-1.7, TOP - .1, .7), (X_TOP[1], TOP, .9))
     L.clear((X_MID[0], MID - .1, .7), (X_MID[1], MID, .9))
     L.clear((X_LOW[0], LOW - .1, .7), (X_STREAM[0], LOW, .9))
-    # A breastshot wheel in a pit at the foot of the drop: water led over the edge falls onto its near paddles. Its
-    # tailrace starts in the pit and stops short.
-    L.markers['wheel'] = {'p': [-0.55, 0.60, 0.0], 'radius': .22, 'width': .3}
+    # An undershot wheel: water led over the drop gathers in a pool at its foot and runs out along a race, a 30 cm
+    # slot 20 cm deep, under the wheel, whose lower paddles dip into it. The race stops short; the player digs on
+    # from its end. The current, not falling water, drives it: the brick fluid couples to a body only through wet
+    # cells, so a sheet falling past paddles thinner than half a cell pushes nothing, while the race keeps them wet.
+    L.markers['wheel'] = {'p': [-0.2, 0.66, 0.0], 'radius': .22, 'width': .28}
     L.clear((-0.8, MID - .2, -.2), (-0.3, MID, .2))
-    L.clear((-0.3, MID - .1, -.15), (-0.1, MID, .15))
-    for z in (-.25, .25):
-        L.cyl((-0.55, MID + .04, z), .025, .04, 'teak', name='wheel post')
-        L.box((-0.55, 0.60, z), (.04, .02, .05), 'oak', name='axle block')
+    L.clear((-0.3, MID - .2, -.15), (0.05, MID, .15))
+    for z in (-.2, .2):
+        L.cyl((-0.2, MID + .055, z), .025, .055, 'teak', name='wheel post')
+        L.box((-0.2, 0.66, z), (.04, .02, .03), 'oak', name='axle block')
     L.markers['beds'] = [
         {'id': 'bed-a', 'label': 'Cabbage bed', 'min': [.75, LOW - .15, -.7], 'max': [1.2, LOW + .05, -.25], 'target_m3': .02},
         {'id': 'bed-b', 'label': 'Pumpkin patch', 'min': [.75, LOW - .15, .15], 'max': [1.2, LOW + .05, .55], 'target_m3': .02},
@@ -216,10 +225,16 @@ def level_three(rnd):
     hillside(L, rnd)
     # A wider spring pond with the boat in it, and a dock pond at the terrace edge whose notch lets the water, not
     # the boat, over the drop.
-    spring(L, -1.6, -0.6, half=.25, depth=.2)
-    L.markers['boat'] = {'p': [-1.55, TOP - .2 + .06, -0.45]}
+    spring(L, -1.6, -0.6, half=.25, depth=.2, radius=.08)  # a current strong enough to carry the boat: about 10 L/s holds the canal 11 cm deep over the 0.75 sluice sill
+    # The pond starts full to 6 cm below the rim and the boat starts afloat on it (centre = surface - draft + half
+    # its height, draft 4.2 cm for the 420 kg/m3 hull): a boat resting flush on a dry floor when the water arrives
+    # feels pressure on its top face only and stays pinned.
+    L.markers['water'] = {'min': [-1.85, TOP - .2, -.85], 'max': [-1.35, TOP - .06, -.35]}
+    L.markers['boat'] = {'p': [-1.55, TOP - .06 - .042 + .05, -0.45]}
     L.clear((-1.15, TOP - .15, .35), (-0.85, TOP, .85))
-    L.clear((-0.85, TOP - .06, .55), (X_TOP[1], TOP, .65))
+    # The dock's sluice: a slot down to the dock floor, 15 cm wide (narrower than the boat's beam), so the dock
+    # drains as fast as the canal fills it; a shallow notch backed the water up over the terrace.
+    L.clear((-0.85, TOP - .15, .5), (X_TOP[1], TOP, .65))
     L.markers['dock'] = {'min': [-1.15, TOP - .1, .35], 'max': [-0.85, TOP + .1, .85]}
     for k in range(6):
         z = .38 + k * .09

@@ -13,6 +13,18 @@ import { gateState } from '../../kit';
 import { strokeCentre } from '../digger';
 import { CANAL_DIGGER_LEVELS, canalDiggerSceneId, createCanalDiggerScene } from '../scene';
 import { canalTerrainPatches } from '../scene';
+import { resolveMethodValues } from '../../../core/method-contract';
+import { uniformNarrowBandMethod } from '../../../methods/uniform/uniform-narrow-band-method';
+import { brickSceneSetup } from '../../../methods/narrow-band/brick-scene';
+import { BRICK_STATIC_EDIT_K } from '../../../methods/narrow-band/brick-static.wgsl';
+
+/** The K slots the brick engine builds for a scene, and the bricks its voxels cut (the K a live edit must fit). */
+function brickK(scene: ReturnType<typeof sceneDocument>) {
+  const values = resolveMethodValues(uniformNarrowBandMethod, 'balanced', { ...uniformNarrowBandMethod.appDefaults, timeStep: 'scene', rigidCoupling: 'on' });
+  const built = brickSceneSetup(interactionScene(scene), values).setup!.capacities.k;
+  const open = { ...scene, fluid: { ...scene.fluid, brickPools: { f: 1e6, c: 64, b: 4, k: 1, particles: 1024 } } };
+  return { built, cut: brickSceneSetup(interactionScene(open), values).setup!.capacities.k - BRICK_STATIC_EDIT_K };
+}
 
 test('every Canal Digger level is a valid brick-engine scene whose plan the app can host', () => {
   for (const level of CANAL_DIGGER_LEVELS) {
@@ -121,4 +133,91 @@ test('a game stroke in a scene with bodies reaches the solver as the scene it ru
   assert.equal(seen.applied.length, 1);
   assert.deepEqual(seen.applied[0].rigidBodies, running.rigidBodies);
   assert.equal(seen.applied[0].solidVoxels.length, document.solidVoxels!.length + 1);
+});
+
+/**
+ * An unplayed level must not win itself (GPU: PLAN=none, 2026-12-05). The undug terrain, as column tops, is filled
+ * from the stream (a priority flood): F is the level each column's water stands at when every hollow on its way to
+ * the stream has filled, so the spring's pit stands at its spill level S = F(spring). The flow over the spill crest
+ * stands H = (Q / (1.7 L))^(2/3) higher (a broad-crested weir of crest length L). Water wets the spring's pool and
+ * whatever it reaches at levels up to S + H, then runs on only to columns of equal or lower F. A flat terrace it reaches
+ * floods whole, as the GPU sheet did. A goal bed must stay dry. The boat must meet a crest above S + H less its draft on
+ * every route to the dock. Before level 1's overflow ditch the pit spilled onto the flat terrace, which drains into its
+ * bed, and the GPU round filled the bed unplayed in 40 s.
+ */
+test('an unplayed round wins nothing: undug water spills to the stream and the boat stays in its pond', async () => {
+  const { solidWorldForFluidLattice, sampleSolidWorld } = await import('../../../core/solid-world');
+  const steps = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+  for (const level of CANAL_DIGGER_LEVELS) {
+    const scene = createCanalDiggerScene(level), h = scene.voxelDomain.finestCellSize_m, W = scene.container.width_m, D = scene.container.depth_m;
+    const nx = Math.round(W / h), nz = Math.round(D / h), ny = Math.round(scene.container.height_m / h), world = solidWorldForFluidLattice(scene);
+    const top = new Float64Array(nx * nz);
+    for (let i = 0; i < nx; i++) for (let k = 0; k < nz; k++) {
+      let j = ny - 1;
+      while (j >= 0 && sampleSolidWorld(world, [i, j, k]).solidFraction < 0.5) j--;
+      top[i * nz + k] = (j + 1) * h;
+    }
+    const cell = (x: number, z: number) => Math.floor((x + W / 2) / h) * nz + Math.floor((z + D / 2) / h);
+    const footprint = (b: { x0: number; x1: number; z0: number; z1: number }) => {
+      const cells: number[] = [];
+      for (let x = b.x0 + h / 2; x < b.x1; x += h) for (let z = b.z0 + h / 2; z < b.z1; z += h) cells.push(cell(x, z));
+      return cells;
+    };
+    const near = (c: number) => steps.map(([di, dk]) => [Math.floor(c / nz) + di, (c % nz) + dk] as const)
+      .filter(([i, k]) => i >= 0 && k >= 0 && i < nx && k < nz).map(([i, k]) => i * nz + k);
+    /** The least, over 4-connected routes from `from`, of the highest column top on the route (Dijkstra on max). */
+    const minimax = (from: number[]) => {
+      const best = new Float64Array(nx * nz).fill(Infinity), open = [...from];
+      for (const c of from) best[c] = top[c]!;
+      while (open.length) {
+        open.sort((a, b) => best[b]! - best[a]!);
+        const c = open.pop()!;
+        for (const n of near(c)) { const v = Math.max(best[c]!, top[n]!); if (v < best[n]!) { best[n] = v; open.push(n); } }
+      }
+      return best;
+    };
+    const entities = scene.interaction!.entities, boxOf = (e: typeof entities[number]) => {
+      const p = e.transform.position_m, c = e.config as Record<string, number>;
+      return { x0: p.x - c.width! / 2, x1: p.x + c.width! / 2, z0: p.z - c.depth! / 2, z1: p.z + c.depth! / 2 };
+    };
+    const streamSensor = entities.find(e => e.id === 'stream');
+    const stream = streamSensor ? boxOf(streamSensor) : { x0: 1.55, x1: 2, z0: -1, z1: 1 };  // level 3: the hillside's stream bed
+    const F = minimax(footprint(stream)), inflow = scene.fluid.inflow!, spring = cell(inflow.center_m.x, inflow.center_m.z), S = F[spring]!;
+    // The pool: columns below S that stand at S, joined to the spring. The crest: columns at S bordering it.
+    const pool = new Set([spring]);
+    for (const queue = [spring]; queue.length;) for (const n of near(queue.pop()!)) if (!pool.has(n) && top[n]! < S - 1e-9 && Math.abs(F[n]! - S) < 1e-9) { pool.add(n); queue.push(n); }
+    let crest = 0;
+    for (let c = 0; c < nx * nz; c++) if (Math.abs(top[c]! - S) < 1e-9 && near(c).some(n => pool.has(n))) crest++;
+    assert.ok(crest > 0, `level ${level}: the spill crest borders the spring's pool`);
+    const Q = Math.PI * inflow.radius_m ** 2 * Math.hypot(inflow.velocity_m_s.x, inflow.velocity_m_s.y, inflow.velocity_m_s.z);
+    const H = (Q / (1.7 * crest * h)) ** (2 / 3);
+    // Wet: the pool's surface up to S + H, then onward to equal or lower F only.
+    const wet = new Set(pool), queue = [...pool];
+    while (queue.length) {
+      const c = queue.pop()!;
+      for (const n of near(c)) {
+        if (wet.has(n)) continue;
+        const rises = pool.has(c) || F[c]! >= S - 1e-9 ? F[n]! <= S + H + 1e-9 && F[n]! >= S - 1e-9 : false;
+        if (rises || F[n]! <= F[c]! + 1e-9) { wet.add(n); queue.push(n); }
+      }
+    }
+    assert.ok(footprint(stream).some(c => wet.has(c)), `level ${level}: undug water reaches the stream`);
+    for (const bed of entities.filter(e => e.kind === 'game.volume-sensor' && (e.config as Record<string, unknown>).role === 'goal'))
+      assert.ok(!footprint(boxOf(bed)).some(c => wet.has(c)), `level ${level}: undug water (spill ${S.toFixed(3)} m + head ${H.toFixed(3)} m over ${crest} crest cells) reaches ${bed.id}`);
+    const boat = entities.find(e => e.kind === 'canal.boat'), dock = entities.find(e => e.kind === 'game.goal-zone');
+    if (boat && dock) {
+      const b = boat.config as Record<string, number>, draft = b.height! * b.density! / 1000, p = boat.transform.position_m;
+      const fromBoat = minimax([cell(p.x, p.z)]), reach = Math.min(...footprint(boxOf(dock)).map(c => fromBoat[c]!));
+      assert.ok(reach > S + H - draft, `level ${level}: the boat (draft ${draft.toFixed(3)} m) meets a crest at ${reach.toFixed(3)} m on its way to the dock, above the highest overflow ${(S + H).toFixed(3)} m less its draft`);
+    }
+  }
+});
+
+test('each level\'s authored K pool fits every brick its voxels cut, with room for built walls', () => {
+  // GPU 2026-12-05: pools authored f 259 clamped K to f, and the first dig was refused (415 cut bricks over 259 slots).
+  for (const level of CANAL_DIGGER_LEVELS) {
+    const scene = sceneDocument(getSceneDefinition(canalDiggerSceneId(level))), { built, cut } = brickK(scene);
+    assert.equal(built, scene.fluid.brickPools!.k, `level ${level}: K is the authored pool`);
+    assert.ok(built >= cut + BRICK_STATIC_EDIT_K, `level ${level}: K ${built} under ${cut} cut bricks + ${BRICK_STATIC_EDIT_K}`);
+  }
 });

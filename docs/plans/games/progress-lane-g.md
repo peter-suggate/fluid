@@ -340,16 +340,45 @@ shader with "unresolved value 'undefinedu'", so no scene with a rigid body runs 
      the jet starts 3 s late (the wheel asleep). The coupling works. Box3D sleep is not the cause (also checked with
      sleep off).
   4. A spout (a 10 cm sandstone ledge at the lip) throws the sheet clear of the paddles: still 0.
-  Under test: the axle 1.5 cm nearer the breast wall (x -0.565), so the paddle tips cover the cell column the water
-  falls down and the wall and paddles hold it as buckets. Next if that fails: concentrate the flow (a narrow notch,
-  or a larger spring for L2). Either one changes the gameplay geometry the scenes agent dresses (handoff §5: wheel
-  axle, pit, tailrace). I will note it under "For the scenes agent" when it lands.
+  5. Every pit and flow change I tried still gives only the first surge, then exactly zero torque. The scratch
+     `solver-play.mts` takes `WHEEL=x,y,width`, `INFLOW_R` and `CLEAR` boxes, so none of these touched the level JSON:
+     - Sealed pit: axle (-0.575, 0.58), width 0.28, pit walled to z ±0.15, tailrace floor 0.35
+       (`post/l2-sealed.log`). Surge only. A 2.5 cm layer stays on the pit floor.
+     - Spring radius 0.08, about 10 L/s (`post/l2-spring8.log`). The surge at 4–5 s gives ω 0.48 rad/s, then zero from
+       7 s. The headrace rows read 5-4-4-4 fraction at y 0.80, so the stream is under half a cell wide when it falls.
+     - Spring radius 0.10 with a 10 cm notch at the lip (`post/l2-notch.log`). Two surges, ω 0.9 and 0.65 rad/s,
+       wheel 1.1 s of 4, then zero. Step 14.5 ms p50 at peak F 266, particles 15225.
+     Every run returned rc 0 with 0 edit errors, and both beds filled. **Verdict: at h = 5 cm the falling stream is
+     always sub-cell where it meets the paddles, so the wet-cell pressure coupling gives it no force.** This is a
+     resolution limit of bodyCouple, not a level-tuning problem: the 15.7 L/s jet probe (10 cm across) spins the same
+     wheel. Fixing it is lane B/P engine work, e.g. a momentum-flux coupling for sub-cell sheets, or fine h near
+     bodies. Without that, L2 can meet the objective only with an overshot flow several times the beds' need. I have
+     not authored any of these layouts into `canal_digger.py`, so the scenes agent's pit skin stays valid. The wheel
+     objective stays in L2 as authored.
+  6. **Superseded: an undershot wheel turns** (coordinator: "Change the scene instead"). The race (a 30 cm slot,
+     floor 0.35, x -0.3..0.05) runs the water under the wheel (axle (-0.2, 0.66), width 0.28), so the lower paddles
+     stand in a current that keeps their cells wet. A 4-paddle cross couples (1–3 N steady) but locks: each dipped
+     5 cm arm floats up with some 13 N, far more than the drag. Real undershot wheels have many thin paddles, so the
+     wheel recipe now takes `arms` (even, 4–16, default 8). It builds arms/2 slabs, turned in 180/arms° steps through
+     the new collider `orientation`. With 8 arms (`post/l2-under8.log`, spring r 0.08, `canal2u` tail as one drag)
+     the wheel turns 1.5 revolutions at 0.78–0.94 rad/s for about 5 s (T 659–959). Then the pit backs up as bed-a
+     fills, and buoyancy locks it again at about 150°. Both beds fill and the round scores. Step 11.9 ms p50 / 12.6 p90 /
+     17.5 max (solver, check mode, 16% contended), peaks F 267, C 14, K 127, particles 12113. Rim speed is about half
+     the race's 0.2–0.3 m/s current, as an undershot wheel's should be, so the wheel objective now counts from
+     `minSpeed` 0.6 rad/s (6 rpm) in `scene.ts`. The race, the spring r 0.08 and the moved axle posts are authored in
+     `canal_digger.py` and the level JSON, which was patched by hand to match: Blender was not run, so the
+     `.blend1` stays as it is for item 8. The `.blend` and `farm-props.glb` regenerate on the next Blender run.
+     **L2 as authored (no overrides) is won** (`post/l2-authored.log`, g-head with 8 arms, `canal2u`): the wheel
+     reaches 4 of 4 s by T 1439 (ω up to 1.08 rad/s), both beds fill, and "The fields are watered!" shows at about
+     24 s. Step 11.1 ms p50 / 12.0 p90 / 25.7 max (solver, check mode). Peaks F 267, C 14, K 128, particles 11059,
+     0 edit errors. The 8 arms need the collider-orientation port, which lands after lane B: main's wheel is still the
+     4-arm cross.
 - **Sculpt-cut regression written** (`lib/games/kit/verification/sculpt-cut.test.ts`, CPU, passes). On
   `canal-digger-1` with its mesh assets registered: a game dig (solidEditPatches, then sceneWithSolidStroke) on the
   voxel terrace and on a sampled-volume rockery opens both drawn surfaces (the pick goes more than 8 cm deeper) and
   the collision cell. It keeps `scenery` by identity and leaves an untouched prop's pick unchanged. Save/load gives the
   same picks, and undo restores them. A fill shows as a pickable surface and closes the collision.
-- **Shared defect found (not fixed, not my files):** `visibleToolSurface` misses the voxel surface when the ray lies
+- **Shared defect found, fixed by the coordinator in 6fd55367:** `visibleToolSurface` missed the voxel surface when the ray lies
   exactly in a cell-face plane. Vertical rays at z = 0.05, 0.1, 0.3 or -0.1 on `canal-digger-1` hit nothing, while
   z ± 1e-7 hit the terrace at 0.9. An axis-aligned pointer ray at a round coordinate can miss a visible surface
   (AGENTS.md hit-testing contract). Owner: the voxel editor (`lib/core/voxel-editor/surface.ts`).
@@ -369,6 +398,140 @@ shader with "unresolved value 'undefinedu'", so no scene with a rigid body runs 
   breaks the GPU rigid-body solver's shader, and the three metadata files are untracked. I will wire them once
   lane B lands the shape and the assets are committed. The wheel recipe keeps its two crossed collider slabs for
   physics either way.
+
+## For the scenes agent (lane G, 2026-12-05 night)
+
+- **Frame budget: the sets' draw cost** (2026-12-06, lane G timing round, details under "Whole frames with the
+  scenery"). The renderer's sampled pass timestamps, medians over a full scripted round at 1200 x 720, in ms:
+  | Level | sets: mesh draw | sets: shadow filter + AO | sets: deferred lighting | water (incl. composite) | all passes |
+  | --- | --- | --- | --- | --- | --- |
+  | Canal 1 (no bodies) | 0 (still frame reused) | 0 | 0 | 1.6 | 1.7 |
+  | Canal 2 (wheel) | 3.74 | 1.77 | 1.77 | 3.9 | 11.6 |
+  | Canal 3 (boat) | 3.21 | 1.70 | 1.77 | 4.7 | 11.8 |
+  | Dam Keeper (Bub, bags) | 2.23 | 1.90 | 2.03 | 3.9 | 10.2 |
+  Shadow filtering, AO and deferred lighting are full-screen engine passes, about 1.8 ms each in every scene. The
+  part that depends on the set is the mesh draw. **Budget for the sets: mesh draw ≤ 1.5 ms per level at 1200 x 720.**
+  That is −2.2 ms on the garden of level 2, −1.7 on level 3 and −0.7 on the valley. The extra cost on levels 2 and 3
+  is the garden props in view (foliage, beans, hollyhocks and the fence). Even at that budget, no level reaches
+  16.7 ms until the engine's step floor (coordinator) and the moving-body re-render (below) come down.
+
+The canal level JSON's terrain changed in three levels. `canal_digger_scenery.py` reads it, so a re-run refits the
+terrace and masonry skins (`garden-terraces-N`, `garden-masonry-N`). Until then each skin draws ground over a cut that
+the collision has open.
+- **Level 1:** the spring's overflow ditch, as in level 2: a berm gap at x -1.7..-1.5, z 0.15..0.8 (floor 0.8), then
+  z 0.7..0.9 across the top terrace (floor 0.8), the mid terrace (floor 0.45) and the low terrace (floor 0.15) to the
+  stream. The north cabbage rows are z 0.4..0.6 now.
+- **Level 2:** an undershot wheel replaces the breastshot pit. The pool at the drop's foot is unchanged
+  (x -0.8..-0.3, z ±0.2, floor 0.35). A race, x -0.3..0.05, z ±0.15, floor 0.35, runs the full height to the mid
+  terrace (0.55), under the wheel. The wheel axle is at (-0.2, 0.66, 0), radius 0.22, width 0.28. The posts stand at
+  x -0.2, z ±0.2 on the mid terrace, up to the axle blocks at y 0.66.
+- **Level 3:** the dock's notch is now a sluice, x -0.85..-0.8, z 0.5..0.65, down to the dock floor 0.75. The spring
+  pond starts full to 0.84, and the boat starts afloat at y 0.848. The spring's marker radius is 0.08 (was 0.05).
+- **The `garden-waterwheel` mesh needs 8 or more thin paddles** (coordinator's note). Once the wheel is a
+  sampled-volume body (lane B), the fluid sees the mesh's SDF, so its paddle count is the physics: a 4-paddle cross
+  floats up and locks in the race, while 8 arms turn it. The collider slabs only feed Box3D. The wheel recipe now
+  builds 8 arms by default (`arms`), 5 cm slabs turned in 22.5° steps.
+
+## Night results (lane G, 2026-12-05 night)
+
+- **Dam Keeper: 0xb4 respaced** (3bf60976). Three sandbags in one cell latched pmgBodyJ's two-bodies-per-cell limit
+  (0xb4), so the bags now sit two cells apart. The coordinator is widening the limit to 4 body words per cell. Once
+  its hash lands, re-enable a bag-throwing scripted round.
+- **Dam Keeper: the river calms** (coordinator's option 1). `RIVER_CALMS_S = 10` in `leaks.ts`: no leak opens in the
+  round's last 10 s. A leak opened at 115 s floods some 90 L into the village in 5 s against the 10 L loss, and no
+  keeper can reach it in time. The intro already promises "until the river calms". The village threshold stays 10 L.
+  The leaks entity takes the round's `durationS`. A unit check drives the leaks runtime for a full round: at least 10
+  leaks open, the last at or before duration − 10 s and after duration − 16 s. **One PLAN=dam rerun on the GPU
+  (`post/dam-calm.log`): won.** 16 of 16 leaks sealed, score 400, village 0.15 L, meadow 49 L. Step 12.3 ms p50 /
+  15.7 p90 / 85.8 max (solver only, check mode, contended 4–13%). Peaks F 274, C 16, K 122, particles 9685, 0 edit
+  errors.
+- **Canal Digger 1 won itself** (coordinator: add a CPU check). Unplayed, the spring filled its basin and spilled
+  straight over the berm onto the bed. Level 1 now has the same overflow ditch as level 2 (coordinates under "For the
+  scenes agent"). The new canal test "an unplayed round wins nothing" runs a priority flood from the stream over the
+  collision voxels, computes the spill height and the weir head of the spring's flow (H = (Q / 1.7 L)^(2/3)), and
+  routes that water downhill. It asserts the stream gets wet, no goal bed does, and the boat (level 3) cannot float
+  out of its pond. It fails on the old level 1 ("spill 1.000 m + head 0.015 m over 24 crest cells reaches bed") and
+  passes now. GPU: `post/l1-ditch-none.log` (PLAN=none) stays in play with the bed dry. `post/l1-ditch-play.log`
+  (the scripted dig) wins.
+- **Kit: a round trusted a rounded objective** (c439e55c). The L1 play won with score −20: the bed's 29.6 L showed as
+  30 of 30, and the round ended before the sensor's +100 for the real 30 L. A sent `done` is now authoritative, and
+  the sensor floors its litres.
+- **Pools authored, peak + 25%** (`CANAL_POOLS` in the canal `scene.ts`, `brickPools` in the dam `scene.ts`). Each
+  peak is the larger of the PLAN=none round and the scripted win. No round used a BULK16 record, so b keeps 4.
+  **K is not a peak.** The first timing runs refused the first dig: "This voxel edit cuts 415 bricks, over the 259 K
+  slots". `brickSceneSetup` builds K as max(authored k, min(f, static cut bricks + 64)). A live edit must fit every
+  brick the voxels cut (`brickStaticCutBricks`), and every brick holding terrain counts. So K is set by the scene, not
+  by the run: 415 on each canal level and 401 on the dam, unchanged by any plan's edits (`cut-count.mts`, CPU). The
+  solver's live K peak (about 130) is a different count. Authoring a small f had clamped K under that. Each scene now
+  authors k = cut + 64 (the engine's BRICK_STATIC_EDIT_K, for built walls). New CPU checks in `canal.test.ts` and
+  `dam.test.ts` assert the built K is the authored pool and fits cut + 64.
+  | Level | peak F / C / particles | pool f / c / b / k / particles |
+  | --- | --- | --- |
+  | Canal 1 | 207 / 14 / 12343 | 259 / 18 / 4 / 479 / 15429 |
+  | Canal 2 | 267 / 16 / 24377 | 334 / 20 / 4 / 479 / 30472 |
+  | Canal 3 (spring r 0.08) | 271 / 16 / 25032 (F play, C and particles PLAN=none) | 339 / 20 / 4 / 479 / 31290 |
+  | Dam Keeper | 283 / 16 / 48613 | 354 / 20 / 4 / 465 / 60767 |
+- **Collider orientation ported to main** (7d4b03e7), after lane B's b928bae3. I merged three ways onto lane B's code
+  and kept its per-collider density, which a turned hull takes too. Only my hunks are in the commit, and the g-head
+  debug `NOSLEEP` switch stays out. Main's wheel now builds 8 arms. 75 interaction and canal tests pass.
+- **Canal 3: the boat floats but does not leave the pond (open).** The dug terrain (CPU `dig-map.mts`) explains the
+  runs so far:
+  - The berm strokes chained deeper. A drag that starts inside a dig goes a radius deeper, so the old plans cut the
+    berm and the canal corner to a floor of 0.50 against the pond's 0.70. Those pockets slow the current to about
+    5 cm/s.
+  - The berm cut was 0.25 m wide, narrower than the 0.32 m boat. In `l3-water`, `l3-wide` and `l3-narrow-r8-yaw` the
+    boat reaches the cut's mouth (z -0.29), yaws 30–60°, jams and drifts back. A 0.32 × 0.18 boat yawed 34° is 0.33 m
+    wide.
+  - With the spring at r 0.08 and the wide plan (`l3-wide-r8`) the pond's boil rolls the boat about 40° against the
+    west wall. It never capsizes.
+  - The boat's 4.2 cm draft is under one cell (h = 5 cm), the same sub-cell coupling limit as the L2 wheel's sheet.
+  The level asks the player to dig "wide and deep enough", so the first fix is the plan, not the scene. `canal3d`
+  starts every drag on undug terrace: three north legs across the berm, then two east legs. That gives a 0.45 m
+  channel at floor 0.75 from pond to dock, with a 0.65 corner. With the 0.15 m sluice (sill 0.75), a spring at r 0.08
+  holds the level near 0.865, so the canal is 11.5 cm deep. At r 0.05 it would be 6 cm.
+  **Won** (`post/l3-d-r8.log`, `canal3d`, spring r 0.08): the boat crosses the pond, runs the canal and docks at
+  T 2699 (45 s). Step 10.4 ms p50 / 10.9 p90 / 26.0 max (solver only, check mode). Peaks F 271, C 14, particles
+  17104, 0 edit errors. The spring's r 0.08 is now authored in `canal_digger.py` and the level JSON (regenerated with
+  the stub-bpy generator; only `levels[2].markers.spring.radius` changed). The CPU check that an unplayed round wins
+  nothing still passes at the stronger spring.
+
+- **Dam step attribution** (coordinator request 3). This used the frozen warm state at k 900 from `e7/attr.mts` with
+  DROP=fam, on f4e9efd8 plus lane G's files, with a full restore, R 6, no bodies. The run is
+  `fluid-scratch/games/attr/dam-k900.log`. The water at that point is tiny: 89 F bricks and 2441 particles. Even so,
+  the base step is 9.47 ms. With every placement reduced to an early-exit launch it is 2.57 ms; an empty submit is
+  0.44 ms. Paired drop deltas by family, in ms:
+  - level set 3.5: lsAnalysis 2.28, lsAdvect 0.64, lsPublish 0.37, lsUnion 0.20;
+  - pressure 2.85: presSlots 1.77 (243 MG placements), presSetup 0.77, presFinish 0.31;
+  - velocity 1.4: vTransfer 0.94, tailExtend 0.34, vAdvect 0.09;
+  - census and residency about 1.4 (census about 1.06, noisy);
+  - particles about 0.8: pMove 0.52, pSeed 0.24.
+  Other lanes' check runs overlapped (the runner warned of 65% busy), so treat each delta as ±0.3 ms. The cost does
+  not scale with the water: about 2.6 ms is the launch floor of 386 placements, and lsAnalysis and the MG slots are
+  fixed chains. Every small scene pays the same, so this goes to the engine lanes, not a Dam tune. The in-game step
+  (11.2 ms) adds about 1.7 ms of bodies and coupling.
+
+- **Whole frames with the scenery** (2026-12-06, `post/time-*-3.log`, timing mode, game-play through the
+  production renderer at 1200 x 720, `PASS_TRACE` on, g-head2 = f4e9efd8 plus lane G files). The first round's L1,
+  L2 and Dam frames were invalid: the harness could not fetch "/assets/..." in node, so it drew no sets. game-play now
+  serves those fetches from the checkout's `public/` and preloads the scene's meshes. **All four levels win with the
+  sets drawn and the authored pools, and no level is at 60 fps yet.**
+  | Level | result | step p50 / p90 | whole frame p50 / p90 | passes | peak F / C / particles | edits (max ms) |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Canal 1 | won 80 at T 1456 | 8.5 / 10.7 | **12.3 / 15.2** | 1.7 | 201 / 14 / 4963 | 26 (24.8) |
+  | Canal 2 | won 250 at T 1396 (wheel 4/4 s) | 11.7 / 14.6 | 26.2 / 29.7 | 11.6 | 194 / 14 / 11003 | 56 (22.8) |
+  | Canal 3 | won 200 at T 2164 (docked) | 10.4 / 13.1 | 24.7 / 27.9 | 11.8 | 214 / 15 / 14059 | 76 (23.2) |
+  | Dam Keeper | won 400, 16/16 sealed | 12.6 / 16.6 | 27.9 / 37.2 | 10.2 | 238 / 16 / 9525 | 32 (73.9) |
+  PNGs: `fluid-scratch/games/canal-digger/l1`, `l2`, `l3` and `dam-keeper/` (t*.png, final.png).
+  - Only level 1 fits 16.7 ms, because it has no bodies. With no moving body the renderer reuses the still dry frame,
+    so the sets cost nothing. Any moving body (the wheel, the boat, Bub) re-renders the whole set every frame, about
+    6–7.5 ms. That is an engine render cost, the same for every scene with a moving body, and it is the biggest
+    draw-side lever. The comment at `webgpu-renderer.ts` setRasterVisibilityView says static geometry outside body
+    bounds can be retained, but the shading passes still run full-screen.
+  - Frame − (step + passes) is 2–5 ms of CPU host, encode and readback.
+  - The dry SVO benchmark (`tools/benchmark-svo-dry-frame-gpu.ts`) cannot run these scenes: "presentation bundle did
+    not compile: Compiling the backdrop-free SVO split bundle". The in-game pass trace replaces it.
+  - Pools hold: every peak is under its pool. Level 3's unplayed round (`post/pools-l3-r8-none2.log`) peaked at
+    particles 25032, so the level 3 pool is now 31290.
 
 ## Resume list after the reboot (lane G, consolidated 2026-12-05)
 

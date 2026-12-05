@@ -34,6 +34,8 @@ interface Markers {
   readonly wheel?: { readonly p: Triple; readonly radius: number; readonly width: number };
   readonly boat?: { readonly p: Triple };
   readonly dock?: Box;
+  /** Water standing at the start (level 3's spring pond, so its boat starts afloat). */
+  readonly water?: Box;
 }
 interface Level { readonly number: number; readonly terrain: readonly TerrainOp[]; readonly markers: Markers }
 const source = data as unknown as { readonly cell_m: number; readonly extents_m: Triple; readonly levels: readonly Level[] };
@@ -49,14 +51,18 @@ const ROUNDS: Record<CanalLevel, { title: string; intro: string; durationS: numb
   2: { title: "Canal Digger 2 · Wheel and walls", durationS: 120, next: canalDiggerSceneId(3),
     intro: "An old ditch is wasting the spring into the stream (every 10 L there costs points). Wall it off, dig to the edge so the water turns the wheel, then lead the tailrace on to both beds." },
   3: { title: "Canal Digger 3 · Boat run", durationS: 120, next: "",
-    intro: "Float the little boat from the spring pond to the dock at the far edge. Dig a canal wide and deep enough for it; the water leaving through the dock's notch carries it along." },
+    intro: "Float the little boat from the spring pond to the dock at the far edge. Dig a canal wide and deep enough for it; the water leaving through the dock's sluice carries it along." },
 };
-/** Brick pools, authored from the measured peak of a played round (no runtime growth). The default rule sizes particles
- * for the liquid at build (1024 here), not for a spring that runs the whole round. */
+/** Brick pools, authored from each level's measured peaks plus 25% (no runtime growth). The default rule sizes particles
+ * for the liquid at build (1024 here), not for a spring that runs the whole round. Peaks (GPU, 2026-12-05) are the larger
+ * of an unplayed round (the spring spills where it can) and the scripted win: L1 f 207, c 14, k 127, 12343 particles;
+ * L2 f 267, c 16, 24377; L3 (spring r 0.08) f 271, c 14, 17104. No round used a BULK16 record (b 0); b keeps 4 so a deep pool latches nothing. K is not a
+ * peak: a live edit must fit every brick the voxels cut (brickStaticCutBricks; every brick holding terrain counts, so
+ * digs never raise it), 415 on each level, plus the engine's BRICK_STATIC_EDIT_K (64) for built walls. */
 const CANAL_POOLS: Record<CanalLevel, NonNullable<SceneDescription["fluid"]["brickPools"]>> = {
-  1: { f: 468, c: 36, b: 16, k: 468, particles: 65536 },
-  2: { f: 468, c: 36, b: 16, k: 468, particles: 65536 },
-  3: { f: 468, c: 36, b: 16, k: 468, particles: 65536 },
+  1: { f: 259, c: 18, b: 4, k: 479, particles: 15429 },
+  2: { f: 334, c: 20, b: 4, k: 479, particles: 30472 },
+  3: { f: 339, c: 20, b: 4, k: 479, particles: 31290 },
 };
 const ceil8 = (n: number) => Math.ceil(n / 8) * 8;
 export const CANAL_CONTROLS = "Left drag: Dig | Right drag: Build wall | Middle drag: Look";
@@ -89,6 +95,7 @@ export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
     // switches it with the round.
     inflow: { center_m: v(m.spring.center), radius_m: m.spring.radius, length_m: 0.05, velocity_m_s: v(m.spring.velocity),
       start_s: 0, end_s: round.durationS + 10, ramp_s: 0.5, enabled: true },
+    ...(m.water ? { initialLiquidVolumes: [{ shape: "box" as const, min_m: v(m.water.min), max_m: v(m.water.max) }] } : {}),
     brickPools: CANAL_POOLS[level] };
   delete scene.terrain;
   // The authored hillside leads the patches and is published as a voxel-collision boundary (the galleons' and Duck
@@ -112,7 +119,9 @@ export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
   ];
   for (const bed of m.beds ?? []) entities.push(gameEntity(volumeSensorKind, bed.id, centre(bed), { label: bed.label, role: "goal", ...size(bed), target_m3: bed.target_m3, points: 100, interval_s: 0.25 }, bed.label));
   if (level !== 3) entities.push(gameEntity(volumeSensorKind, "stream", centre(m.stream), { label: "Stream", role: "penalty", ...size(m.stream), target_m3: 0.01, points: 10, interval_s: 0.25 }, "Stream"));
-  if (m.wheel) entities.push(gameEntity(wheelKind, "wheel", v(m.wheel.p), { radius: m.wheel.radius, width: m.wheel.width, axis: "z" }, "Water wheel"));
+  // An undershot wheel's rim runs at about half the race's current (some 0.2–0.3 m/s here), so a turning 22 cm wheel
+  // makes 0.9–1.3 rad/s: it counts as turning from 0.6 rad/s (6 rpm).
+  if (m.wheel) entities.push(gameEntity(wheelKind, "wheel", v(m.wheel.p), { radius: m.wheel.radius, width: m.wheel.width, axis: "z", minSpeed: 0.6 }, "Water wheel"));
   if (m.boat) entities.push(gameEntity(boatKind, "boat", v(m.boat.p), {}, "Boat"));
   if (m.dock) entities.push(gameEntity(goalZoneKind, "dock", centre(m.dock), { label: "Boat docked", visitor: "boat", ...size(m.dock), points: 200 }, "Dock"));
   scene.interaction = gameDocument(entities, canalPorts);
