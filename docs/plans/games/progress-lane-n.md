@@ -210,6 +210,24 @@ GPU healthy since the reboot: every run passed the guard (no rc 76/77/78, no 000
   per-iteration redo slots removed, detection drops from 3.0 to 2.0 ms a step. Those empty launches are about 1 ms of
   the fused round's target.
 
+- 1be6c1d5: a document copies only the sampled grids of bodies it can contact, never those of a body it is attached
+  to (it never contacts those).
+- db79cb62: the cloth field band is `clothFieldBand(r, cell)` = max(contact band, sqrt(3) cells), so scenes on a
+  coarse lattice (Broadside's 0.125 m) can host cloth. Both rules are lower bounds. Regression:
+  `lib/cloth/field-band.test.ts`.
+- Fused one-dispatch OGC round: NO-GO, parked on branch `claude/ogc-fused-round` (3c040804; copies in
+  `~/code/me/fluid-scratch/games/duck-net/fused-round-parked/`).
+  - It is exact. The A/B on a folded 168-vertex net compared counters, pairs, entries, bounds, certificates, held
+    bits, alpha and positions, and found no difference. The 156-step net probe gives a bit-identical report.
+  - But it is 5x slower: detect 13.17 ms fused against 2.43 ms multi-dispatch (60-step probe, timing mode, same
+    session).
+  - Why: one workgroup is one GPU core. The round's kernels each had 3 to 16 workgroups running concurrently across
+    cores; fused, about 150 of them run one after another on a single core, waiting on BVH memory loads. The saved
+    launches don't make up for that.
+  - A 1024-thread variant (16 virtual workgroups at once) would still run on one core and needs the query kernels'
+    early returns restructured around their barrier. It isn't worth trying.
+  - The branch's `countersOffset` fix (system.ts status copy) only matters for the fused buffer layout.
+
 Working around other lanes' work in progress: lane B's uncommitted `scene-shape.ts` WGSL fails pipeline creation in
 the main tree (GPUPipelineError), so GPU runs went from `~/code/me/fluid-scratch/games/duck-net/snap/` (HEAD plus
 lane N's files). `check:types` currently fails in `lib/svo/contracts/svo-primitive-abi.ts`, which is another lane's
@@ -233,9 +251,12 @@ uncommitted change.
 
 ## Resume list
 
-1. The net's remaining cost (the coordinator's (a), next): a fused one-dispatch OGC round for one-patch cloths (empty
-   redo slots alone are about 1 ms of the 3 ms detection), then PCG conditioning
-   (direct banded solve priced at about 0.5 to 1 ms per Newton iteration). The whole-frame target is 16.7 ms.
+1. The net's remaining cost. The fused round is a no-go (above). The Duck Net frame already measures 14.76 ms with
+   the net (check mode), under the 16.7 ms target. Remaining options, each to be priced on a fixed state before
+   building:
+   - fewer empty redo-slot launches (about 1 ms; the slot count is a correctness budget, so it needs a ruling);
+   - PCG conditioning (a direct banded solve, priced at about 0.5 to 1 ms per Newton iteration);
+   - air drag for lane B's sails, which drives the ships from the cloth.
 2. Play each level once (60-step probe first, then one round). Re-measure pools from `H.PEAK_PARTICLES`; `scene.ts`
    POOLS is an estimate of 262144 particles.
 3. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms).
