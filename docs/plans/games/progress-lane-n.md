@@ -85,6 +85,10 @@ brick velocity faces; it is parked until a game needs cloth that dams water.
 
 ## Resume list (after the reboot)
 
+0. Landed in 9c08dcb2 (cloth coupling, Duck Net plugins and probe; check:types clean, test:unit 2118 pass / 0 fail /
+   621 skipped, GPU tests unrun). Not landed: `lib/games/registry.ts` (`duckNetBundle` registered next to lane G's
+   uncommitted canal-digger hunk); commit it with or after G's canal-digger.
+
 1. Check the GPU is healthy (canary), then run once, exclusively, and check `/usr/bin/log show` for 00000206:
    `tests/cloth-external.test.ts` (4 tests; the frame table grew from 8 to 10 records and gained `extBody`), then the
    probe `DUCK_NET_PROBE_ONLY=net DUCK_NET_PROBE_LOG=6 lib/games/duck-net/verification/net-coupling.test.ts`.
