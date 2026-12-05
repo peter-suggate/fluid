@@ -76,6 +76,12 @@ export function createPaperScenario(id: PaperScenarioId, source: SceneDescriptio
   scene.numerics.maxDt_s = 1 / 30;
   scene.nominalResolution.length_m = 0.025;
   scene.voxelDomain.finestCellSize_m = 0.02;
+  // The source scene's solid shell is its own 24x16x16 container's. On this
+  // lattice its x = 24, y = 16 and z = 16 faces would wall off a liquid-filled
+  // corner chamber with no free surface, whose pressure is singular: MGPCG broke
+  // down on it (dam-break-boxes' FAIL 0x410, 2026-12-06). The container is the
+  // domain bound here, as in the CM12 and NB-FLIP paper scenes.
+  scene.solidVoxels = [];
 
   if (id === "hose-tank") {
     scene.sceneId = "paper-figure-3-hose-filled-tank";
