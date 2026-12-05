@@ -585,6 +585,33 @@ covers most of the screen. Files: `webgpu-svo-dry-scene.ts`, `svo-raster-ao.ts`,
   shadows + AO 2.0, water surface extraction 1.7, optical composite 1.6, mesh draw 0.6. So the most this re-shade
   can save on Dam is about 2 ms; 16.7 ms whole frames still need the step (11–12 ms) and the CPU host cut.
 
+## Sub-frustum cull for the retained primary (lane G, item 1, 2026-12-06)
+
+What the L2 primary draw holds (`split2.sh`, a scratch probe that skips one bundle component per run, pass trace,
+400 ticks, single samples): mesh draw 2.88 ms with everything, 1.11 without imported scenery (Blender finish),
+1.97 without the voxel surface mesh, 2.10 without the background, 2.56 without rigid bodies. So the imported
+scenery is about 1.8 ms and the voxel mesh about 0.9 ms of the redraw.
+
+- **Change.** While the primary is retained, the voxel mesh cull keeps only quads that can cover a sample inside
+  the primary scissor (the redraw rect): the four side planes are the scissor's sub-frustum, one pixel wider for
+  raster snapping, and the per-triangle coverage test (`meshTriangleMayCoverSampleIn`) is clipped to it. The host
+  writes the scissor words (`hostPrimaryScissor`) only when they change; zero or a reset state means the full
+  viewport. Shadows, AO and the candidate lists the shadow passes read keep the full cull.
+- **Gate** (`gate-cull.sh`, g-head6 = g-head4 + cull, with a scratch-only `PROBE_EDGE` that stretches the redraw
+  rect to a screen corner): every DRYGATE frame **differing 0 / 0** (presented and dry HDR) — L2 ticks 2/300/540,
+  Dam ticks 2/450/900, L2 bottom-right corner (redraw 859×421 to the edge) and Dam top-left corner (828×704 from
+  0,0). `tests/svo-mesh-sample-coverage.test.ts` covers the scissored coverage test on the GPU.
+- **Timing, 2400-tick rounds, before (g-head4) / after (g-head6):**
+  | Level | frame p50 before / after | GPU render p50 before / after | step p50 before / after |
+  | --- | --- | --- | --- |
+  | Canal 2 | 24.07 / 24.07 | 9.46 / 9.45 | 11.82 / 11.76 |
+  | Dam Keeper | 30.59 / 24.02 | 10.98 / 8.65 | 14.58 / 11.85 |
+  Dam's "before" round was contended (its step p50 moved 2.7 ms with no step change), so Dam is not a measurement.
+  On L2 the cull saves nothing visible in the frame: the pass trace shows mesh draw 2.16 ms after, but the
+  redraw's cost is mostly the imported scenery, which is culled per instance by a bounding sphere against the
+  full frustum and whose big instances (terraces, ground) cover the scissor anyway. Next for the mesh draw:
+  per-cluster culling of imported meshes against the scissor.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
