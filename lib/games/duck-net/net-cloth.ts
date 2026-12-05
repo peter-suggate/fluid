@@ -43,5 +43,6 @@ export function netClothDocument(o: NetClothOptions): ClothDocument {
     attachments.push({ body, rest_m: [data.restPositions_m[3 * v]!, data.restPositions_m[3 * v + 1]!, data.restPositions_m[3 * v + 2]!], radius_m: radius });
   }
   return { schemaVersion: "2.0.0", id: o.id ?? "net", geometry: { kind: "inline", data }, materials: [NETTING],
-    solver: { integrator: "bdf2", newton: { ...NET_NEWTON } }, attachments };
+    // Nylon netting on wet stone: its friction on the creek's banks and bed (the scene's box fills).
+    solver: { integrator: "bdf2", newton: { ...NET_NEWTON }, solidFriction: 0.4 }, attachments };
 }

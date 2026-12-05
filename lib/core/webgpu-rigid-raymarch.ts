@@ -1,6 +1,7 @@
 import { rigidCutRenderWGSL } from "./rigid-cut-render";
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
 import { seaweedShaderLibrary } from "./seaweed-render";
+import { rubberDuckShaderLibrary } from "./rubber-duck-render";
 import { robotShaderLibrary } from '../interaction/features/robot/render';
 import { cameraApertureShaderLibrary } from "./webgpu-camera";
 import { environmentShaderLibrary } from "./webgpu-environments";
@@ -25,6 +26,7 @@ export function rigidBodyRaymarchWGSL(cutBinding = 9): string { return /* wgsl *
 ${rigidCutRenderWGSL(0, cutBinding)}
 ${robotShaderLibrary}
 ${seaweedShaderLibrary}
+${rubberDuckShaderLibrary}
 fn boxHit(ro:vec3f,rd:vec3f,mn:vec3f,mx:vec3f)->vec2f{let inv=1.0/rd;let a=(mn-ro)*inv;let b=(mx-ro)*inv;let near3=min(a,b);let far3=max(a,b);return vec2f(max(max(near3.x,near3.y),near3.z),min(min(far3.x,far3.y),far3.z));}
 fn qrot(q:vec4f,v:vec3f)->vec3f{let a=cross(q.yzw,v);return v+2.0*(q.x*a+cross(q.yzw,a));}
 fn qinv(q:vec4f,v:vec3f)->vec3f{return qrot(vec4f(q.x,-q.yzw),v);}
@@ -61,6 +63,7 @@ fn bodyRigidHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->RigidHit{
   else if(shape==5){let robot=bubHit(o,d,body.halfSizeShape.xyz);hit=RigidHit(robot.t,robot.normal);}
   else if(shape==10){let plate=roundedPlateSurfaceHit(o,d,body.halfSizeShape.xyz,bodyIndex);hit=RigidHit(plate.t,plate.normal);}
   else if(shape==9){let weed=seaweedHit(o,d);hit=RigidHit(weed.t,weed.normal);}
+  else if(shape==11||shape==12){let duck=duckHit(o,d,body.halfSizeShape.xyz);hit=RigidHit(duck.t,duck.normal);}
   else{hit=cylinderRigidHit(o,d,body.halfSizeShape.x,body.halfSizeShape.y,true);}
   return RigidHit(hit.t,normalize(qrot(body.orientation,hit.n)));
 }
@@ -144,9 +147,10 @@ struct VOut{@builtin(position) position:vec4f,@location(0) uv:vec2f}
   var base=clamp(body.colorSelected.xyz,vec3f(0.0),vec3f(1.0));
   if(i32(round(body.halfSizeShape.w))==5){base=bubColor(qinv(body.orientation,position-body.positionRadius.xyz),body.halfSizeShape.xyz);}
   if(i32(round(body.halfSizeShape.w))==9){base=seaweedColor(qinv(body.orientation,position-body.positionRadius.xyz));}
+  let duckShape=i32(round(body.halfSizeShape.w));if(duckShape==11||duckShape==12){base=duckColor(qinv(body.orientation,position-body.positionRadius.xyz),body.halfSizeShape.xyz,duckShape);}
   let emissive=body.colorSelected.w*vec3f(${RIGID_SCENE_SURFACE.selectionEmission.join(",")});
   let f0=vec3f(${RIGID_SCENE_SURFACE.dielectricF0});
-   let roughness=select(${RIGID_SCENE_SURFACE.roughness},SEAWEED_ROUGHNESS,i32(round(body.halfSizeShape.w))==9);
+   let roughness=select(select(${RIGID_SCENE_SURFACE.roughness},SEAWEED_ROUGHNESS,i32(round(body.halfSizeShape.w))==9),duckRoughness(duckShape),duckShape==11||duckShape==12);
    let material=unifiedMaterial(base,roughness,emissive,0.0,f0,1.0,vec3f(0.0),0.0);
   let viewDirection=normalize(-rd);
   let direct=shadeUnifiedSurface(material,unifiedLightingInput(pick.n,viewDirection,rigidKeyDirection(),rigidKeyColor()));

@@ -63,6 +63,9 @@ export interface ClothSceneSolidOptions {
   readonly authoring?: ClothSceneSolidAuthoring;
   /** Scene position of the cloth frame (ClothGPUSolver's origin_m): the source comes back in that frame. Default 0. */
   readonly frameOrigin_m?: V3;
+  /** The cloth document's friction on authored box fills (ClothSolverSettings.solidFriction), for a scene whose family
+   * authors none: every box fill but the shell takes it. A family's own authoring takes precedence over it. */
+  readonly boxFriction_mu?: number;
 }
 
 /** A source re-expressed in a frame whose origin sits at scene position o. */
@@ -138,8 +141,11 @@ export function clothSolidSourceFromScene(scene: SceneDescription, authoring: Cl
 
 /** The scene's solids as a cloth solid source, by the scene family's authoring. */
 export function clothSolidSourceForScene(scene: SceneDescription, options: ClothSceneSolidOptions): ClothSolidSource {
+  const mu = options.boxFriction_mu;
+  if (mu !== undefined && !(mu >= 0 && Number.isFinite(mu))) throw new Error(`Cloth contact: box-fill friction must be finite and non-negative, got ${mu}`);
   const authoring = options.authoring ?? (scene.sceneId.startsWith("bridson-2002-") ? bridson2002ClothSceneSolids(scene)
-    : scene.sceneId.startsWith(CLOTH_ANALYTIC_SCENE_PREFIX) ? clothAnalyticSceneSolids(scene) : SHELL_ONLY);
+    : scene.sceneId.startsWith(CLOTH_ANALYTIC_SCENE_PREFIX) ? clothAnalyticSceneSolids(scene)
+    : mu !== undefined ? { boxFriction: () => mu } : SHELL_ONLY);
   const src = clothSolidSourceFromScene(scene, authoring, options.band_m);
   return options.frameOrigin_m ? clothSolidSourceInFrame(src, options.frameOrigin_m) : src;
 }

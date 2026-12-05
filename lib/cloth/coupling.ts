@@ -120,11 +120,11 @@ export function clothStepFrames(terms: ClothCouplingTerms, bodies: readonly Rigi
   const frame = (b: RigidBodyState, contact: boolean): ClothExternalFrame => {
     const p = b.position_m, v = b.linearVelocity_m_s, w = b.angularVelocity_rad_s, o = b.orientation;
     const q: Quaternion = [o.x, o.y, o.z, o.w];
-    // A dynamic body yields to the cloth within the step (its mass and inertia); a kinematic one (infinite mass,
-    // inverseMass 0) keeps its commanded path.
+    // A dynamic body yields to the cloth within the step (its mass and inertia); a kinematic, held or static one keeps
+    // its path.
     // Its prediction is the world's own symplectic step without the cloth: p + (v + g dt) dt (the cloth's push is then
     // the only difference, as Box3D adds the reaction impulse to the same step).
-    const I = b.inertiaBody_kg_m2, dynamic = b.inverseMass_kg > 0 && !b.held, a = dynamic ? gravity.map(c => c * dt * dt) : [0, 0, 0];
+    const I = b.inertiaBody_kg_m2, dynamic = b.inverseMass_kg > 0 && !b.held && !b.kinematic, a = dynamic ? gravity.map(c => c * dt * dt) : [0, 0, 0];
     return { shape: contact ? clothBodyShape(b.description) : { kind: 'none' }, contact,
       ...(dynamic ? { body: { mass_kg: b.mass_kg, inertia_kg_m2: [I.x, I.y, I.z] as ClothVector } } : {}),
       start: { position_m: [p.x, p.y, p.z], orientation: q },

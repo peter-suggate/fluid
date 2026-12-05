@@ -294,10 +294,10 @@ export class ClothSystem {
   private tick(e: Entry): number { return Math.round(this.entryTime(e) / CLOTH_SCENE_STEP_S); }
 
   /** The field for a frame: a live entry's when it matches (a cut keeps its frame), else built now (seconds of CPU for a large scene). */
-  private fieldFor(origin: ClothVector, r: number): { field: ClothSolidField; fieldKey: string } {
-    const fieldKey = clothContactFieldKey(this.scene, origin, r);
+  private fieldFor(origin: ClothVector, r: number, solidFriction?: number): { field: ClothSolidField; fieldKey: string } {
+    const fieldKey = clothContactFieldKey(this.scene, origin, r, solidFriction);
     for (const e of this.entries.values()) if (e.fieldKey === fieldKey) return { field: e.field, fieldKey };
-    return { field: buildClothSceneField(this.scene, origin, r), fieldKey };
+    return { field: buildClothSceneField(this.scene, origin, r, solidFriction), fieldKey };
   }
 
   /** What an entry is built from: the document, and the scene's moving solid (its shape, cuts, friction and track). */
@@ -319,7 +319,7 @@ export class ClothSystem {
     // A rebuilt document keeps its frame, so its contact field is reused.
     const origin = frame ?? [0, 1, 2].map(a => (lo[a]! + hi[a]!) / 2) as unknown as ClothVector;
     const g = this.scene.fluid.gravity_m_s2, gravity: [number, number, number] = [g.x, g.y, g.z], label = `${this.options.label ?? 'Cloth'} ${document.id}`;
-    const r = clothContactRadius(document), { field, fieldKey } = this.fieldFor(origin, r);
+    const r = clothContactRadius(document), { field, fieldKey } = this.fieldFor(origin, r, settings.solidFriction);
     const body = clothSceneMovingSolids(this.scene)[0];
     let bodyField: ClothSolidField | undefined;
     if (body) {

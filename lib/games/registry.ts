@@ -8,12 +8,14 @@ import { gameKitBundle } from "./kit";
 import { broadsideBundle } from "./broadside";
 import { canalDiggerBundle } from "./canal-digger";
 import { damKeeperBundle } from "./dam-keeper";
+import { duckNetBundle } from "./duck-net";
 
 export const GAME_BUNDLES: readonly GameBundle[] = Object.freeze([
   gameKitBundle,
   canalDiggerBundle,
   damKeeperBundle,
   broadsideBundle,
+  duckNetBundle,
 ]);
 
 function unique<T>(items: readonly T[], key: (item: T) => string, what: string): readonly T[] {

@@ -102,7 +102,7 @@ export interface RigidBodyDescription {
   springHingeZ?: { pivot_m: Vec3; stiffness_Nm_rad: number; damping_Nms_rad: number; limits_rad: [number, number]; neutral_rad?: number };
   finish?: WorkshopMaterial;
   /** Presentation skin; physics and fluid displacement still use shape. */
-  appearance?: "bub" | "paddleboat-red" | "paddleboat-teal" | "paddleboat-wheel" | "seaweed";
+  appearance?: "bub" | "paddleboat-red" | "paddleboat-teal" | "paddleboat-wheel" | "seaweed" | "rubber-duck" | "rock-duck";
   /** Massless motor fixture on a free parent. Parent mass/inertia includes the
    * assembly; fluid traction on the fixture is returned to that parent. */
   motorAttachment?: RigidMotorAttachment;
@@ -1099,7 +1099,7 @@ export function validateScene(scene: SceneDescription): string[] {
       }
       if (body.finish !== undefined && !Object.hasOwn(workshopMaterials, body.finish)) errors.push(`Unknown rigid material ${body.finish}`);
       if (body.appearance !== undefined && !(body.appearance === 'bub' && body.shape === 'capsule')
-        && !(['paddleboat-red', 'paddleboat-teal', 'paddleboat-wheel', 'seaweed'].includes(body.appearance) && body.shape === 'box')) errors.push(`Unsupported appearance for body ${body.id}`);
+        && !(['paddleboat-red', 'paddleboat-teal', 'paddleboat-wheel', 'seaweed', 'rubber-duck', 'rock-duck'].includes(body.appearance) && body.shape === 'box')) errors.push(`Unsupported appearance for body ${body.id}`);
       if (body.motorAttachment) {
         const motor = body.motorAttachment, parent = scene.rigidBodies.find(p => p.id === motor.parentId);
         if (!parent || parent === body || parent.motion === 'static' || parent.motorAttachment) errors.push(`Body ${body.id} motor needs a free, unparented body`);

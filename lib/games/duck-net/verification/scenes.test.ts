@@ -1,0 +1,124 @@
+/**
+ * Duck Net's levels and ducks (CPU): every level is a valid brick-engine scene the app can host with the cloth
+ * capability; its net is a coupled cloth held by the two poles; the ducks start afloat in the creek upstream of the
+ * falls, the basket stands on the bank inside the net's reach; terrain is whole-cell fills only (the cloth's scene
+ * contact supports fills); the duck skin draws inside the body's box without changing its collision shape, and an
+ * unknown appearance or a duck skin on another shape fails validation.
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { validateScene } from '../../../core/model';
+import { sceneDocument } from '../../../core/scene-definition';
+import { getSceneDefinition } from '../../../core/scenes';
+import { nbEngineChoice } from '../../../methods/narrow-band/brick-method';
+import { interactionCatalog } from '../../../interaction/installed';
+import { interactionScene } from '../../../interaction/adapters/scene';
+import { SceneInteractionHost } from '../../../interaction/runtime/host';
+import { sceneClothCoupled } from '../../../cloth/coupling';
+import { CLOTH_CONTAINER_SHELL_FRICTION, clothSolidSourceForScene } from '../../../cloth/contact/scene-solids';
+import { clothSceneMovingSolids } from '../../../cloth/scene-contact';
+import { solidVoxelShellForScene } from '../../../core/scene-lattice';
+import { rigidAppearanceSkin } from '../../../core/rigid-appearance';
+import { ROCK_DUCK_RENDER_SHAPE, RUBBER_DUCK_RENDER_SHAPE } from '../../../core/rubber-duck-render';
+import duckAsset from '../../../core/imported-assets/rubber-duck.generated.json';
+import { duckRuntime } from '../duck';
+import { DUCK_NET_LEVELS, createDuckNetScene, duckNetSceneId, duckNetTerrainPatches } from '../scene';
+import data from '../duck-net.generated.json';
+
+test('every Duck Net level is a valid brick-engine scene whose plan the app hosts with the cloth', () => {
+  for (const level of DUCK_NET_LEVELS) {
+    const scene = sceneDocument(getSceneDefinition(duckNetSceneId(level)));
+    assert.deepEqual(validateScene(scene), [], `level ${level}`);
+    assert.equal(nbEngineChoice(interactionScene(scene)).ran, 'brick', `level ${level}`);
+    assert.ok(sceneClothCoupled(scene), 'the net runs coupled to the world');
+    const host = new SceneInteractionHost(scene, {});
+    const capabilities = host.hostCapabilities(scene);
+    assert.ok(capabilities.includes('cloth') && capabilities.includes('box3d'));
+    // The app's host: the catalog's own capabilities (scene, ...) and this scene's (box3d, cloth, ...).
+    const offered = [...new Set([...interactionCatalog.hostCapabilities, ...capabilities])];
+    const plan = interactionCatalog.planDocument(scene.interaction!, offered);
+    assert.ok(plan.requiredHostCapabilities.includes('cloth'), 'the net asks for the cloth');
+    const [net] = scene.cloth!;
+    const bodies = new Set(net!.attachments!.map(a => a.body));
+    assert.deepEqual([...bodies].sort(), ['interactive:pole-left', 'interactive:pole-right']);
+    assert.equal(net!.attachments!.length, 2 * 12, 'each pole holds its whole side edge');
+    assert.equal(scene.container.top, 'open');
+  }
+  const ducks = (level: 1 | 2 | 3) => createDuckNetScene(level).interaction!.entities.filter(e => e.kind === 'duck.duck');
+  assert.deepEqual([1, 2, 3].map(l => ducks(l as 1).length), [5, 7, 9]);
+  assert.deepEqual([1, 2, 3].map(l => ducks(l as 1).filter(d => d.config.rock === true).length), [0, 2, 3]);
+});
+
+test('the net meets the creek\'s banks and bed with its own friction; a cloth without one fails the build', () => {
+  for (const level of DUCK_NET_LEVELS) {
+    const scene = createDuckNetScene(level), [net] = scene.cloth!;
+    const mu = net!.solver!.solidFriction!;
+    assert.ok(mu > 0, 'the net authors its friction on the box fills');
+    assert.deepEqual(clothSceneMovingSolids(scene), [], 'the ducks and poles meet the net through its external terms, not as scene solids');
+    const source = clothSolidSourceForScene(scene, { band_m: 0.01, boxFriction_mu: mu });
+    const shell = solidVoxelShellForScene(scene).length;
+    assert.equal(source.parts!.length, scene.solidVoxels.length, 'every solid is a contact part');
+    assert.deepEqual([...new Set(source.parts!.map(p => p.mu))].sort(), [CLOTH_CONTAINER_SHELL_FRICTION, mu].sort());
+    assert.equal(source.parts!.filter(p => p.mu === mu).length, scene.solidVoxels.length - shell, 'the terrain fills take the net\'s friction');
+    assert.throws(() => clothSolidSourceForScene(scene, { band_m: 0.01 }), /no authored cloth friction/);
+    assert.throws(() => clothSolidSourceForScene(scene, { band_m: 0.01, boxFriction_mu: -1 }), /non-negative/);
+  }
+});
+
+test('the ducks start afloat upstream, the basket on the bank within the net\'s reach, the falls below the lip', () => {
+  for (const level of DUCK_NET_LEVELS) {
+    const authored = (data as unknown as { levels: { number: number; markers: any }[] }).levels.find(l => l.number === level)!.markers;
+    const { creek, net, basket, falls } = authored;
+    for (const d of authored.ducks) {
+      assert.ok(Math.abs(d.p[2]) < creek.halfWidth - 0.05 && d.p[0] < net.maxX && d.p[1] > creek.water, `${d.id} in the creek upstream, afloat`);
+    }
+    assert.ok(basket.min[1] >= creek.bank - 1e-9 && basket.min[2] > creek.halfWidth, 'the basket stands on the bank');
+    const bx = (basket.min[0] + basket.max[0]) / 2, bz = (basket.min[2] + basket.max[2]) / 2;
+    assert.ok(bx >= net.minX && bx <= net.maxX && bz >= net.minZ && bz <= net.maxZ + 1e-9, 'the net reaches over the basket');
+    assert.ok(falls.min[0] > creek.falls_x && falls.max[1] < creek.bed, 'the falls sensor is in the plunge pool, below the lip');
+    assert.ok(net.carryY > creek.bank + 0.15, 'the carried net clears the banks');
+  }
+});
+
+test('terrain is whole-cell fills from the container corner, and anything else fails', () => {
+  const scene = createDuckNetScene(1), h = scene.voxelDomain.finestCellSize_m;
+  const [floor] = duckNetTerrainPatches(scene, [{ op: 'fill', min: [-1.6, 0, -0.72], max: [1.6, h, 0.72], material: 'terrain' }]);
+  assert.deepEqual(floor, { operation: 'fill', minimum: [0, 0, 0], maximumExclusive: [80, 1, 36], materialId: 2 });
+  assert.throws(() => duckNetTerrainPatches(scene, [{ op: 'clear', min: [0, 0, 0], max: [0.1, 0.1, 0.1] } as never]), /not a fill/);
+  assert.throws(() => duckNetTerrainPatches(scene, [{ op: 'fill', min: [0, 0, 0], max: [0, 0.1, 0.1], material: 'terrain' }]), /empty/);
+  assert.throws(() => duckNetTerrainPatches(scene, [{ op: 'fill', min: [0, 0, 0], max: [0.1, 0.1, 0.1], material: 'lava' as never }]), /not a voxel material/);
+});
+
+test('a duck is drawn inside its body box; its collision shape stays the box; a duck skin on another shape fails', () => {
+  const scene = createDuckNetScene(2);
+  const records = scene.interaction!.entities.filter(e => e.kind === 'duck.duck');
+  for (const record of records) {
+    const recipe = duckRuntime.body!(record.behaviors[0]! as never);
+    const rock = record.config.rock === true;
+    assert.equal(recipe.appearance, rock ? 'rock-duck' : 'rubber-duck');
+    assert.equal(recipe.shape.shape, 'box');
+  }
+  const body = { id: 'd', name: 'd', shape: 'box' as const, dimensions_m: { x: 0.09, y: 0.07, z: 0.075 }, position_m: { x: 0, y: 1, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 },
+    density_kg_m3: 160, friction: 0.6, restitution: 0.2, linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 }, motion: 'dynamic' as const };
+  assert.deepEqual(rigidAppearanceSkin({ ...body, appearance: 'rubber-duck' })?.shape, RUBBER_DUCK_RENDER_SHAPE);
+  assert.deepEqual(rigidAppearanceSkin({ ...body, appearance: 'rock-duck' })?.shape, ROCK_DUCK_RENDER_SHAPE);
+  assert.deepEqual(rigidAppearanceSkin({ ...body, appearance: 'rubber-duck' })?.half, [0.045, 0.035, 0.0375]);
+  // Every authored part lies inside the authored box (the renderer's bound and the body's box).
+  for (const p of duckAsset.parts) {
+    // The rotated ellipsoid's reach along axis i: |row i of R diag(d)| (q is w, x, y, z).
+    const [w, x, y, z] = p.q as [number, number, number, number];
+    const R = [[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]];
+    for (let i = 0; i < 3; i++) {
+      const reach = Math.hypot(...[0, 1, 2].map(j => R[i]![j]! * p.d[j]!));
+      assert.ok(Math.abs(p.p[i]!) + reach <= duckAsset.extent[i]! + 1e-9, `${p.name} inside the duck box (axis ${i})`);
+    }
+  }
+  const withDuck = (shape: 'sphere' | 'box', appearance: string) => {
+    const s = createDuckNetScene(1);
+    s.rigidBodies = [{ ...body, shape, appearance: appearance as 'rubber-duck' }];
+    return validateScene(s).filter(e => /appearance/i.test(e));
+  };
+  assert.deepEqual(withDuck('box', 'rubber-duck'), []);
+  assert.ok(withDuck('sphere', 'rubber-duck').length > 0, 'a duck skin needs a box body');
+  assert.ok(withDuck('box', 'goose').length > 0, 'an unknown appearance fails');
+});

@@ -1,6 +1,7 @@
 import {rigidCutRenderWGSL} from '../../../core/rigid-cut-render';
 import { GPU_RIGID_BODY_CAPACITY } from "../../../core/rigid-capacity";
 import { seaweedShaderLibrary } from "../../../core/seaweed-render";
+import { rubberDuckShaderLibrary } from "../../../core/rubber-duck-render";
 import { paddleboatShaderLibrary } from "../../../core/paddleboat-render";
 import { robotShaderLibrary } from '../../../interaction/features/robot/render';
 import { SVO_GBUFFER_FIELD_SOURCES, SVO_GBUFFER_MOTION_KINDS, svoGBufferWGSL } from "../../contracts/svo-gbuffer";
@@ -231,6 +232,7 @@ ${rigidCutRenderWGSL(0,15)}
 ${robotShaderLibrary}
 ${paddleboatShaderLibrary}
 ${seaweedShaderLibrary}
+${rubberDuckShaderLibrary}
 ${svoPrimitiveMotionWGSL}
 ${svoGBufferWGSL}
 
@@ -380,6 +382,7 @@ fn rigidBodyHit(origin:vec3f,direction:vec3f,body:BodyGPU,bodyIndex:u32)->RigidR
   else if(shape==5){let robot=bubHit(localOrigin,localDirection,body.halfSizeShape.xyz);hit=RigidRasterHit(robot.t,robot.normal,0u,select(0u,1u,robot.t<1e19));}
   else if(shape>=6&&shape<=8){let boat=paddleboatHit(localOrigin,localDirection,shape);hit=RigidRasterHit(boat.t,boat.normal,0u,select(0u,1u,boat.t<1e19));}
   else if(shape==9){let weed=seaweedHit(localOrigin,localDirection);hit=RigidRasterHit(weed.t,weed.normal,0u,select(0u,1u,weed.t<1e19));}
+  else if(shape==11||shape==12){let duck=duckHit(localOrigin,localDirection,body.halfSizeShape.xyz);hit=RigidRasterHit(duck.t,duck.normal,0u,select(0u,1u,duck.t<1e19));}
   if(hit.valid!=0u){hit.normal=normalize(rigidQrot(body.orientation,hit.normal));}return hit;
 }
 

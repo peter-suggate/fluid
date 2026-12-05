@@ -168,6 +168,7 @@ export function validateClothDocument(document: ClothDocument): string[] {
       else if (n.contactLinearizationRecords !== undefined && !(Number.isInteger(n.contactLinearizationRecords) && n.contactLinearizationRecords >= 1)) errors.push("Cloth Newton contactLinearizationRecords must be a positive integer");
     }
     if (solver.selfFriction !== undefined && !(solver.selfFriction >= 0 && Number.isFinite(solver.selfFriction))) errors.push("Cloth self friction must be a finite non-negative number");
+    if (solver.solidFriction !== undefined && !(solver.solidFriction >= 0 && Number.isFinite(solver.solidFriction))) errors.push("Cloth solid friction must be a finite non-negative number");
     if (solver.contactPlaneRecordsPerVertex !== undefined && !(Number.isInteger(solver.contactPlaneRecordsPerVertex) && solver.contactPlaneRecordsPerVertex >= 1))
       errors.push("Cloth contact plane records per vertex must be a positive integer");
     if (solver.contactProjectionMetric !== undefined && solver.contactProjectionMetric !== "off" && solver.contactProjectionMetric !== "hvv")

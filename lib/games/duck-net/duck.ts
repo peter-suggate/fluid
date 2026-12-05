@@ -1,7 +1,7 @@
 /**
  * The ducks and where they end up.
  *
- * - `duck.duck`: a free floating body (a Box3D box the water lifts and carries, and the net contacts; a box because a
+ * - `duck.duck`: a free floating body, drawn as a glossy rubber duck (or a stone one) inside its box (a Box3D box the water lifts and carries, and the net contacts; a box because a
  *   floating box rights itself, as a weighted rubber duck does, where a sphere would roll). A rubber duck is light and
  *   rides high; a rock duck (`rock: true`) is denser than water, sinks, and weighs the net down.
  * - `duck.basket`: a Box3D sensor box on the bank. Each duck that enters it scores once (`points`, or `rockPoints` for
@@ -40,7 +40,7 @@ export const duckKind: EntityKindPlugin = {
 export const duckRuntime: PhysicsBehaviorFactory = {
   type: DUCK_BEHAVIOR,
   body: e => ({ shape: { shape: "box", dimensions_m: duckDimensions(e.config) }, motion: "dynamic", density: num(e.config, "density"),
-    friction: 0.6, restitution: 0.2 }),
+    friction: 0.6, restitution: 0.2, appearance: e.config.rock === true ? "rock-duck" : "rubber-duck" }),
   create: () => ({ tick() {}, dispose() {} }),
 };
 

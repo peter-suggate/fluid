@@ -30,6 +30,12 @@ export interface RigidBodyState {
    * body held still would sink out of the hand holding it.
    */
   held?: boolean;
+  /**
+   * Kinematic: the body follows a commanded path (an interactive kinematic recipe; the description still says
+   * `motion: "dynamic"`, since the fluid and Box3D move it). Whatever pushes it — a cloth pressed against it — must
+   * treat it as infinitely massive and leave its path alone. Runtime state, never in the document.
+   */
+  kinematic?: boolean;
   position_m: Vec3;
   orientation: Quaternion;
   /** Character animation must not rotate its upright collision capsule. */

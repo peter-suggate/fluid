@@ -134,6 +134,10 @@ export const bundledAssetPlugins = [
   { id: "dam-keeper", label: "Dam Keeper", sources: ["assets/dam-keeper/dam-keeper.blend"], assets: [
       { "id":"valley-props","name":"Valley Props","meshUrl":"/assets/dam-keeper/valley-props.glb","sourceFiles":["assets/dam-keeper/dam-keeper.blend"] },
     ] },
+  { id: "duck-net", label: "Duck Net", sources: ["assets/duck-net/duck-net.blend"], assets: [
+      { "id":"creek-props","name":"Creek Props","meshUrl":"/assets/duck-net/creek-props.glb","sourceFiles":["assets/duck-net/duck-net.blend"] },
+      { "id":"rubber-duck","name":"Rubber Duck","meshUrl":"/assets/duck-net/rubber-duck.glb","sourceFiles":["assets/duck-net/duck-net.blend"] },
+    ] },
   { id: "forest-waterfall", label: "Forest waterfall", sources: ["assets/forest-waterfall/forest-waterfall-runtime.blend","assets/forest-waterfall/stillwater-grove.blend"], assets: [
       { "id":"forest-fern-0","name":"Forest Fern 0","meshUrl":"/assets/forest-waterfall/forest-fern-0.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-0.fvx.gz", header: header10 as unknown as MeshVolumeHeader } },
       { "id":"forest-fern-1","name":"Forest Fern 1","meshUrl":"/assets/forest-waterfall/forest-fern-1.glb","sourceFiles":["assets/forest-waterfall/forest-waterfall-runtime.blend"], volume: { url: "/assets/forest-waterfall/forest-fern-1.fvx.gz", header: header11 as unknown as MeshVolumeHeader } },

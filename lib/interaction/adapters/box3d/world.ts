@@ -348,6 +348,7 @@ export class Box3DWorld {
   }
   private bodyState(body: WorldBody): RigidBodyState {
       const state = initializeRigidBody(body.description);
+      if (body.recipe?.motion === 'kinematic') state.kinematic = true;
       state.position_m = body.native.getPosition(); state.orientation = body.native.getRotation();
       state.linearVelocity_m_s = body.native.getLinearVelocity(); state.angularVelocity_rad_s = body.native.getAngularVelocity();
       const center = body.native.getWorldCenterOfMass(), p = state.position_m, w = state.angularVelocity_rad_s;

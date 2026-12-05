@@ -8,7 +8,8 @@ export interface BodyRecipe {
   friction: number;
   restitution?: number;
   sensor?: boolean;
-  appearance?: 'bub';
+  /** An analytic skin drawn inside the body's shape (Bub the robot; Duck Net's rubber and rock ducks, box bodies). */
+  appearance?: 'bub' | 'rubber-duck' | 'rock-duck';
   /** A workshop finish the renderer shades the body with (a teak wheel, a teak boat). */
   finish?: import('../../core/workshop-materials').WorkshopMaterial;
   /** Attached boxes share one native body; the fluid sees each wall separately. */

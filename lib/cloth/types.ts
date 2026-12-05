@@ -215,6 +215,9 @@ export interface ClothSolverSettings {
   readonly newton?: ClothNewtonSettings;
   /** Coulomb friction of cloth on cloth (self contact); omitted means frictionless. */
   readonly selfFriction?: number;
+  /** Coulomb friction of this cloth on the scene's authored box fills (the container shell stays frictionless). Omitted:
+   * the scene family authors it (lib/cloth/contact/scene-solids.ts), and a box fill nobody authored fails the build. */
+  readonly solidFriction?: number;
   /**
    * INTERIM (demand bug, C2; to be removed with the relative-motion pair test): the plane records per
    * vertex the contact line-search filter may hold for its projected arc, authored from the scene's

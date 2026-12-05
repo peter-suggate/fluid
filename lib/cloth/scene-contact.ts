@@ -119,9 +119,9 @@ export function clothContactStiffness(document: ClothDocument): { kc_N_m: number
   return { kc_N_m: 2 * F / r, load_N: F };
 }
 
-/** What the field depends on: the solid world, the cloth frame and the band. */
-export function clothContactFieldKey(scene: SceneDescription, origin: ClothVector, r: number): string {
-  return `${solidWorldContentStamp(scene)}|${scene.solidBoundary?.patchesKey ?? ''}|${origin.join(',')}|${r}`;
+/** What the field depends on: the solid world, the cloth frame, the band and the document's box-fill friction. */
+export function clothContactFieldKey(scene: SceneDescription, origin: ClothVector, r: number, solidFriction?: number): string {
+  return `${solidWorldContentStamp(scene)}|${scene.solidBoundary?.patchesKey ?? ''}|${origin.join(',')}|${r}|${solidFriction ?? ''}`;
 }
 
 /**
@@ -187,10 +187,11 @@ export function clothBodyPoses(body: RigidBodyDescription, origin: ClothVector, 
 }
 
 /** The scene's solid world as the detector's static field, in the cloth frame at `origin`. Setup and solid edits only. */
-export function buildClothSceneField(scene: SceneDescription, origin: ClothVector, r: number): ClothSolidField {
+export function buildClothSceneField(scene: SceneDescription, origin: ClothVector, r: number, solidFriction?: number): ClothSolidField {
   if (scene.terrain) throw new Error('Cloth contact does not see terrain yet: a cloth scene cannot hold terrain');
   clothSceneMovingSolids(scene);
-  return buildClothSolidField(clothSolidSourceForScene(scene, { band_m: clothContactBand(r), frameOrigin_m: [origin[0], origin[1], origin[2]] }));
+  return buildClothSolidField(clothSolidSourceForScene(scene, { band_m: clothContactBand(r), frameOrigin_m: [origin[0], origin[1], origin[2]],
+    ...(solidFriction === undefined ? {} : { boxFriction_mu: solidFriction }) }));
 }
 
 /**

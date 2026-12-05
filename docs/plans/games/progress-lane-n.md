@@ -70,7 +70,47 @@ brick velocity faces; it is parked until a game needs cloth that dams water.
 - Reloading a coupled state re-captures the anchors at the reloaded pose. The spring's small stretch at save time is
   lost, a sub-millimetre jump at the attachment.
 - The cloth's OGC scene contact supports box-fill solid voxels and the container shell only. Duck Net's creek is
-  authored as box fills.
+  authored as box fills. A box fill needs authored cloth friction. A document can now carry its own:
+  `solver.solidFriction`, which every box fill but the shell (frictionless) takes. Without it, a box fill that no scene
+  family authors fails the build. The net uses 0.4 (nylon on wet stone).
+
+## Ownership
+
+- **Mine (lane N):** game elements, engine and integration. That covers cloth coupling, the kinematic authority, the
+  duck plugins and body (`duck.ts`), level logic and gameplay geometry (`scene.ts`, the gameplay sections of
+  `tools/blender/duck_net.py`, `duck-net.generated.json`), controls, HUD, pools and the GPU resume list.
+- **The scenes agent's:** `lib/games/duck-net/look.ts`, which holds `applyDuckNetLook(scene, level)` (scenery, lighting,
+  surface style, water optics) and `duckNetPresentation` (camera, environment, render profile, presentation mode,
+  container shell). Also `tools/blender/duck_net_scenery.py`, the assets and preview in `public/assets/duck-net/`, and
+  the duck's look (the render material, `lib/core/rubber-duck-render.ts` and `rubber-duck.generated.json`).
+- **Art pass (parked for the scenes agent):** no art-pass edits were made; nothing is left uncommitted. The primitive
+  creek (props as scenery primitives, GLBs and preview from `duck_net.py`) is committed as the baseline to replace.
+  The gameplay geometry the scenes agent must respect is in `docs/plans/games/scenes-handoff.md` (Duck Net).
+
+## Duck model integration (sampled-volume duck): what is missing
+
+The duck body is a Box3D box (9 x 7 x 7.5 cm). Its look today is an analytic skin: shapes 11 and 12, ellipsoid parts
+from `lib/core/imported-assets/rubber-duck.generated.json`. Shaders in the rigid raymarch, the SVO rigid raster and the
+shading program draw it. Picking goes through the raster's `rigidBodyHit`, so the skin is hit-tested through the
+shared path. The scenes agent can restyle it now, with no engine work, by regenerating that JSON (part shapes,
+colours, roughness, stone colour).
+
+A duck drawn from a GLB/FVX (rubber and stone variants) needs the following. None of it exists for rigid bodies yet.
+
+1. **Document.** An appearance that names a sampled volume, for example `appearance: { sampledVolume: { asset } }`, or
+   a `sampledBody` reference to lane B's `SampledBodySpec` (`lib/core/sampled-body.ts`, ba1e38b4: CPU body-frame SDF,
+   picking, cuts and mass, the galleon's). Collision stays the box: the duck is an appearance inside it, scaled to the
+   body box.
+2. **GPU.** Upload the FVX bricks to a body-frame atlas with a sparse brick lookup. Then sphere-trace it in
+   `rigidBodyHit` (raster, which is also the GPU pick), in the raymarch's hit, and in `program.ts`'s hit/colour/roughness,
+   with the colour and roughness taken from the FVX material index. Static scenery has this (`field-program`
+   `sampledVolume`) only in world space inside the SVO. Rigid bodies have no sampled path, and lane B's sampled body is
+   CPU only ("once its GPU path lands").
+3. **Tests.** A GPU hit test against the CPU `SampledBodyGeometry.hit`; the skin inside the box; an unknown asset fails
+   explicitly. Save/load/undo is unaffected (an appearance only).
+
+Recommendation: one shared GPU sampled-rigid path that lane B's galleon needs anyway, with the duck as its smallest
+client.
 
 ## Status
 
@@ -85,28 +125,31 @@ brick velocity faces; it is parked until a game needs cloth that dams water.
 
 ## Resume list (after the reboot)
 
-0. Landed in 9c08dcb2 (cloth coupling, Duck Net plugins and probe; check:types clean, test:unit 2118 pass / 0 fail /
-   621 skipped, GPU tests unrun). Not landed: `lib/games/registry.ts` (`duckNetBundle` registered next to lane G's
-   uncommitted canal-digger hunk); commit it with or after G's canal-digger.
+Landed (CPU-verified: `check:types` clean, `test:unit` 0 failures of mine):
+- 9c08dcb2: cloth coupling, plugins, probe.
+- This batch:
+  - kinematic authority (`RigidBodyState.kinematic`, CPU test `lib/cloth/coupling.test.ts`);
+  - the light-box GPU regression (written, unrun);
+  - the duck skin (shapes 11/12);
+  - three levels (`scene.ts`, `duck-net.generated.json`, tests `verification/scenes.test.ts`);
+  - registry;
+  - the `look.ts` seam;
+  - `solver.solidFriction`. Without it, the levels' net would have failed its contact build: the terrain fills had no
+    friction.
 
-1. Check the GPU is healthy (canary), then run once, exclusively, and check `/usr/bin/log show` for 00000206:
-   `tests/cloth-external.test.ts` (4 tests; the frame table grew from 8 to 10 records and gained `extBody`), then the
-   probe `DUCK_NET_PROBE_ONLY=net DUCK_NET_PROBE_LOG=6 lib/games/duck-net/verification/net-coupling.test.ts`.
-2. Probe expectations to confirm or fix: the dipped poles near 0.31 (hands now `response_s` 0.06, was 0.352 at 0.12);
-   no duck ejection (it was the explicit penalty; `extBody` should fix it); the duck lifted above 0.45 at the end; no
-   PARTICLES overflow (if it persists, author `brickPools` from `H.PEAK_PARTICLES`).
-3. Add a GPU regression to `tests/cloth-external.test.ts`: a light dynamic box (about 60 g) dropped on a sheet held at its
-   corners by kinematic frames comes to rest, the harness integrating the body from the solved end pose; the summed
-   reaction is the box's weight, no velocity blow-up.
-4. Kinematic bodies: `clothStepFrames` treats every body with positive inverse mass as dynamic. Box3D kinematic recipe
-   bodies report finite mass in `RigidBodyState` (world.ts `bodyState`), so a kinematic body contacted by a cloth yields
-   within the cloth step. Fix by giving `RigidBodyState` the body's authority (not by zeroing inverse mass in world.ts,
-   which would change the fluid's coupling for every game; tried and reverted unverified).
-5. Duck Net scenes (2 to 3 levels) on the canal-digger pattern: `tools/blender/duck_net.py` writes
-   `lib/games/duck-net/duck-net.generated.json` (creek terrain box ops, footbridge, mossy rocks, waterfall lip, plunge
-   pool, markers for inflow, ducks, basket, falls); `scene.ts` builds them with `netClothDocument`, the round with
-   `NET_CONTROLS`, the basket and falls sensors; add them to `duckNetBundle.scenes` and `GAMES_SHELF`.
-6. Duck appearance: a rubber-duck analytic shape (ellipsoid parts from the Blender JSON) wired through `model.ts`,
-   `rigid-appearance.ts`, the raster, `program.ts` and the raymarch (as seaweed's shape 9).
-7. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms; the net's cloth
-   added about 6.5 ms on a contended GPU before the abort, to be re-measured in timing mode).
+1. Check the GPU is healthy (canary). Then run once, exclusively, and check `/usr/bin/log show` for 00000206:
+   `tests/cloth-external.test.ts` (5 tests, including the new light-box one; the frame table has 10 records and
+   `extBody`). Then run the probe:
+   `DUCK_NET_PROBE_ONLY=net DUCK_NET_PROBE_LOG=6 lib/games/duck-net/verification/net-coupling.test.ts`.
+2. Probe expectations:
+   - the dipped poles near 0.31;
+   - no duck ejection (`extBody`);
+   - the duck lifted above 0.45 at the end;
+   - no PARTICLES overflow.
+3. Play each level once (60-step probe first, then one round): the net's contact field builds over the fills; the
+   current carries ducks to the falls (about 0.08 m/s plus the jet; tune the spring speed if a round is too slow);
+   the plunge pool stays below the bed. Re-measure pools from `H.PEAK_PARTICLES` (`scene.ts` POOLS is an estimate:
+   particles 262144).
+4. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms; the net's
+   cloth added about 6.5 ms on a contended GPU before the abort; re-measure in timing mode).
+5. HUD / controls legend check in the app (NET_CONTROLS on the round card).
