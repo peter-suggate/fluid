@@ -2935,7 +2935,10 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
       select(-1.0,dot(rearFront.xyz-ro,rd),nearBack.a>=.5&&rearFront.a>=.5),select(-1.0,dot(rearBack.xyz-ro,rd),rearBack.a>=.5));
     return vec4f(simpleWaterOver(dry.rgb,travel,normal,rd,${SIMPLE_WATER_MURK_LENGTH_FRACTION}*sqrt(u.container.x*u.container.z)),1.0);
   }
-  let frontNormalSample=safeInterfaceSample(frontNormal,textureUV);let filmDensity=recoveredWallFilm(front,frontNormalSample);var n=normalize(frontNormalSample.xyz);let rigidFront=nearestRigid(ro,rd);let contactBand=${CONTACT_RESOLVE_BAND_CELLS.toFixed(1)}*cellSize;
+  let frontNormalSample=safeInterfaceSample(frontNormal,textureUV);let filmDensity=recoveredWallFilm(front,frontNormalSample);var n=normalize(frontNormalSample.xyz);let contactBand=${CONTACT_RESOLVE_BAND_CELLS.toFixed(1)}*cellSize;
+  // The body along the camera ray matters only within the contact band of the
+  // water front, so it is traced no further than that.
+  var rigidFront=RigidHit(1e20,vec3f(0,1,0));if(u.gridInfo.w>.5){rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}
   if(u.gridInfo.w>.5&&rigidFront.t<1e19&&abs(rigidFront.t-frontDepth)<=contactBand){let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){front=vec4f(contact.point,1);frontDepth=dot(contact.point-ro,rd);n=contact.normal;}if(rigidFront.t<=frontDepth+max(3e-4,.03*cellSize)){return finish(scene.rgb,ndc);}}
   if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth){return finish(scene.rgb,ndc);}
   if(dot(n,rd)>0.0){n=-n;}let etaIn=1.0/waterIndexOfRefraction();var inside=refract(rd,n,etaIn);if(length(inside)<1e-5){inside=reflect(rd,n);}
@@ -2944,7 +2947,7 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
   var exitPoint=exit.point;var exitN=exit.normal;var thickness=exit.distance;
   let meshExitValid=exit.distance>0.0;
   let thinBoundaryFilm=filmDensity>1e-4;
-  let innerStep=max(.0005,cellSize*.08);let innerOrigin=front.xyz+inside*innerStep;let rigidExit=nearestRigid(innerOrigin,inside);var opaqueSolidExit=false;
+  let innerStep=max(.0005,cellSize*.08);let innerOrigin=front.xyz+inside*innerStep;let rigidExit=nearestRigidBefore(innerOrigin,inside,select(1e20,thickness-innerStep,meshExitValid));var opaqueSolidExit=false;
   if(rigidExit.t<1e19&&(!meshExitValid||rigidExit.t+innerStep<thickness)){opaqueSolidExit=true;exitPoint=innerOrigin+inside*rigidExit.t;thickness=length(exitPoint-front.xyz);}
   else if(!meshExitValid){
     // The refracted ray can pass behind the near coping. Use only the

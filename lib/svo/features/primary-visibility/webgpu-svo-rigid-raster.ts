@@ -407,11 +407,22 @@ struct RigidRasterFragmentOut{
   @location(2) primaryGeometry:vec2u,
   @builtin(frag_depth) hardwareDepth:f32,
 }
-fn rigidRasterSurface(input:RigidRasterVertexOut)->RigidRasterFragmentOut{
+// Whether every proxy corner lies beyond the near plane (the proxy's bounding
+// sphere does). Then the proxy projects with no clamped vertex, the camera is
+// outside it, and its camera-facing triangles cover exactly the pixels its
+// far triangles do, with the same ray: a far-face fragment only repeats the
+// front fragment's trace (same hit, same depth, failing the strict depth
+// test), so it is discarded before tracing.
+fn rigidProxyAhead(body:BodyGPU)->bool{
+  let camera=rigidUniforms.cameraPosition.xyz;let forward=normalize(rigidUniforms.cameraTarget.xyz-camera);
+  return dot(body.positionRadius.xyz-camera,forward)-length(rigidProxyExtent(body))>RIGID_RASTER_NEAR_M;
+}
+fn rigidRasterSurface(input:RigidRasterVertexOut,frontFacing:bool)->RigidRasterFragmentOut{
   let bodyCount=min(u32(round(max(rigidUniforms.options.z,0.0))),min(RIGID_RASTER_MAX_BODIES,arrayLength(&rigidBodies)));
   if(input.bodyIndex>=bodyCount){discard;}
+  let body=rigidBodies[input.bodyIndex];if(!frontFacing&&rigidProxyAhead(body)){discard;}
   let ray=rigidRasterRay(input.position.xy);let origin=ray[0];let direction=ray[1];let forward=normalize(rigidUniforms.cameraTarget.xyz-origin);
-  let body=rigidBodies[input.bodyIndex];let hit=rigidBodyHit(origin,direction,body,input.bodyIndex);if(hit.valid==0u){discard;}
+  let hit=rigidBodyHit(origin,direction,body,input.bodyIndex);if(hit.valid==0u){discard;}
   let materialId=rigidResolvedMaterialId(body,input.bodyIndex);let worldSurfacePosition_m=origin+direction*hit.t;let motion=rigidRasterMotionSurface(input.bodyIndex,body,materialId,worldSurfacePosition_m);
   let media=select(vec2u(RIGID_RASTER_MEDIUM_OPAQUE,RIGID_RASTER_MEDIUM_AIR),vec2u(RIGID_RASTER_MEDIUM_AIR,RIGID_RASTER_MEDIUM_OPAQUE),dot(direction,hit.normal)<0.0);
   let flags=select(0u,SVO_GBUFFER_MOTION_VALID,motion.valid!=0u)|select(SVO_GBUFFER_HARD_FEATURE,0u,hit.featureId==RIGID_RASTER_FEATURE_SMOOTH)
@@ -421,8 +432,8 @@ fn rigidRasterSurface(input:RigidRasterVertexOut)->RigidRasterFragmentOut{
     vec2u(bitcast<u32>(hit.t),rigidPackPrimaryGeometryMetadata(hit.normal,input.bodyIndex,hit.featureId,motion.valid)),clamp(RIGID_RASTER_NEAR_M/viewDepth,0.0,1.0));
 }
 
-@fragment fn rigidRasterFragment(input:RigidRasterVertexOut)->RigidRasterFragmentOut{
-  return rigidRasterSurface(input);
+@fragment fn rigidRasterFragment(input:RigidRasterVertexOut,@builtin(front_facing) frontFacing:bool)->RigidRasterFragmentOut{
+  return rigidRasterSurface(input,frontFacing);
 }
 struct RigidDirectFragmentOut{
   @location(0) packedSurface:vec4u,
@@ -433,8 +444,8 @@ struct RigidDirectFragmentOut{
 }
 // Same analytic hit and certificate as discovery + bridge, written together
 // while the primary G-buffer attachments are still resident in the tile.
-@fragment fn rigidDirectFragment(input:RigidRasterVertexOut)->RigidDirectFragmentOut{
-  let hit=rigidRasterSurface(input);let word=hit.primaryGeometry.y;
+@fragment fn rigidDirectFragment(input:RigidRasterVertexOut,@builtin(front_facing) frontFacing:bool)->RigidDirectFragmentOut{
+  let hit=rigidRasterSurface(input,frontFacing);let word=hit.primaryGeometry.y;
   let owner=(word>>23u)&31u;let feature=(word>>28u)&7u;let motionValid=word>>31u;
   let metadata=owner|(feature<<16u)|(RIGID_RASTER_FIELD_ANALYTIC<<20u)|(RIGID_RASTER_MOTION_RIGID<<24u)|(motionValid<<26u);
   return RigidDirectFragmentOut(hit.packedSurface,hit.identityMedia,

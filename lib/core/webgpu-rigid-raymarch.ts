@@ -49,7 +49,9 @@ fn cylinderRigidHit(ro:vec3f,rd:vec3f,radius:f32,halfHeight:f32,capped:bool)->Ri
     if(t>1e-4&&t<best.t&&dot(p.xz,p.xz)<=radius*radius){best=RigidHit(t,vec3f(0,side,0));}}}
   return best;
 }
-fn bodyRigidHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->RigidHit{
+// tMax bounds the sampled volume's march (it never steps past it); every other
+// shape is closed form and ignores it.
+fn bodyRigidHitBefore(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32,tMax:f32)->RigidHit{
   if(body.colorSelected.w<0.0){return RigidHit(1e20,vec3f(0,1,0));}
   let o=qinv(body.orientation,ro-body.positionRadius.xyz);let d=qinv(body.orientation,rd);let shape=i32(round(body.halfSizeShape.w));var hit=RigidHit(1e20,vec3f(0,1,0));
   if(shape==0&&rigidSurfaceCutCount(bodyIndex)>0u){let sphere=cutSphereSurfaceHit(o,d,body.halfSizeShape.x,bodyIndex);hit=RigidHit(sphere.t,sphere.normal);}
@@ -62,14 +64,18 @@ fn bodyRigidHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->RigidHit{
   else if(shape==4){let cup=cupSurfaceHit(o,d,body.halfSizeShape.x,body.halfSizeShape.y,bodyIndex);hit=RigidHit(cup.t,cup.normal);}
   else if(shape==5){let robot=bubHit(o,d,body.halfSizeShape.xyz);hit=RigidHit(robot.t,robot.normal);}
   else if(shape==10){let plate=roundedPlateSurfaceHit(o,d,body.halfSizeShape.xyz,bodyIndex);hit=RigidHit(plate.t,plate.normal);}
-  else if(shape==${SAMPLED_VOLUME_RENDER_TAG}){let sampled=sampledSurfaceHit(o,d,bodyIndex,1e20);hit=RigidHit(select(1e20,sampled.t,sampled.t>1e-4),sampled.normal);}
+  else if(shape==${SAMPLED_VOLUME_RENDER_TAG}){let sampled=sampledSurfaceHit(o,d,bodyIndex,tMax);hit=RigidHit(select(1e20,sampled.t,sampled.t>1e-4),sampled.normal);}
   else if(shape==9){let weed=seaweedHit(o,d);hit=RigidHit(weed.t,weed.normal);}
   else if(shape==11||shape==12){let duck=duckHit(o,d,body.halfSizeShape.xyz);hit=RigidHit(duck.t,duck.normal);}
   else{hit=cylinderRigidHit(o,d,body.halfSizeShape.x,body.halfSizeShape.y,true);}
   return RigidHit(hit.t,normalize(qrot(body.orientation,hit.n)));
 }
-fn pickNearestRigid(ro:vec3f,rd:vec3f)->RigidPick{var best=RigidPick(1e20,vec3f(0,1,0),0u);for(var i=0u;i<${GPU_RIGID_BODY_CAPACITY}u;i+=1u){if(i>=u32(round(u.options.z))){break;}let hit=bodyRigidHit(ro,rd,bodies[i],i);if(hit.t<best.t){best=RigidPick(hit.t,hit.n,i);}}return best;}
-fn nearestRigid(ro:vec3f,rd:vec3f)->RigidHit{let pick=pickNearestRigid(ro,rd);return RigidHit(pick.t,pick.n);}
+fn bodyRigidHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->RigidHit{return bodyRigidHitBefore(ro,rd,body,bodyIndex,1e20);}
+/** The nearest body hit before tMax (t 1e20 when none); each body is tested only up to the nearest hit so far. */
+fn pickNearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidPick{var best=RigidPick(min(tMax,1e20),vec3f(0,1,0),0u);var found=false;for(var i=0u;i<${GPU_RIGID_BODY_CAPACITY}u;i+=1u){if(i>=u32(round(u.options.z))){break;}let hit=bodyRigidHitBefore(ro,rd,bodies[i],i,best.t);if(hit.t<best.t){best=RigidPick(hit.t,hit.n,i);found=true;}}if(!found){return RigidPick(1e20,vec3f(0,1,0),0u);}return best;}
+fn pickNearestRigid(ro:vec3f,rd:vec3f)->RigidPick{return pickNearestRigidBefore(ro,rd,1e20);}
+fn nearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidHit{let pick=pickNearestRigidBefore(ro,rd,tMax);return RigidHit(pick.t,pick.n);}
+fn nearestRigid(ro:vec3f,rd:vec3f)->RigidHit{return nearestRigidBefore(ro,rd,1e20);}
 `; }
 export const rigidBodyRaymarchShaderLibrary = rigidBodyRaymarchWGSL();
 

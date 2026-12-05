@@ -2674,7 +2674,7 @@ fn dryVoxelLightReject(pageIndex:u32,local:vec3u){
   textureStore(dryVoxelLightCacheWrite,vec3i(dryVoxelLightTexel(entry.x)),vec4u(packed,((dryVoxelLight.control.z&0xffffu)<<16u)|(entry.y&0xffffu),entry.x+1u,0u));atomicAdd(&dryVoxelLightQueue.populated,1u);
 }
 ` : "";
-  const voxelLightCacheShortcutWGSL = voxelLightCache ? /* wgsl */ `let cachedVoxelVisibility=dryVoxelLightVisibility(position,geometricNormal);if(cachedVoxelVisibility.y>0.0){let rigidBlocker=nearestBodyIgnoring(ray.origin_m,towardLight,ownerId);let raw=select(cachedVoxelVisibility.x,0.0,rigidBlocker.t<ray.tMax_m);return vec3f(mix(1.0,raw,dry.tuningRays0.y));}if(dryCurrentLightSlot==0u&&(dryVoxelLight.control.w&2u)!=0u){dryCurrentLightSlot=0xffffffffu;}` : "";
+  const voxelLightCacheShortcutWGSL = voxelLightCache ? /* wgsl */ `let cachedVoxelVisibility=dryVoxelLightVisibility(position,geometricNormal);if(cachedVoxelVisibility.y>0.0){let raw=select(cachedVoxelVisibility.x,0.0,bodyBlockedIgnoring(ray.origin_m,towardLight,ownerId,ray.tMax_m));return vec3f(mix(1.0,raw,dry.tuningRays0.y));}if(dryCurrentLightSlot==0u&&(dryVoxelLight.control.w&2u)!=0u){dryCurrentLightSlot=0xffffffffu;}` : "";
   const prepassResolveCallWGSL = reduced
     ? /* wgsl */ `dryPrepassData0=vec4f(1.0);dryPrepassData1=vec4f(1.0);dryPrepassData2=vec4f(1.0);dryPrepassRadiance=vec4f(0.0);dryPrepassGi=vec4f(0.0,0.0,0.0,1.0);dryPrepassState=0u;dryPrepassRadianceState=0u;dryPrepassGiState=0u;dryPrepassExactEdgeState=0u;dryCurrentLightSlot=0xffffffffu;if(opaque.t<DRY_MISS&&(dry.materialPublication.w&${SVO_DRY_VISIBILITY_FLAGS.coneLightingRequested}u)!=0u){if(dryNodeMipReady()){dryPrepassResolve(input.position.xy,opaque.t,opaque.normal,opaque);}else{dryDerivedPageFailure|=${SVO_DRY_DERIVED_FAILURE.reducedReconstruction}u;}}${voxelLightCache ? "if((dryVoxelLight.control.w&2u)!=0u){dryPrepassRadianceState=0u;dryPrepassGiState=0u;}" : ""}`
     : "";
@@ -2702,7 +2702,7 @@ fn dryVoxelLightReject(pageIndex:u32,local:vec3u){
   // fetched: rigid bodies occupy a small part of a scene, and contact rays are
   // short. The bound is published per frame, so it costs nothing to consult.
   if(!svoRigidBoundsIntersect(ro,rd,tMax)){return false;}
-  for(var index=0u;index<${GPU_RIGID_BODY_CAPACITY}u;index+=1u){if(index>=u32(round(uniforms.options.z))){break;}if(index==ignoredOwner){continue;}let body=bodies[index];if(!bodyBoundingSphereVisible(ro,rd,body,0.0,tMax)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ro,rd,body,0.0,tMax)){continue;}if(bodyHit(ro,rd,body,index).t<tMax){return true;}}
+  for(var index=0u;index<${GPU_RIGID_BODY_CAPACITY}u;index+=1u){if(index>=u32(round(uniforms.options.z))){break;}if(index==ignoredOwner){continue;}let body=bodies[index];if(!bodyBoundingSphereVisible(ro,rd,body,0.0,tMax)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ro,rd,body,0.0,tMax)){continue;}if(bodyOccludes(ro,rd,body,index,tMax)){return true;}}
   return false;
 }
 ` : "";
@@ -3122,7 +3122,7 @@ fn dryBrickCoverageResolve(position:vec2f)->DryRasterPrimaryOut{
   // every ray that misses the set, and it publishes bodies through exactly the
   // same G-buffer encoder as every other producer here.
   if(svoRigidBoundsIntersect(ro,rd,opaque.t)){
-    let rigid=nearestBody(ro,rd);
+    let rigid=nearestBodyBefore(ro,rd,opaque.t);
     if(rigid.t<opaque.t){opaque=rigid;producer=SVO_GBUFFER_PRODUCER_RIGID;}
   }
   // Publish this pixel's nearest opaque for the scene-primitive resolve. One
@@ -4450,10 +4450,10 @@ fn dryGlobalIlluminationFaced(position:vec3f,normal:vec3f,geometricNormal:vec3f,
     // a fifth of its ambient. On an infinite ground plane that draws the
     // container's footprint onto the floor as a bright rectangle.
     if(sceneExit<=0.0){visibility+=svoTetraRadianceHemisphereWeight(coneIndex,coneCount);continue;}
-    var rigidHit=missHit();
-    if(dryWorldGiIgnoreRigidBodies==0u){rigidHit=nearestBodyMaskIgnoring(origin,direction,ignoredBodyOwner,dryWorldGiBodyMask);}
-    let rigidBlocked=rigidHit.t<sceneExit;
-    let result=svoTetraRadianceConeTrace(SvoTetraRadianceConeConfig(origin,direction,dry.giCones.x,minimumVoxel,min(sceneExit,rigidHit.t),perConeBudget,.995,.0039215686,1u));
+    var rigidT=DRY_MISS;
+    if(dryWorldGiIgnoreRigidBodies==0u){rigidT=nearestBodyDistanceMaskIgnoring(origin,direction,ignoredBodyOwner,dryWorldGiBodyMask,sceneExit);}
+    let rigidBlocked=rigidT<sceneExit;
+    let result=svoTetraRadianceConeTrace(SvoTetraRadianceConeConfig(origin,direction,dry.giCones.x,minimumVoxel,min(sceneExit,rigidT),perConeBudget,.995,.0039215686,1u));
     // Exhaustion is a finite partial gather, not missing data or black radiance.
     // Report it separately and never persist it as a complete cache closure.
     if(result.termination==SVO_TETRA_RADIANCE_CONE_TERMINATED_STEP_LIMIT){dryGiExhaustedCones+=1u;}
@@ -4678,7 +4678,9 @@ ${robotShaderLibrary}
 ${paddleboatShaderLibrary}
 ${seaweedShaderLibrary}
 ${rubberDuckShaderLibrary}
-fn bodyHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->DryHit {
+// tMax bounds the sampled volume's march (it never steps past it); every other
+// shape is closed form and ignores it.
+fn bodyHitBefore(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32,tMax:f32)->DryHit {
   if(body.colorSelected.w<0.0){return missHit();}
   let localOrigin=qinvWxyz(body.orientation,ro-body.positionRadius.xyz);
   let localDirection=qinvWxyz(body.orientation,rd);
@@ -4691,7 +4693,7 @@ fn bodyHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->DryHit {
     let cup=cupSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,body.halfSizeShape.y,bodyIndex);t=select(DRY_MISS,cup.t,cup.t<1e19);normal=cup.normal;
   }
   else if(shape==10){let plate=roundedPlateSurfaceHit(localOrigin,localDirection,body.halfSizeShape.xyz,bodyIndex);t=select(DRY_MISS,plate.t,plate.t<1e19);normal=plate.normal;}
-  else if(shape==${SAMPLED_VOLUME_RENDER_TAG}){let sampled=sampledSurfaceHit(localOrigin,localDirection,bodyIndex,1e20);t=select(DRY_MISS,sampled.t,sampled.t<1e19&&sampled.t>1e-4);normal=sampled.normal;}
+  else if(shape==${SAMPLED_VOLUME_RENDER_TAG}){let sampled=sampledSurfaceHit(localOrigin,localDirection,bodyIndex,tMax);t=select(DRY_MISS,sampled.t,sampled.t<1e19&&sampled.t>1e-4);normal=sampled.normal;}
   else if(shape==5){let robot=bubHit(localOrigin,localDirection,body.halfSizeShape.xyz);t=select(DRY_MISS,robot.t,robot.t<1e19);normal=robot.normal;}
   else if(shape==0&&rigidSurfaceCutCount(bodyIndex)>0u){let sphere=cutSphereSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,bodyIndex);t=select(DRY_MISS,sphere.t,sphere.t<1e19);normal=sphere.normal;}
   else if(shape==1&&rigidSurfaceCutCount(bodyIndex)>0u){let box=cutBoxSurfaceHit(localOrigin,localDirection,body.halfSizeShape.xyz,bodyIndex);t=select(DRY_MISS,box.t,box.t<1e19);normal=box.normal;}
@@ -4708,6 +4710,23 @@ fn bodyHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->DryHit {
     else if(abs(localDirection.y)>1e-7){for(var side=-1.0;side<=1.0;side+=2.0){let candidate=(side*halfHeight-localOrigin.y)/localDirection.y;let p=localOrigin+localDirection*candidate;if(candidate>1e-4&&candidate<t&&dot(p.xz,p.xz)<=radius*radius){t=candidate;normal=vec3f(0,side,0);featureId=SVO_FEATURE_CYLINDER_CAP;}}}
   }
   return DryHit(t,qrotWxyz(body.orientation,normal),0u,DRY_OWNER_NONE,featureId,DRY_GBUFFER_FIELD_ANALYTIC,DRY_GBUFFER_MOTION_RIGID,0u,body.colorSelected.w,vec3u(0u));
+}
+
+fn bodyHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->DryHit{return bodyHitBefore(ro,rd,body,bodyIndex,DRY_MISS);}
+// bodyHitBefore(...).t for callers that need no normal: a sampled volume
+// skips its six-read gradient.
+fn bodyDistanceBefore(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32,tMax:f32)->f32{
+  if(i32(round(body.halfSizeShape.w))!=${SAMPLED_VOLUME_RENDER_TAG}){return bodyHit(ro,rd,body,bodyIndex).t;}
+  if(body.colorSelected.w<0.0){return DRY_MISS;}
+  let t=sampledSurfaceDistance(qinvWxyz(body.orientation,ro-body.positionRadius.xyz),qinvWxyz(body.orientation,rd),bodyIndex,tMax);
+  return select(DRY_MISS,t,t<1e19&&t>1e-4);
+}
+// bodyHit(...).t<tMax for visibility callers: a sampled volume answers from
+// its first crossing's bracket, with neither refinement nor normal.
+fn bodyOccludes(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32,tMax:f32)->bool{
+  if(i32(round(body.halfSizeShape.w))!=${SAMPLED_VOLUME_RENDER_TAG}){return bodyHit(ro,rd,body,bodyIndex).t<tMax;}
+  if(body.colorSelected.w<0.0){return false;}
+  return sampledSurfaceOccludes(qinvWxyz(body.orientation,ro-body.positionRadius.xyz),qinvWxyz(body.orientation,rd),bodyIndex,1e-4,min(tMax,1e19));
 }
 
 fn bodyCandidateVisible(ro:vec3f,rd:vec3f,body:BodyGPU,tMin:f32,tMax:f32)->bool{
@@ -4737,12 +4756,27 @@ fn bodyBoundingSphereVisible(ro:vec3f,rd:vec3f,body:BodyGPU,tMin:f32,tMax:f32)->
   return dot(closest-body.positionRadius.xyz,closest-body.positionRadius.xyz)<=radius*radius;
 }
 
-fn nearestBodyMaskIgnoring(ro:vec3f,rd:vec3f,ignoredOwner:u32,bodyMask:u32)->DryHit {
-  ${experiments.rigidBodiesAbsent ? "return missHit();" : ""}var best=missHit(); for(var index=0u;index<${GPU_RIGID_BODY_CAPACITY}u;index+=1u){if(index>=u32(round(uniforms.options.z))){break;}if(index==ignoredOwner||(bodyMask&(1u<<index))==0u){continue;}let body=bodies[index];if(!bodyBoundingSphereVisible(ro,rd,body,0.0,best.t)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ro,rd,body,0.0,best.t)){continue;}let hit=bodyHit(ro,rd,body,index);if(hit.t<best.t){best=hit;best.materialId=0x80000000u|index;best.ownerId=index;}} return best;
+// The nearest body hit before tMax (missHit() when none): each body is tested
+// only up to the nearest hit so far.
+fn nearestBodyMaskBefore(ro:vec3f,rd:vec3f,ignoredOwner:u32,bodyMask:u32,tMax:f32)->DryHit {
+  ${experiments.rigidBodiesAbsent ? "return missHit();" : ""}var best=missHit();best.t=tMax;var found=false; for(var index=0u;index<${GPU_RIGID_BODY_CAPACITY}u;index+=1u){if(index>=u32(round(uniforms.options.z))){break;}if(index==ignoredOwner||(bodyMask&(1u<<index))==0u){continue;}let body=bodies[index];if(!bodyBoundingSphereVisible(ro,rd,body,0.0,best.t)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ro,rd,body,0.0,best.t)){continue;}let hit=bodyHitBefore(ro,rd,body,index,best.t);if(hit.t<best.t){best=hit;best.materialId=0x80000000u|index;best.ownerId=index;found=true;}} if(!found){return missHit();} return best;
 }
+fn nearestBodyMaskIgnoring(ro:vec3f,rd:vec3f,ignoredOwner:u32,bodyMask:u32)->DryHit{return nearestBodyMaskBefore(ro,rd,ignoredOwner,bodyMask,DRY_MISS);}
 fn nearestBodyIgnoring(ro:vec3f,rd:vec3f,ignoredOwner:u32)->DryHit{return nearestBodyMaskIgnoring(ro,rd,ignoredOwner,0xffffffffu);}
+// Whether any body other than ignoredOwner has its nearest hit before tMax
+// (nearestBodyIgnoring(...).t<tMax), each body tested only up to tMax.
+fn bodyBlockedIgnoring(ro:vec3f,rd:vec3f,ignoredOwner:u32,tMax:f32)->bool{
+  ${experiments.rigidBodiesAbsent ? "return false;" : ""}for(var index=0u;index<${GPU_RIGID_BODY_CAPACITY}u;index+=1u){if(index>=u32(round(uniforms.options.z))){break;}if(index==ignoredOwner){continue;}let body=bodies[index];if(!bodyBoundingSphereVisible(ro,rd,body,0.0,tMax)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ro,rd,body,0.0,tMax)){continue;}if(bodyOccludes(ro,rd,body,index,tMax)){return true;}}
+  return false;
+}
+// nearestBodyMaskIgnoring(...).t when it is below tMax (DRY_MISS otherwise), without normals.
+fn nearestBodyDistanceMaskIgnoring(ro:vec3f,rd:vec3f,ignoredOwner:u32,bodyMask:u32,tMax:f32)->f32{
+  ${experiments.rigidBodiesAbsent ? "return DRY_MISS;" : ""}var best=tMax;var found=false;for(var index=0u;index<${GPU_RIGID_BODY_CAPACITY}u;index+=1u){if(index>=u32(round(uniforms.options.z))){break;}if(index==ignoredOwner||(bodyMask&(1u<<index))==0u){continue;}let body=bodies[index];if(!bodyBoundingSphereVisible(ro,rd,body,0.0,best)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ro,rd,body,0.0,best)){continue;}let t=bodyDistanceBefore(ro,rd,body,index,best);if(t<best){best=t;found=true;}}
+  return select(DRY_MISS,best,found);
+}
 ${prepassBodyBlockerWGSL}
 fn nearestBody(ro:vec3f,rd:vec3f)->DryHit{return nearestBodyIgnoring(ro,rd,DRY_OWNER_NONE);}
+fn nearestBodyBefore(ro:vec3f,rd:vec3f,tMax:f32)->DryHit{return nearestBodyMaskBefore(ro,rd,DRY_OWNER_NONE,0xffffffffu,tMax);}
 
 fn primitiveHit(record:SvoPrimitiveRecord,ro:vec3f,rd:vec3f,tMin:f32,tMax:f32)->DryHit {
   // Use the shared analytic ray contract directly. In particular, do not call
@@ -5180,7 +5214,7 @@ fn svoVisibilityNext(ray:SvoVisibilityRay,tMin_m:f32,remaining:SvoVisibilityBudg
   let bodyCount=${experiments.rigidBodiesAbsent ? "0u" : `min(u32(round(max(uniforms.options.z,0.0))),${GPU_RIGID_BODY_CAPACITY}u)`};
   for(var bodyIndex=0u;bodyIndex<${GPU_RIGID_BODY_CAPACITY}u;bodyIndex+=1u){
     if(bodyIndex>=bodyCount){break;}if(bodyIndex==dryVisibilityIgnoredBody){continue;}if(workItems>=remaining.workItems){return dryVisibilityStep(SVO_VIS_STEP_EXHAUSTED,nodeVisits,leafVisits,workItems,DRY_MISS);}workItems+=1u;
-    let body=bodies[bodyIndex];if(!bodyBoundingSphereVisible(ray.origin_m,ray.direction,body,tMin_m,bestT)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ray.origin_m,ray.direction,body,tMin_m,bestT)){continue;}let candidate=bodyHit(ray.origin_m,ray.direction,body,bodyIndex);if(candidate.t>=tMin_m&&candidate.t<bestT){bestT=candidate.t;found=true;}
+    let body=bodies[bodyIndex];if(!bodyBoundingSphereVisible(ray.origin_m,ray.direction,body,tMin_m,bestT)){continue;}let shape=i32(round(body.halfSizeShape.w));if(shape>=2&&!bodyCandidateVisible(ray.origin_m,ray.direction,body,tMin_m,bestT)){continue;}let candidate=bodyDistanceBefore(ray.origin_m,ray.direction,body,bodyIndex,bestT);if(candidate>=tMin_m&&candidate<bestT){bestT=candidate;found=true;}
   }
 
   // The voxel-resolved tier, and there is no second tier behind it.
@@ -5434,7 +5468,7 @@ fn dryBackdropOccludes(position:vec3f,geometricNormal:vec3f,towardLight:vec3f,fi
     let coneMax_m=coneMaxRaw_m-select(0.0,dry.tuningRays1.w*coneCell_m,finiteDistance_m>0.0);
     let cone=dryConeVisibility(ray.origin_m+geometricNormal*coneEscape_m,towardLight,dry.tuningRays1.y,coneMax_m,geometricNormal,finiteDistance_m>0.0);
     if(cone.valid==0u){dryDerivedPageFailure|=${SVO_DRY_DERIVED_FAILURE.directVisibilityPage}u;return vec3f(0.0);}
-    let rigidBlocker=nearestBodyIgnoring(ray.origin_m,towardLight,ownerId);if(rigidBlocker.t<ray.tMax_m){return vec3f(1.0-dry.tuningRays0.y);}return mix(vec3f(1.0),vec3f(cone.transmittance),dry.tuningRays0.y);
+    if(bodyBlockedIgnoring(ray.origin_m,towardLight,ownerId,ray.tMax_m)){return vec3f(1.0-dry.tuningRays0.y);}return mix(vec3f(1.0),vec3f(cone.transmittance),dry.tuningRays0.y);
   }
   dryVisibilityIgnoredBody=ownerId;
   let result=svoTraceVisibility(ray,SvoVisibilityBudget(dry.tuningCounts1.w,dry.tuningCounts2.x,dry.tuningCounts2.y,dry.tuningCounts2.z),true,0.001,max(ray.originBias_m,1e-6));if(result.status==SVO_VIS_STATUS_EXHAUSTED||result.status==SVO_VIS_STATUS_INVALID){dryVisibilityFailure=1u;}
@@ -5490,7 +5524,7 @@ fn ${experiments.rasterAo ? "dryReferenceContactVisibilitySolid" : "dryContactVi
   if(${experiments.rasterAo ? "false" : fastDeferred ? "true" : `(dry.materialPublication.w&${SVO_DRY_VISIBILITY_FLAGS.coneLightingRequested}u)!=0u`}){
     if(!dryNodeMipReady()){dryDerivedPageFailure|=${SVO_DRY_DERIVED_FAILURE.ambientOcclusionPage}u;return vec3f(0.0);}${prepassContactShortcutWGSL}
     let radius=dryContactVisibilityRadius();if(radius<=0.0){return vec3f(1.0);}var visibility=0.0;let cellScale=max(dry.mapping.cellSize.x,max(dry.mapping.cellSize.y,dry.mapping.cellSize.z));let origin=position+normalize(geometricNormal)*cellScale*.2;let coneSampleCount=max(dry.tuningCounts1.z,dry.tuningCounts1.y);
-    for(var sampleIndex=0u;sampleIndex<${SVO_DRY_SCENE_STABLE_AO_CONE_SAMPLES}u;sampleIndex+=1u){if(sampleIndex>=coneSampleCount){break;}let direction=dryContactVisibilityDirection(geometricNormal,featureId,sampleIndex&1u);let rotated=select(direction,normalize(direction+cross(normalize(geometricNormal),direction)*.7),sampleIndex>=2u);let cone=dryConeVisibility(origin,rotated,dry.tuningRays1.x,radius,vec3f(0.0),false);if(cone.valid==0u){dryDerivedPageFailure|=${SVO_DRY_DERIVED_FAILURE.ambientOcclusionPage}u;return vec3f(0.0);}let rigidBlocker=nearestBodyIgnoring(origin,rotated,ownerId);visibility+=select(cone.transmittance,0.0,rigidBlocker.t<radius);}let raw=clamp(visibility/f32(coneSampleCount),0.0,1.0);return vec3f(mix(1.0,raw,dry.tuningRays0.w));
+    for(var sampleIndex=0u;sampleIndex<${SVO_DRY_SCENE_STABLE_AO_CONE_SAMPLES}u;sampleIndex+=1u){if(sampleIndex>=coneSampleCount){break;}let direction=dryContactVisibilityDirection(geometricNormal,featureId,sampleIndex&1u);let rotated=select(direction,normalize(direction+cross(normalize(geometricNormal),direction)*.7),sampleIndex>=2u);let cone=dryConeVisibility(origin,rotated,dry.tuningRays1.x,radius,vec3f(0.0),false);if(cone.valid==0u){dryDerivedPageFailure|=${SVO_DRY_DERIVED_FAILURE.ambientOcclusionPage}u;return vec3f(0.0);}visibility+=select(cone.transmittance,0.0,bodyBlockedIgnoring(origin,rotated,ownerId,radius));}let raw=clamp(visibility/f32(coneSampleCount),0.0,1.0);return vec3f(mix(1.0,raw,dry.tuningRays0.w));
   }
   if((dry.materialPublication.w&1u)==0u){return vec3f(1.0);}
   let radius=dryContactVisibilityRadius();if(radius<=0.0){return vec3f(0.0);}let biasCells=select(${SVO_CONTACT_VISIBILITY_CONTRACT.smoothBiasCells},${SVO_CONTACT_VISIBILITY_CONTRACT.hardFeatureBiasCells},featureId!=SVO_FEATURE_SMOOTH);var visibility=vec3f(0.0);
@@ -5534,7 +5568,7 @@ fn dryLightSample(light:SvoLightRecord,sampleIndex:u32,position:vec3f)->DryLight
 // second surface: a name whose whole content is "voxels, or the ground drawn
 // twice" outlives its own meaning quietly.
 fn traceDrySolidSceneFrom(ro:vec3f,rd:vec3f,tMin:f32)->DryHit {
-  var hit=traceStaticFrom(ro,rd,tMin);let rigid=nearestBody(ro,rd);if(rigid.t>=tMin&&rigid.t<hit.t){hit=rigid;}
+  var hit=traceStaticFrom(ro,rd,tMin);let rigid=nearestBodyBefore(ro,rd,hit.t);if(rigid.t>=tMin&&rigid.t<hit.t){hit=rigid;}
   return dryPresentationHit(hit);
 }
 fn traceDrySolidScene(ro:vec3f,rd:vec3f)->DryHit{return traceDrySolidSceneFrom(ro,rd,0.0);}
@@ -5825,8 +5859,7 @@ ${experiments.opaqueRasterLighting ? "" : "  if(slot<0&&!cachedSun){return dryRe
   var maximumDistance=distance;
   if(distance<=0.0){maximumDistance=directionalLightSceneExitDistance(position,towardLight);}
   let ray=dryBiasedVisibilityRayUnit(position,normal,towardLight,maximumDistance,dry.mapping.cellSize,dry.tuningRays0.x);
-  let blocker=nearestBodyIgnoring(ray.origin_m,towardLight,owner);
-  let visibility=select(cached,0.0,blocker.t<ray.tMax_m);
+  let visibility=select(cached,0.0,bodyBlockedIgnoring(ray.origin_m,towardLight,owner,ray.tMax_m));
   return vec3f(mix(1.0,visibility,dry.tuningRays0.y));
 }
 fn dryContactVisibilitySolid(position:vec3f,normal:vec3f,feature:u32,owner:u32)->vec3f{return rasterContactVisibility();}

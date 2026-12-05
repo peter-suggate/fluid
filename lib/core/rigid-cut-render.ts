@@ -193,46 +193,74 @@ fn cutBoxSurfaceHit(origin:vec3f,direction:vec3f,half:vec3f,bodyIndex:u32)->Roun
 // SampledBodyGeometry.raycast on the visible surface (surfaceRaycast), step for
 // step: clipped to the asset box, empty bricks crossed in one step (to the
 // brick's far face or its skip distance), occupied ones sphere traced with a
-// floor of a fifth of an asset cell, the crossing bisected; the body's cuts as
-// roundedPlateSurfaceDistance applies them.
-struct SampledVolumeRaster{origin:vec3f,cell:f32,dims:vec3i,band:f32,indexBase:u32,nodeBase:u32,floorStep:f32,scale:f32}
+// floor of a fifth of an asset cell; the body's cuts as
+// roundedPlateSurfaceDistance applies them. Two things differ from the CPU
+// twin, neither changing which crossing is found:
+// - a point in an empty brick reads +band (the cuts can only raise it), so it
+//   can never be a crossing and the march never evaluates it: crossing a run
+//   of empty bricks costs one brick-index texel per brick;
+// - the crossing is refined by Illinois regula falsi on the traced field, not
+//   by 30 bisections: the bracket [inside, outside] is kept throughout and the
+//   refinement stops when it is narrower than a thousandth of an asset cell
+//   (or two f32 ulps of t), so the hit lies within that of the field's zero.
+// Visibility callers that only need "is there a hit before tMax" call
+// sampledSurfaceOccludes (no refinement unless the bracket straddles a limit,
+// no normal); callers that only need the distance call sampledSurfaceDistance
+// (no normal). Every entry takes maxT and never marches past it.
+struct SampledVolumeRaster{origin:vec3f,cell:f32,dims:vec3i,band:f32,indexBase:u32,nodeBase:u32,floorStep:f32,scale:f32,cutBase:u32,cutCount:u32}
 fn sampledRasterTexel(at:u32)->vec4f{return textureLoad(rigidSurfaceCuts,vec2i(i32(at%${RIGID_BODY_CUT_ATLAS_WIDTH}u),i32(at/${RIGID_BODY_CUT_ATLAS_WIDTH}u)),0);}
 fn sampledRasterVolume(bodyIndex:u32)->SampledVolumeRaster{
- let slot=u32(round(textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).w));let at=${RIGID_BODY_CUT_ATLAS_WIDTH}u+${SAMPLED_RASTER_HEADER_TEXELS}u*slot;
+ let body=textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0);
+ let slot=u32(round(body.w));let at=${RIGID_BODY_CUT_ATLAS_WIDTH}u+${SAMPLED_RASTER_HEADER_TEXELS}u*slot;
  let h0=sampledRasterTexel(at);let h1=sampledRasterTexel(at+1u);let h2=sampledRasterTexel(at+2u);
- return SampledVolumeRaster(h0.xyz,h0.w,vec3i(round(h1.xyz)),h1.w,u32(round(h2.x)),u32(round(h2.y)),h2.z,h2.w);
+ return SampledVolumeRaster(h0.xyz,h0.w,vec3i(round(h1.xyz)),h1.w,u32(round(h2.x)),u32(round(h2.y)),h2.z,h2.w,u32(body.x),u32(body.y));
 }
 fn sampledRasterNode(v:SampledVolumeRaster,f:u32)->f32{return sampledRasterTexel(v.nodeBase+(f>>2u))[f&3u];}
 fn sampledRasterBrick(v:SampledVolumeRaster,b:vec3i)->vec2f{
  let i=u32(b.x+v.dims.x*(b.y+v.dims.y*b.z));let e=sampledRasterTexel(v.indexBase+(i>>1u));return select(e.xy,e.zw,(i&1u)==1u);
 }
-fn sampledRasterDistance(v:SampledVolumeRaster,p:vec3f,bodyIndex:u32)->f32{
- let q=(p-v.origin)/v.cell;let n=v.dims*8;var distance=v.band;
- if(all(q>=vec3f(0.0))&&all(q<=vec3f(n))){
-  let c=min(vec3i(floor(q)),n-vec3i(1));let b=c/8;let brick=sampledRasterBrick(v,b).x;
-  if(brick>=0.0){
-   let l=c-8*b;let f=q-vec3f(c);let i=u32(brick)*729u+u32(l.x+9*(l.y+9*l.z));
-   let c00=mix(sampledRasterNode(v,i),sampledRasterNode(v,i+1u),f.x);let c10=mix(sampledRasterNode(v,i+9u),sampledRasterNode(v,i+10u),f.x);
-   let c01=mix(sampledRasterNode(v,i+81u),sampledRasterNode(v,i+82u),f.x);let c11=mix(sampledRasterNode(v,i+90u),sampledRasterNode(v,i+91u),f.x);
-   distance=mix(mix(c00,c10,f.y),mix(c01,c11,f.y),f.z)*v.scale;
-  }
- }
- let header=textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0);
- for(var j=0u;j<u32(header.y);j++){let at=i32(u32(header.x)+3u*j);
+fn sampledRasterCuts(v:SampledVolumeRaster,p:vec3f,asset:f32)->f32{
+ var distance=asset;
+ for(var j=0u;j<v.cutCount;j++){let at=i32(v.cutBase+3u*j);
   let center=textureLoad(rigidSurfaceCuts,vec2i(at,0),0).xyz;let extent=textureLoad(rigidSurfaceCuts,vec2i(at+1,0),0).xyz;let rotation=textureLoad(rigidSurfaceCuts,vec2i(at+2,0),0);
   distance=max(distance,-rigidSurfaceBoxCutDistance(p,center,extent,rotation));
  }return distance;
 }
-fn sampledRasterNormal(v:SampledVolumeRaster,p:vec3f,bodyIndex:u32)->vec3f{
+// One read of the traced field at p: the brick holding p's cell (clamped to
+// the grid: the march's brick), its index entry (slot, skip) and, when the
+// brick is occupied, the distance with the cuts. An empty brick reports +band
+// without the cuts: the march only needs to know it is no crossing.
+struct SampledRasterProbe{distance:f32,slot:f32,skip:f32,brick:vec3i}
+fn sampledRasterProbe(v:SampledVolumeRaster,p:vec3f)->SampledRasterProbe{
+ let q=(p-v.origin)/v.cell;let n=v.dims*8;
+ let b=clamp(vec3i(floor(q*0.125)),vec3i(0),v.dims-vec3i(1));let entry=sampledRasterBrick(v,b);
+ if(entry.x<0.0){return SampledRasterProbe(v.band,entry.x,entry.y,b);}
+ var distance=v.band;
+ if(all(q>=vec3f(0.0))&&all(q<=vec3f(n))){
+  let c=min(vec3i(floor(q)),n-vec3i(1));let l=c-8*b;let f=q-vec3f(c);let i=u32(entry.x)*729u+u32(l.x+9*(l.y+9*l.z));
+  let c00=mix(sampledRasterNode(v,i),sampledRasterNode(v,i+1u),f.x);let c10=mix(sampledRasterNode(v,i+9u),sampledRasterNode(v,i+10u),f.x);
+  let c01=mix(sampledRasterNode(v,i+81u),sampledRasterNode(v,i+82u),f.x);let c11=mix(sampledRasterNode(v,i+90u),sampledRasterNode(v,i+91u),f.x);
+  distance=mix(mix(c00,c10,f.y),mix(c01,c11,f.y),f.z)*v.scale;
+ }
+ return SampledRasterProbe(sampledRasterCuts(v,p,distance),entry.x,entry.y,b);
+}
+fn sampledRasterDistance(v:SampledVolumeRaster,p:vec3f)->f32{
+ let probe=sampledRasterProbe(v,p);return select(probe.distance,sampledRasterCuts(v,p,v.band),probe.slot<0.0);
+}
+fn sampledRasterNormal(v:SampledVolumeRaster,p:vec3f)->vec3f{
  let e=0.25*v.cell;
- let g=vec3f(sampledRasterDistance(v,p+vec3f(e,0,0),bodyIndex)-sampledRasterDistance(v,p-vec3f(e,0,0),bodyIndex),
-  sampledRasterDistance(v,p+vec3f(0,e,0),bodyIndex)-sampledRasterDistance(v,p-vec3f(0,e,0),bodyIndex),
-  sampledRasterDistance(v,p+vec3f(0,0,e),bodyIndex)-sampledRasterDistance(v,p-vec3f(0,0,e),bodyIndex));
+ let g=vec3f(sampledRasterDistance(v,p+vec3f(e,0,0))-sampledRasterDistance(v,p-vec3f(e,0,0)),
+  sampledRasterDistance(v,p+vec3f(0,e,0))-sampledRasterDistance(v,p-vec3f(0,e,0)),
+  sampledRasterDistance(v,p+vec3f(0,0,e))-sampledRasterDistance(v,p-vec3f(0,0,e)));
  let l=length(g);return select(vec3f(0,1,0),g/l,l>0.0);
 }
 const SAMPLED_RASTER_MAX_STEPS:u32=2048u;
-fn sampledSurfaceHit(o:vec3f,d:vec3f,bodyIndex:u32,maxT:f32)->RoundedPlateSurfaceHit{
- let miss=RoundedPlateSurfaceHit(1e20,vec3f(0,1,0));let v=sampledRasterVolume(bodyIndex);
+const SAMPLED_RASTER_REFINE_STEPS:u32=24u;
+// The first crossing along a ray: state 0 none before maxT, 1 the ray starts
+// inside (at a), 2 the field changes sign in (a,c] with fa>0>=fc.
+struct SampledRasterSpan{state:u32,a:f32,c:f32,fa:f32,fc:f32}
+fn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRasterSpan{
+ let miss=SampledRasterSpan(0u,0.0,0.0,0.0,0.0);
  let E=v.cell;let B=8.0*E;let lo=v.origin;let hi=lo+vec3f(v.dims*8)*E;
  var t0=0.0;var t1=maxT;
  for(var a=0u;a<3u;a++){
@@ -240,27 +268,58 @@ fn sampledSurfaceHit(o:vec3f,d:vec3f,bodyIndex:u32,maxT:f32)->RoundedPlateSurfac
   let ta=(lo[a]-o[a])/d[a];let tb=(hi[a]-o[a])/d[a];t0=max(t0,min(ta,tb));t1=min(t1,max(ta,tb));
  }
  if(!(t0<=t1)){return miss;}
- var t=t0;var dist=sampledRasterDistance(v,o+d*t,bodyIndex);
- if(dist<=0.0){return RoundedPlateSurfaceHit(t,sampledRasterNormal(v,o+d*t,bodyIndex));}
+ var t=t0;var here=sampledRasterProbe(v,o+d*t);
+ if(here.slot>=0.0&&here.distance<=0.0){return SampledRasterSpan(1u,t,t,here.distance,here.distance);}
  for(var iteration=0u;iteration<SAMPLED_RASTER_MAX_STEPS&&t<t1;iteration++){
-  let b=clamp(vec3i(floor((o+d*t-lo)/B)),vec3i(0),v.dims-vec3i(1));let brick=sampledRasterBrick(v,b);
   var next=0.0;
-  if(brick.x<0.0){
+  if(here.slot<0.0){
    var leave=1e30;
-   for(var a=0u;a<3u;a++){if(abs(d[a])>=1e-15){leave=min(leave,(lo[a]+(f32(b[a])+select(0.0,1.0,d[a]>0.0))*B-o[a])/d[a]);}}
-   next=max(leave,t+brick.y)+1e-4*E;
-  }else{next=t+max(0.8*dist,v.floorStep);}
+   for(var a=0u;a<3u;a++){if(abs(d[a])>=1e-15){leave=min(leave,(lo[a]+(f32(here.brick[a])+select(0.0,1.0,d[a]>0.0))*B-o[a])/d[a]);}}
+   next=max(leave,t+here.skip)+1e-4*E;
+  }else{next=t+max(0.8*here.distance,v.floorStep);}
   next=min(t1,next);
-  let dn=sampledRasterDistance(v,o+d*next,bodyIndex);
-  if(dn<=0.0){
-   var low=t;var c=next;
-   for(var i=0;i<30;i++){let m=0.5*(low+c);if(sampledRasterDistance(v,o+d*m,bodyIndex)<=0.0){c=m;}else{low=m;}}
-   return RoundedPlateSurfaceHit(c,sampledRasterNormal(v,o+d*c,bodyIndex));
+  let ahead=sampledRasterProbe(v,o+d*next);
+  if(ahead.slot>=0.0&&ahead.distance<=0.0){
+   // A bracket opened from an empty brick: its outside end reads +band with the cuts.
+   let fa=select(here.distance,sampledRasterCuts(v,o+d*t,v.band),here.slot<0.0);
+   return SampledRasterSpan(2u,t,next,fa,ahead.distance);
   }
   if(next>=t1){break;}
-  t=next;dist=dn;
+  t=next;here=ahead;
  }
  return miss;
+}
+// The bracketed crossing to within max(a thousandth of an asset cell, two f32
+// ulps of t): Illinois regula falsi keeps an inside end c (field <= 0) and an
+// outside end a, and returns c, as the CPU twin's bisection does; a secant
+// point that rounds onto an end is replaced by the midpoint, so every step narrows.
+fn sampledRasterRefine(v:SampledVolumeRaster,o:vec3f,d:vec3f,span:SampledRasterSpan)->f32{
+ if(span.state!=2u){return span.a;}
+ var a=span.a;var c=span.c;var fa=span.fa;var fc=span.fc;var side=0;
+ let tolerance=max(1e-3*v.cell,2.4e-7*abs(c));
+ for(var i=0u;i<SAMPLED_RASTER_REFINE_STEPS&&c-a>tolerance&&fc<0.0;i++){
+  var m=a+(c-a)*(fa/(fa-fc));if(!(m>a&&m<c)){m=0.5*(a+c);}let fm=sampledRasterDistance(v,o+d*m);
+  if(fm<=0.0){c=m;fc=fm;if(side<0){fa*=0.5;}side=-1;}else{a=m;fa=fm;if(side>0){fc*=0.5;}side=1;}
+ }
+ return c;
+}
+fn sampledSurfaceHit(o:vec3f,d:vec3f,bodyIndex:u32,maxT:f32)->RoundedPlateSurfaceHit{
+ let v=sampledRasterVolume(bodyIndex);let span=sampledRasterMarch(v,o,d,maxT);
+ if(span.state==0u){return RoundedPlateSurfaceHit(1e20,vec3f(0,1,0));}
+ let t=sampledRasterRefine(v,o,d,span);return RoundedPlateSurfaceHit(t,sampledRasterNormal(v,o+d*t));
+}
+/** The hit distance alone (1e20 for none before maxT): sampledSurfaceHit without the normal. */
+fn sampledSurfaceDistance(o:vec3f,d:vec3f,bodyIndex:u32,maxT:f32)->f32{
+ let v=sampledRasterVolume(bodyIndex);let span=sampledRasterMarch(v,o,d,maxT);
+ if(span.state==0u){return 1e20;}return sampledRasterRefine(v,o,d,span);
+}
+/** Whether sampledSurfaceHit's distance t has tMin<t<tMax: refined only when the first crossing's bracket straddles a limit. */
+fn sampledSurfaceOccludes(o:vec3f,d:vec3f,bodyIndex:u32,tMin:f32,tMax:f32)->bool{
+ let v=sampledRasterVolume(bodyIndex);let span=sampledRasterMarch(v,o,d,tMax);
+ if(span.state==0u){return false;}
+ if(span.state==1u){return span.a>tMin&&span.a<tMax;}
+ if(span.a>=tMin&&span.c<tMax){return true;}
+ let t=sampledRasterRefine(v,o,d,span);return t>tMin&&t<tMax;
 }
 fn rigidSurfaceCutCount(bodyIndex:u32)->u32{return u32(textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).y);}
 // A sphere is the rounded plate with no core (the rectangle shrinks to its
