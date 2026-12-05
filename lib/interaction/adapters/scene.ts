@@ -3,6 +3,8 @@ import { reuseSolidWorld } from '../../core/solid-world';
 import { interactionCatalog, interactionRuntimes } from '../installed';
 import { shapeDescription, fluidBodyParts } from '../runtime/physics';
 import { initializeRigidBody } from '../../core/rigid-body';
+import { sampledBodiesReady } from '../../core/sampled-body-loader';
+import type { SampledBodySpec } from '../../core/sampled-body';
 const compiled = new WeakMap<SceneDescription, SceneDescription>();
 function retainDerivedScene(source: SceneDescription, result: SceneDescription): SceneDescription {
   // Application documents are immutable and versioned. Their retained render
@@ -35,10 +37,26 @@ export function interactionScene(scene: SceneDescription): SceneDescription {
   let entities;
   try { entities = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities).document.entities; }
   catch { return retainDerivedScene(scene, { ...scene, rigidBodies: [...scene.rigidBodies] }); }
+  // A body whose sampled geometry is still loading in this realm is left out of this (unretained) derivative; the
+  // loads start here, and the renderer builds no solver until they land (sceneSampledBodySpecs).
+  let loading = false;
   const bodies = entities.flatMap(entity => entity.behaviors.flatMap(behavior => {
-    const recipe = interactionRuntimes.find(f => f.type === behavior.type)?.body?.(entity);
+    const factory = interactionRuntimes.find(f => f.type === behavior.type);
+    if (factory?.body && factory.sampledBodies?.length && !sampledBodiesReady(factory.sampledBodies)) { loading = true; return []; }
+    const recipe = factory?.body?.(entity);
     return recipe && !recipe.sensor ? fluidBodyParts(initializeRigidBody(shapeDescription(entity, recipe)), recipe).map(body => body.description) : [];
   }));
   const result = { ...scene, rigidBodies: [...scene.rigidBodies, ...bodies] };
-  return retainDerivedScene(scene, result);
+  return loading ? result : retainDerivedScene(scene, result);
+}
+
+/** Every sampled-volume geometry a scene's bodies build on: its own rigid bodies' and its interaction entities' (their
+ * runtimes' `sampledBodies`). Unknown behaviour types contribute nothing here; the host refuses them. */
+export function sceneSampledBodySpecs(scene: SceneDescription): SampledBodySpec[] {
+  const specs = new Map<string, SampledBodySpec>();
+  const add = (spec: SampledBodySpec) => specs.set(JSON.stringify(spec), spec);
+  for (const body of scene.rigidBodies) if (body.sampledVolume) add(body.sampledVolume);
+  for (const entity of scene.interaction?.entities ?? []) for (const behavior of entity.behaviors)
+    for (const spec of interactionRuntimes.find(f => f.type === behavior.type)?.sampledBodies ?? []) add(spec);
+  return [...specs.values()];
 }

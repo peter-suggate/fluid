@@ -1,4 +1,4 @@
-import {rigidCutRenderWGSL} from '../../../core/rigid-cut-render';
+import {rigidCutRenderWGSL,SAMPLED_VOLUME_RENDER_TAG} from '../../../core/rigid-cut-render';
 import { GPU_RIGID_BODY_CAPACITY } from "../../../core/rigid-capacity";
 import { seaweedShaderLibrary } from "../../../core/seaweed-render";
 import { rubberDuckShaderLibrary } from "../../../core/rubber-duck-render";
@@ -379,6 +379,7 @@ fn rigidBodyHit(origin:vec3f,direction:vec3f,body:BodyGPU,bodyIndex:u32)->RigidR
   else if(shape==3){hit=rigidCylinderHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6),max(body.halfSizeShape.y,1e-6));}
   else if(shape==4){let cup=cupSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,body.halfSizeShape.y,bodyIndex);hit=RigidRasterHit(cup.t,cup.normal,0u,select(0u,1u,cup.t<1e19));}
   else if(shape==10){let plate=roundedPlateSurfaceHit(localOrigin,localDirection,body.halfSizeShape.xyz,bodyIndex);hit=RigidRasterHit(plate.t,plate.normal,0u,select(0u,1u,plate.t<1e19));}
+  else if(shape==${SAMPLED_VOLUME_RENDER_TAG}){let sampled=sampledSurfaceHit(localOrigin,localDirection,bodyIndex,1e20);hit=RigidRasterHit(sampled.t,sampled.normal,0u,select(0u,1u,sampled.t<1e19&&sampled.t>1e-4));}
   else if(shape==5){let robot=bubHit(localOrigin,localDirection,body.halfSizeShape.xyz);hit=RigidRasterHit(robot.t,robot.normal,0u,select(0u,1u,robot.t<1e19));}
   else if(shape>=6&&shape<=8){let boat=paddleboatHit(localOrigin,localDirection,shape);hit=RigidRasterHit(boat.t,boat.normal,0u,select(0u,1u,boat.t<1e19));}
   else if(shape==9){let weed=seaweedHit(localOrigin,localDirection);hit=RigidRasterHit(weed.t,weed.normal,0u,select(0u,1u,weed.t<1e19));}
@@ -389,7 +390,7 @@ fn rigidBodyHit(origin:vec3f,direction:vec3f,body:BodyGPU,bodyIndex:u32)->RigidR
 fn rigidResolvedMaterialId(body:BodyGPU,index:u32)->u32{
   let finish=u32(textureLoad(rigidSurfaceCuts,vec2i(i32(index),0),0).z);if(finish>0u){return finish;}
   if(i32(round(body.halfSizeShape.w))==4){return ${VOXEL_MATERIAL_IDS.cup}u;}
-  let shape=i32(round(body.halfSizeShape.w));if(shape==10){return ${VOXEL_MATERIAL_IDS["rounded-plate"]}u;}if(shape==0){return RIGID_RASTER_MATERIAL_SPHERE;}if(shape==1){return RIGID_RASTER_MATERIAL_BOX;}if(shape==2){return RIGID_RASTER_MATERIAL_CAPSULE;}return RIGID_RASTER_MATERIAL_CYLINDER;
+  let shape=i32(round(body.halfSizeShape.w));if(shape==10){return ${VOXEL_MATERIAL_IDS["rounded-plate"]}u;}if(shape==${SAMPLED_VOLUME_RENDER_TAG}){return ${VOXEL_MATERIAL_IDS["sampled-volume"]}u;}if(shape==0){return RIGID_RASTER_MATERIAL_SPHERE;}if(shape==1){return RIGID_RASTER_MATERIAL_BOX;}if(shape==2){return RIGID_RASTER_MATERIAL_CAPSULE;}return RIGID_RASTER_MATERIAL_CYLINDER;
 }
 struct RigidRasterMotion{velocity_m_s:vec3f,generation:u32,valid:u32}
 fn rigidRasterMotionSurface(bodyIndex:u32,body:BodyGPU,materialId:u32,worldSurfacePosition_m:vec3f)->RigidRasterMotion{

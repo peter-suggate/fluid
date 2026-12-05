@@ -405,7 +405,7 @@ fn assemblyPieceContact(body:ptr<function,RigidBody>,index:u32,normal:vec3f,offs
 }
 // How far the body reaches into a surface with this normal.
 fn contactReach(body:RigidBody,index:u32,normal:vec3f)->f32{
-  if(!rigidIsAssembly(index)){return supportRadius(body,normal);}
+  if(!rigidIsAssembly(index)){return supportRadius(body,-normal);}
   let count=rigidSlotCount(index);var reach=0.0;
   for(var slot=0u;slot<count;slot++){reach=max(reach,rigidReachAt(body,index,slot,-normal));}
   return reach;
@@ -416,7 +416,7 @@ fn staticPlaneContact(body:ptr<function,RigidBody>,index:u32,normal:vec3f,offset
 // A sampled surface at signed distance centreDistance from the body centre.
 fn staticSurfaceContact(body:ptr<function,RigidBody>,index:u32,normal:vec3f,centreDistance:f32){
   if(rigidIsAssembly(index)){assemblyPlaneContact(body,index,normal,dot(normal,(*body).positionShape.xyz)-centreDistance);return;}
-  let radius=supportRadius(*body,normal);resolveStaticContact(body,normal,radius-centreDistance,radius);
+  let radius=supportRadius(*body,-normal);resolveStaticContact(body,normal,radius-centreDistance,radius);
 }
 `;
 }
@@ -959,7 +959,7 @@ const resolveStaticContact = (w: MirrorWorld, body: MirrorBody, normal: V3, pene
 function planeContact(w: MirrorWorld, body: MirrorBody, normal: V3, offset: number) {
   const inverseMass = body.inverseMassInertia[0] / Math.max(w.rho, 1e-9);
   if (inverseMass <= 0) return;
-  const radius = supportRadius(w, body, normal), penetration = offset - (dot(normal, xyz(body.positionShape)) - radius);
+  const radius = supportRadius(w, body, mul(normal, -1)), penetration = offset - (dot(normal, xyz(body.positionShape)) - radius);
   if (penetration <= 0) return;
   resolveStaticContact(w, body, normal, penetration, radius);
 }

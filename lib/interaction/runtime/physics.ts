@@ -12,8 +12,12 @@ export interface BodyRecipe {
   appearance?: 'bub' | 'rubber-duck' | 'rock-duck';
   /** A workshop finish the renderer shades the body with (a teak wheel, a teak boat). */
   finish?: import('../../core/workshop-materials').WorkshopMaterial;
-  /** Attached boxes share one native body; the fluid sees each wall separately. */
-  colliders?: readonly { id: string; offset_m: Vec3; dimensions_m: Vec3 }[];
+  /** Attached boxes share one native body; the fluid sees each wall separately. A collider's own density (a sampled
+   * body's proxy box: the body's density times its solid fraction) overrides the recipe's for its mass. */
+  colliders?: readonly { id: string; offset_m: Vec3; dimensions_m: Vec3; density_kg_m3?: number }[];
+  /** A sampled-volume body (lib/core/sampled-body.ts): the fluid, the raster and picking read its geometry (minus
+   * `cuts`); `colliders` are its Box3D proxy (SampledBodyGeometry.proxyBoxes). `shape` is then only the preview. */
+  sampledVolume?: import('../../core/sampled-body').SampledBodySpec;
   /** One closed fluid domain, independent of the native wall tessellation. */
   fluidInterior_m?: Vec3;
   renderHidden?: boolean;
@@ -25,11 +29,14 @@ export interface BodyRecipe {
   bearing?: { axis: Vec3; friction_N_m: number };
   /** A hull (a box minus body-local cuts: its hold, later its breaches). The fluid and the renderer see the box minus
    * these cuts, and the `body-cut` capability appends to them while the scene runs; `colliders`, when given, are Box3D's
-   * mass and contact alone (a hull's walls). Box bodies only. */
+   * mass and contact alone (a hull's walls). Box and sampled-volume bodies only. */
   cuts?: readonly import('../../core/solid-cuts').SolidBoxCut[];
 }
 export interface PhysicsBehaviorFactory extends BehaviorRuntimeFactory {
   body?(entity: EntityRecord): BodyRecipe;
+  /** The sampled-volume geometry `body` may build on (lib/core/sampled-body-loader.ts loads it before `body` is called):
+   * a recipe's proxy colliders and mass read the loaded geometry. */
+  sampledBodies?: readonly import('../../core/sampled-body').SampledBodySpec[];
 }
 export interface SensorContact { sensorEntityId: string; visitorEntityId: string; entered: boolean }
 export interface FluidStepRequest extends TickIdentity {
@@ -64,9 +71,11 @@ export const EMPTY_INTERACTIONS = Object.freeze({ schemaVersion: 1 as const, ent
 export const ZERO: Vec3 = { x: 0, y: 0, z: 0 };
 export function shapeDescription(entity: EntityRecord, recipe: BodyRecipe): RigidBodyDescription {
   const shape = recipe.shape;
+  if (recipe.sampledVolume && !recipe.colliders?.length) throw new Error(`Entity ${entity.id}: a sampled-volume body needs its Box3D proxy colliders`);
   return {
     id: `interactive:${entity.id}`, name: entity.name,
-    shape: shape.shape,
+    shape: recipe.sampledVolume ? 'sampled-volume' : shape.shape,
+    ...(recipe.sampledVolume ? { sampledVolume: structuredClone(recipe.sampledVolume) } : {}),
     // Existing capsules store radius in x and their cylindrical segment in y.
     dimensions_m: shape.shape === 'box' ? { ...shape.dimensions_m } : shape.shape === 'sphere'
       ? { x: shape.radius_m, y: shape.radius_m, z: shape.radius_m }
@@ -88,8 +97,9 @@ export function fluidBodyParts(root: RigidBodyState, recipe?: BodyRecipe, bounda
     return [{ ...root, description: { ...root.description, id: `${root.description.id}/interior`,
       shape: "box", dimensions_m: { ...recipe.fluidInterior_m }, fluidBoundary: "interior", renderHidden: true } }];
   }
-  // A hull's fluid boundary is its cut box (description.cuts, live), never its Box3D walls.
-  if (!recipe?.colliders || recipe.cuts) return [root];
+  // A hull's fluid boundary is its cut box (description.cuts, live), never its Box3D walls; a sampled body's is its
+  // geometry, never its proxy boxes.
+  if (!recipe?.colliders || recipe.cuts || recipe.sampledVolume) return [root];
   const offsetPosition = (p: Vec3, r: Vec3): Vec3 => ({ x: p.x+r.x, y: p.y+r.y, z: p.z+r.z });
   const offsetVelocity = (v: Vec3, w: Vec3, r: Vec3): Vec3 => ({
     x: v.x+w.y*r.z-w.z*r.y, y: v.y+w.z*r.x-w.x*r.z, z: v.z+w.x*r.y-w.y*r.x,

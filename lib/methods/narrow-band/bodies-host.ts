@@ -33,6 +33,8 @@ import { RIGID_BODY_CUT_ATLAS_WIDTH, packRigidBodyCutAtlas } from "../../core/so
 import { UniformPrescribedSolidMotion } from "../uniform/uniform-prescribed-solid-motion";
 import { BODY_FLAG } from "./brick-abi";
 import { pbCheckCutAtlas } from "./bodies-shapes.wgsl";
+import { sampledBodyGeometryReady, sampledBodySlot } from "../../core/sampled-body";
+import { packSampledFluidTables } from "../../core/sampled-body-gpu";
 import type { BrickBodiesBinding, BrickBodiesHeader, Vec3 } from "./bodies-binding.wgsl";
 
 export interface BrickRigidBodiesOptions {
@@ -67,6 +69,8 @@ export function brickRigidBodyGaps(scene: SceneDescription): string[] {
   if (motor && solidVoxelEditsForScene(scene).length > 0) gaps.push(`rigid body ${motor.id}: motor assemblies contact the static voxels through the old host's procedural source, not wired here (M5 step 3)`);
   const plate = bodies.find(b => b.shape === "rounded-plate");
   if (plate) gaps.push(`rigid body ${plate.id}: a rounded plate has no brick stamp`);
+  for (const b of bodies) if (b.shape === "sampled-volume" && !(b.sampledVolume && sampledBodyGeometryReady(b.sampledVolume)))
+    gaps.push(`rigid body ${b.id}: its sampled geometry (${b.sampledVolume?.asset ?? "no spec"}) is not loaded`);
   return gaps;
 }
 
@@ -97,6 +101,8 @@ export class BrickRigidBodies implements BrickBodiesBinding {
   private readonly motion = new UniformPrescribedSolidMotion();
   private readonly coupling: boolean;
   private cutsSigned: readonly RigidBodyDescription[] = [];
+  /** The sampled-volume slots whose distance grids `cuts` carries. */
+  private readonly sampledSlots: ReadonlySet<number>;
   private cutsKey = "";
   private shapeKey = "";
   private generation = 0;
@@ -113,7 +119,13 @@ export class BrickRigidBodies implements BrickBodiesBinding {
     this.coupling = options.coupling !== false;
     if (scene.interaction?.entities.length) this.external = device.createBuffer({ label: "nb-brick.rigid exchange read", size: GPU_RIGID_EXCHANGE_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     this.exchange = device.createBuffer({ label: "nb-brick.rigid exchange", size: GPU_RIGID_EXCHANGE_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-    this.cuts = device.createBuffer({ label: "nb-brick.body cuts", size: 16 * RIGID_BODY_CUT_ATLAS_WIDTH, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    // The cut atlas, then the distance grids of the scene's sampled-volume geometries (sampled-body-gpu.ts): fixed for
+    // the system's life, so a body whose geometry is not packed here is refused at sync.
+    const sampledSlots = new Set((scene.rigidBodies ?? []).flatMap(b => b.shape === "sampled-volume" && b.sampledVolume ? [sampledBodySlot(b.sampledVolume)] : []));
+    const sampled = sampledSlots.size ? packSampledFluidTables(sampledSlots) : undefined;
+    this.sampledSlots = sampled?.packed ?? new Set();
+    this.cuts = device.createBuffer({ label: "nb-brick.body cuts", size: 16 * RIGID_BODY_CUT_ATLAS_WIDTH + (sampled?.data.byteLength ?? 0), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    if (sampled) device.queue.writeBuffer(this.cuts, 16 * RIGID_BODY_CUT_ATLAS_WIDTH, sampled.data);
     // The old host's construction, less the procedural (sculpt) collision source: the scene adapter refuses scenes that
     // need it.
     const ground = sceneHasTerrain(scene) ? options.terrain : undefined;
@@ -153,9 +165,11 @@ export class BrickRigidBodies implements BrickBodiesBinding {
       : step < 0 ? this.motion.sample(roster, 0) : this.motion.sample(roster, dt, (step + 1) * dt);
     const plate = active.find(b => b.description.shape === "rounded-plate");
     if (plate) throw new Error(`Brick rigid bodies: rigid body ${plate.description.id}: a rounded plate has no brick stamp`);
+    for (const b of active) if (b.description.shape === "sampled-volume" && !this.sampledSlots.has(sampledBodySlot(b.description.sampledVolume!)))
+      throw new Error(`Brick rigid bodies: rigid body ${b.description.id}: its sampled geometry was not in the scene the body stages were built for`);
     this.syncCuts(active.map(b => b.description));
     this.system.syncBodies(active);
-    const shapeKey = JSON.stringify(active.map(b => [b.description.id, b.description.shape, b.description.dimensions_m, b.description.fluidBoundary ?? "", b.description.cuts ?? []]));
+    const shapeKey = JSON.stringify(active.map(b => [b.description.id, b.description.shape, b.description.dimensions_m, b.description.sampledVolume ?? null, b.description.fluidBoundary ?? "", b.description.cuts ?? []]));
     const shapeChanged = shapeKey !== this.shapeKey;
     if (shapeChanged) { this.shapeKey = shapeKey; this.generation = (this.generation + 1) >>> 0; }
     // RING.BODY_FIXED: a static body that nothing moves (no kinematic plugin, prescribed motion, pose track, hinge or

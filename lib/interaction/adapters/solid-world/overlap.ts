@@ -2,7 +2,7 @@ import type { SceneDescription, Vec3 } from '../../../core/model';
 import { sceneCellSizes_m } from '../../../core/scene-lattice-dimensions';
 import { fluidSolidWorldForScene, sampleSolidWorld } from '../../../core/solid-world';
 import { proceduralSolidField, sampleSolidNodes } from '../../../core/procedural-solid';
-import { boundingRadius, quaternionInverseRotate, type RigidBodyState } from '../../../core/rigid-body';
+import { boundingRadius, quaternionInverseRotate, rigidSampledGeometry, type RigidBodyState } from '../../../core/rigid-body';
 import { sceneShape } from '../../../core/scene-shape';
 /** Fixed-resolution solid predicate using the same validity/override rules as collision. */
 function solidAt(scene: SceneDescription) {
@@ -34,6 +34,10 @@ function unchangedNearBody(next: ReturnType<typeof solidAt>, previous: ReturnTyp
 }
 function interior(body: RigidBodyState, p: Vec3): boolean {
   const d = {x:p.x-body.position_m.x,y:p.y-body.position_m.y,z:p.z-body.position_m.z};
+  if (body.description.shape === 'sampled-volume') {
+    const g = rigidSampledGeometry(body.description);
+    return Math.hypot(d.x, d.y, d.z) <= g.boundingRadius_m && g.distance(quaternionInverseRotate(body.orientation, d), body.description.cuts) < -.015;
+  }
   return sceneShape(body.description.shape).distance_m(body.description.dimensions_m,quaternionInverseRotate(body.orientation,d)) < -.015;
 }
 /** Reject newly occupied interior samples; existing contact penetration is retained. */

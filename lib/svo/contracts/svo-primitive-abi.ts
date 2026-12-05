@@ -1250,6 +1250,9 @@ export function svoPrimitiveForRigidBody(
   materialId = materialIdForRigidBody(body),
 ): Exclude<SvoPrimitiveDescriptor, SvoEllipsoidPrimitive> {
   const identity = { primitiveId, materialId, ownerId, center_m: { ...body.position_m } };
+  // A sampled volume is drawn by the rigid rasters from its geometry's bricks (sampledSurfaceHit), never as a fixed SVO
+  // primitive: a fixed-pose one has no primitive kind to bake to.
+  if (body.shape === "sampled-volume") throw new Error(`A sampled-volume body has no SVO primitive; it must move (the rigid rasters draw it)`);
   if(body.shape === "rounded-plate")return canonicalSvoPrimitive({...identity,kind:"field-program",orientation:{...body.orientation},
     envelopeRadii_m:{x:body.dimensions_m.x+body.dimensions_m.y,y:body.dimensions_m.y,z:body.dimensions_m.z+body.dimensions_m.y},fieldProgramReference:0,
     program:{result:0,boxCuts:body.cuts,ops:[{op:"rounded-box",out:0,parameters:{a:body.dimensions_m.x,b:0,c:body.dimensions_m.z,d:body.dimensions_m.y}}]}}) as SvoFieldProgramPrimitive;

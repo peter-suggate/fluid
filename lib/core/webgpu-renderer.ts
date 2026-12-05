@@ -1,6 +1,6 @@
 import { sceneDetailRegions } from "./refinement-regions";
 import { rigidScreenBounds } from "../svo/features/primary-visibility/rigid-screen-bounds";
-import { ROUNDED_PLATE_RENDER_TAG } from "./rigid-cut-render";
+import { ROUNDED_PLATE_RENDER_TAG, SAMPLED_VOLUME_RENDER_TAG } from "./rigid-cut-render";
 import {publishSceneRigidSurfaces} from './rigid-surface';
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
 import { clothDocumentsKey } from "../cloth/content-stamp";
@@ -13,7 +13,8 @@ import { svoEnvironmentLightingRecord } from "../svo/features/radiance/svo-envir
 import { svoDerivedRadianceRequired } from "../svo/features/lighting-visibility/derived-lighting-demand";
 import { sceneRenderTuning } from "./scene-render-profile";
 import { BUB_RENDER_SHAPE, robotRenderExtent, robotRenderRadius } from '../interaction/features/robot/render';
-import { interactionScene } from "../interaction/adapters/scene";
+import { interactionScene, sceneSampledBodySpecs } from "../interaction/adapters/scene";
+import { sampledBodiesReady } from "./sampled-body-loader";
 import type { FluidStepRequest, FluidStepResult } from "../interaction/runtime/physics";
 import type { FluidExchange } from "../interaction/contracts";
 import { proceduralSolidKey } from "./procedural-solid";
@@ -33,7 +34,7 @@ import {
   buildSvoSceneLights,
   waterKeyDirectionalFromSceneLights,
 } from "../svo/contracts/svo-light-abi";
-import { boundingRadius, quaternionNormalize, type RigidBodyState } from "./rigid-body";
+import { boundingRadius, quaternionNormalize, rigidSampledGeometry, type RigidBodyState } from "./rigid-body";
 import { decodeGPURigidBodyPoses, GPU_RIGID_RENDER_BYTES, type DrawnRigidBodyPose } from "./webgpu-rigid-body";
 import type { GPUEulerianInfo, GPURigidLoad } from "./webgpu-eulerian";
 import type { GPUQuality } from "./gpu-quality";
@@ -2598,6 +2599,9 @@ export class FluidLabRenderer {
   private currentGPUFluid(scene: SceneDescription, config: SimulationRunConfig, presentationMode: ScenePresentationMode) {
     if (!this.device || !this.lifecycle.open) return undefined;
     if (!canInitializeGPUSceneSource(scene, config.methodId)) return undefined;
+    // Sampled-volume bodies compile into the solver's and the raster's tables: build once their geometry has loaded
+    // here (the check starts the loads; a failed load throws).
+    if (!sampledBodiesReady(sceneSampledBodySpecs(scene))) return undefined;
     const key=this.solverKey(scene,config,presentationMode);
     if(!this.gpuFluid||key!==this.gpuFluidKey){
       // A warm reset owns the attached solver until it settles. Starting a
@@ -3179,11 +3183,11 @@ export class FluidLabRenderer {
         const shape = body.description.shape;
         const skin = rigidAppearanceSkin(body.description);
         const robotExtent = robotRenderExtent(body);
-        const half = skin?.half ?? robotExtent ?? sceneShapeRenderHalfExtent_m(shape, body.description.dimensions_m);
+        const half = skin?.half ?? robotExtent ?? (shape === "sampled-volume" ? rigidSampledGeometry(body.description).renderHalfExtent_m : sceneShapeRenderHalfExtent_m(shape, body.description.dimensions_m));
         const orientation = body.renderOrientation ?? body.orientation;
         const color = SCENE_SHAPE_PALETTE_LINEAR[sceneShapeCode(shape)];
         bodyData.set([body.position_m.x, body.position_m.y, body.position_m.z, rigidAppearanceSkin(body.description)?.radius ?? robotRenderRadius(body) ?? boundingRadius(body)], offset);
-        bodyData.set([half[0], half[1], half[2], skin?.shape ?? (robotExtent ? BUB_RENDER_SHAPE : shape === "rounded-plate" ? ROUNDED_PLATE_RENDER_TAG : sceneShapeCode(shape))], offset + 4);
+        bodyData.set([half[0], half[1], half[2], skin?.shape ?? (robotExtent ? BUB_RENDER_SHAPE : shape === "rounded-plate" ? ROUNDED_PLATE_RENDER_TAG : shape === "sampled-volume" ? SAMPLED_VOLUME_RENDER_TAG : sceneShapeCode(shape))], offset + 4);
         bodyData.set([orientation.w, orientation.x, orientation.y, orientation.z], offset + 8);
         bodyData.set([color[0], color[1], color[2], body.description.renderHidden ? -1 : rigidControlOwnerId(body.description) === selectedBodyId ? 1 : 0], offset + 12);
       });

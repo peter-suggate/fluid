@@ -9,12 +9,13 @@
  *
  * Old file:line for each function is given beside it (main at c95f17aa). tests: bodies-shapes.test.ts (R6/R7 parity
  * against the old WGSL, compiled from the old engine's own sources). Rounded plates (shape 5) are not ported: a kernel
- * refuses them through pbBodyShapeSupported. */
+ * refuses them through pbBodyShapeSupported. A sampled volume (shape 6) reads its geometry's distance grid. */
 import { sceneShapeWgsl } from "../../core/scene-shape";
 import { fluidRigidBoundaryWGSL } from "../../core/fluid-rigid-boundary.wgsl";
 import { RIGID_BODY_CUT_ATLAS_WIDTH, solidBoxCutWGSL } from "../../core/solid-cuts";
 import { GPU_RIGID_BODY_CAPACITY } from "../../core/rigid-capacity";
 import { SCENE_SHAPE_TABLE } from "../../core/scene-shape";
+import { sampledFluidDistanceWGSL } from "../../core/sampled-body-gpu";
 
 /** Where the module reads the bodies and the lattice. Each is a WGSL expression or variable name. */
 export interface PbBodySource {
@@ -69,13 +70,14 @@ export const PB_DEFAULT_STATICS: PbStaticHooks = {
   faceOpen: "nbStaticFaceOpen", faceBoxed: "nbStaticFaceBoxed",
 };
 
-/** The shape tags the brick engine stamps: sphere, box, capsule, cylinder, cup (and their interior inversions). */
+/** The shape tags the brick engine stamps: sphere, box, capsule, cylinder, cup (and their interior inversions), and the
+ * sampled volume (its geometry's distance grid, packed after the cut atlas by BrickRigidBodies). */
 export const PB_SUPPORTED_SHAPE_CODES: readonly number[] = Object.freeze(
   Object.values(SCENE_SHAPE_TABLE).map(s => s.code).filter(code => code !== SCENE_SHAPE_TABLE["rounded-plate"].code));
 
 /** The pose and shape queries (§9: F's move, bodyStamp, couple, setMark). */
 export function pbBodyShapesWGSL(src: PbBodySource): string {
-  const B = src.bodies, C = src.cuts, H = src.h, F = src.frame;
+  const B = src.bodies, C = src.cuts, H = src.h, F = src.frame, SAMPLED = SCENE_SHAPE_TABLE["sampled-volume"].code;
   const supported = PB_SUPPORTED_SHAPE_CODES.map(code => `code==${code}`).join("||");
   return /* wgsl */`
 struct PBRigidBody {
@@ -85,6 +87,7 @@ struct PBRigidBody {
 ${sceneShapeWgsl()}
 ${fluidRigidBoundaryWGSL}
 ${solidBoxCutWGSL}
+${sampledFluidDistanceWGSL(C)}
 const PB_BODY_CAPACITY:u32=${GPU_RIGID_BODY_CAPACITY}u;
 fn pbBodyCount()->u32{return min(${src.count},PB_BODY_CAPACITY);}
 fn pbBodyMaskAll()->u32{return (1u<<pbBodyCount())-1u;}
@@ -127,8 +130,12 @@ fn pbApplyBodyCuts(i:u32,local:vec3f,distance:f32)->f32{
  }return result;
 }
 // umInsideBody and umBodyDistance with cuts (1706-1707); umBodyVelocity (1709).
-fn pbBodyInside(i:u32,world:vec3f)->bool{if(!pbBodyNear(i,world,0.0)){return false;}let b=${B}[i];if(${C}[i].y==0.0){return fluidRigidInside(i32(round(b.positionShape.w)),b.dimensions.xyz,pbBodyLocal(i,world));}return pbBodyDistance(i,world)<=0.0;}
-fn pbBodyDistance(i:u32,world:vec3f)->f32{let b=${B}[i];let local=pbBodyLocal(i,world);return pbApplyBodyCuts(i,local,fluidRigidDistance(i32(round(b.positionShape.w)),b.dimensions.xyz,local));}
+// A sampled-volume body (shape ${SAMPLED}, its geometry's slot in dimensions.x) is its geometry's distance grid, read from
+// the tables after the cut atlas (lib/core/sampled-body-gpu.ts); it is never an interior inversion (validateScene).
+fn pbBodyRawDistance(i:u32,local:vec3f)->f32{let b=${B}[i];let code=i32(round(b.positionShape.w));
+ if(code==${SAMPLED}){return pbSampledDistance(i32(round(b.dimensions.x)),local);}return fluidRigidDistance(code,b.dimensions.xyz,local);}
+fn pbBodyInside(i:u32,world:vec3f)->bool{if(!pbBodyNear(i,world,0.0)){return false;}let b=${B}[i];if(${C}[i].y==0.0&&i32(round(b.positionShape.w))!=${SAMPLED}){return fluidRigidInside(i32(round(b.positionShape.w)),b.dimensions.xyz,pbBodyLocal(i,world));}return pbBodyDistance(i,world)<=0.0;}
+fn pbBodyDistance(i:u32,world:vec3f)->f32{let local=pbBodyLocal(i,world);return pbApplyBodyCuts(i,local,pbBodyRawDistance(i,local));}
 fn pbBodyVelocity(i:u32,world:vec3f)->vec3f{let b=${B}[i];return b.linearVelocity.xyz+cross(b.angularVelocity.xyz,world-b.positionShape.xyz);}
 fn pbBodyPositionOf(i:u32)->vec3f{return ${B}[i].positionShape.xyz;}
 // umBodyCandidates over a candidate mask (1690): the bodies of mask within margin of world.

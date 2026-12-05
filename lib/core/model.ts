@@ -1,5 +1,6 @@
 import { workshopMaterials, type WorkshopMaterial } from "./workshop-materials";
 import { validateSolidBoxCuts, type SolidBoxCut } from './solid-cuts';
+import { validateSampledBodySpec } from './sampled-body';
 import { SCENE_SHAPES_BY_CODE } from "./scene-shape";
 import { sceneRenderProfileErrors, type SceneRenderProfile } from "./scene-render-profile";
 import sharedDefaultScene from "./default-scene.json";
@@ -50,7 +51,7 @@ export interface Quaternion {
  * `cup` is the first hollow one: an open-top vessel that carries water rather
  * than only displacing it.
  */
-export type RigidShape = "sphere" | "box" | "capsule" | "cylinder" | "cup" | "rounded-plate";
+export type RigidShape = "sphere" | "box" | "capsule" | "cylinder" | "cup" | "rounded-plate" | "sampled-volume";
 
 /** Simulation-time orbit with smooth acceleration, a steady run and a stop. */
 export interface PrescribedOrbitMotion {
@@ -88,6 +89,10 @@ export interface RigidBodyDescription {
    * static rounded plates, and static spheres in dry scenes. A cut box's mass
    * properties exclude its cuts (cut-mass.ts). */
   cuts?: readonly SolidBoxCut[];
+  /** The geometry of a `sampled-volume` body (lib/core/sampled-body.ts): an FVX asset in the body frame, its shell,
+   * ballast and left-out materials. Its loaded geometry is the authority for mass, contact, the fluid boundary, the
+   * raster and picking; `dimensions_m` is unused. Required by, and only by, that shape. */
+  sampledVolume?: import('./sampled-body').SampledBodySpec;
   /** Motor-driven static body; the fluid receives its moving boundary velocity. */
   prescribedMotion?: PrescribedOrbitMotion;
   /** Absolute-time rigid pose track. localOffset_m attaches pieces to one moving pivot. */
@@ -1087,7 +1092,12 @@ export function validateScene(scene: SceneDescription): string[] {
           || body.shape !== "sphere" || !body.kinematic || body.motion !== "static" || body.poseTrack || body.prescribedMotion
           || body.motorAttachment || scene.interaction?.entities.length) errors.push(`Invalid projectile launcher on ${body.id}`);
       }
-      if(body.cuts){try{validateSolidBoxCuts(body.cuts);}catch(e){errors.push(String(e));}if(!(body.shape==='box'&&!body.motorAttachment&&body.fluidBoundary===undefined&&!body.appearance)&&(body.motion!=='static'||!(body.shape==='rounded-plate'||body.shape==='sphere'&&scene.systems?.fluid===false)))errors.push('Solid cuts currently require boxes, static or prescribed rounded plates, or such spheres in a dry scene');}
+      if ((body.shape === 'sampled-volume') !== (body.sampledVolume !== undefined)) errors.push(`Body ${body.id}: a sampled-volume body needs its sampledVolume spec, and only it may carry one`);
+      if (body.sampledVolume !== undefined) {
+        try { validateSampledBodySpec(body.sampledVolume); } catch (e) { errors.push(String(e)); }
+        if (body.appearance || body.fluidBoundary !== undefined || body.motorAttachment || body.launcher || body.springHingeZ) errors.push(`Body ${body.id}: a sampled-volume body takes no appearance, interior boundary, motor, launcher or bearing`);
+      }
+      if(body.cuts){try{validateSolidBoxCuts(body.cuts);}catch(e){errors.push(String(e));}if(!(body.shape==='sampled-volume'||body.shape==='box'&&!body.motorAttachment&&body.fluidBoundary===undefined&&!body.appearance)&&(body.motion!=='static'||!(body.shape==='rounded-plate'||body.shape==='sphere'&&scene.systems?.fluid===false)))errors.push('Solid cuts currently require boxes, static or prescribed rounded plates, or such spheres in a dry scene');}
       if (body.springHingeZ) {
         const h = body.springHingeZ;
         if (body.motion !== "dynamic" || body.motorAttachment || body.poseTrack || body.prescribedMotion

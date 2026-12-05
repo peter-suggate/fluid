@@ -17,6 +17,9 @@ import { SCENE_SHAPES_BY_CODE, SCENE_SHAPE_TABLE, cupInnerRadius_m, cupResolutio
  * The CPU-only half runs everywhere. The parity half needs a device, so it
  */
 
+/** Shapes stated in closed form; a sampled-volume shape's facts live in its loaded geometry (sampled-body.test.ts). */
+const CLOSED_FORM = SCENE_SHAPES_BY_CODE.filter((shape) => !shape.sampledGeometry);
+
 /** A lattice of query points, deliberately including the axis and the exact surface. */
 function samplePoints(): Vec3[] {
   const axis = [-0.31, -0.18, -0.05, 0, 0.05, 0.09, 0.18, 0.31];
@@ -43,7 +46,7 @@ const DIRECTIONS: readonly Vec3[] = [
 ];
 
 test("every shape declares a distance whose sign agrees with its inside test", () => {
-  for (const shape of SCENE_SHAPES_BY_CODE) {
+  for (const shape of CLOSED_FORM) {
     for (const d of DIMENSIONS) {
       for (const point of samplePoints()) {
         const distance = shape.distance_m(d, point);
@@ -59,7 +62,7 @@ test("every shape declares a distance whose sign agrees with its inside test", (
 
 test("every shape's distance is 1-Lipschitz, which is what makes a sphere trace safe", () => {
   const points = samplePoints();
-  for (const shape of SCENE_SHAPES_BY_CODE) {
+  for (const shape of CLOSED_FORM) {
     for (const d of DIMENSIONS) {
       for (let index = 1; index < points.length; index += 7) {
         const a = points[index - 1], b = points[index];
@@ -73,7 +76,7 @@ test("every shape's distance is 1-Lipschitz, which is what makes a sphere trace 
 });
 
 test("every shape fits inside the bounding radius it declares", () => {
-  for (const shape of SCENE_SHAPES_BY_CODE) {
+  for (const shape of CLOSED_FORM) {
     for (const d of DIMENSIONS) {
       const radius = shape.boundingRadius_m(d);
       for (const point of samplePoints()) {
@@ -141,6 +144,16 @@ test("the emitted WGSL states every shape exactly once, with a neutral fallback"
   // Five ladders, each ending in a neutral rather than in its last shape's arm:
   // an unknown tag must read as absent, not as whichever shape happens to be
   // written last.
-  assert.equal(wgsl.split("return 1e20;").length - 1, 1);
-  assert.equal(wgsl.split("return false;").length - 1, 1);
+  // A sampled-volume arm is itself absent: only consumers that sample its geometry's field carry it.
+  const sampled = SCENE_SHAPES_BY_CODE.length - CLOSED_FORM.length;
+  assert.equal(wgsl.split("return 1e20;").length - 1, 1 + sampled);
+  assert.equal(wgsl.split("return false;").length - 1, 1 + sampled);
+});
+
+test("a sampled-volume shape refuses closed-form host maths and routes through its geometry", () => {
+  const kind = sceneShape("sampled-volume");
+  assert.equal(kind.sampledGeometry, true);
+  const d = { x: 1, y: 1, z: 1 }, p = { x: 0, y: 0, z: 0 };
+  for (const call of [() => kind.inside(d, p), () => kind.distance_m(d, p), () => kind.supportRadius_m(d, p), () => kind.boundingRadius_m(d),
+    () => kind.volume_m3(d), () => kind.inertia_kg_m2(d, 1), () => kind.renderHalfExtent_m(d)]) assert.throws(call, /route through its geometry/);
 });

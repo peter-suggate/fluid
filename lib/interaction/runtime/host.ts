@@ -7,6 +7,7 @@ import { configurationImpact, duplicateEntities } from '../authoring';
 import type { UpdateImpact } from '../../framework/composition';
 import { EMPTY_INTERACTIONS, fluidStepResult, type FluidVolumeProbe, type InteractionFluidDriver, type SensorContact } from './physics';
 import { sceneClothCoupled } from '../../cloth/coupling';
+import { ensureSampledBodies } from '../../core/sampled-body-loader';
 import { BODY_CUT_CAPABILITY, BOX3D_CAPABILITY, CLOTH_CAPABILITY, FLUID_VOLUME_CAPABILITY, KIT_CAPABILITY_COMMANDS, bodyCutCommand, fluidVolumeCommand, type BodyCutShot, type HostCapabilityBindings } from './capabilities';
 export interface InteractionHostOptions {
   commitScene?(scene: SceneDescription, label: string, impact: UpdateImpact): void;
@@ -75,6 +76,9 @@ export class SceneInteractionHost implements InteractionHost {
   private async build(scene: SceneDescription, generation: number) {
     const plan = interactionCatalog.planDocument(scene.interaction ?? EMPTY_INTERACTIONS, this.hostCapabilities(scene));
     const runtimes = new Map<string, BehaviorRuntime>();
+    // Sampled-volume geometry the bodies build on (their proxy colliders and mass read it) loads before any recipe.
+    await ensureSampledBodies([...new Set(plan.document.entities.flatMap(entity => entity.behaviors.flatMap(b =>
+      interactionRuntimes.find(f => f.type === b.type)?.sampledBodies ?? [])))]);
     const entities = plan.document.entities.flatMap(entity => {
       const bodyFactories = entity.behaviors.map(b => interactionRuntimes.find(f => f.type === b.type)).filter(f => f?.body);
       if (bodyFactories.length > 1) throw new Error(`Multiple physics bodies own ${entity.id}`);

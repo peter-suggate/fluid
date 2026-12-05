@@ -1,7 +1,7 @@
 import { assertNoSolidOverlap } from "../solid-world/overlap";
 import { fluidSolidWorldForScene } from '../../../core/solid-world';
 import type { RigidBodyDescription, SceneDescription, Vec3 } from '../../../core/model';
-import { boundingRadius, initializeRigidBody, primitiveVolume, quaternionInverseRotate, quaternionMultiply, type RigidBodyState } from '../../../core/rigid-body';
+import { boundingRadius, initializeRigidBody, primitiveVolume, quaternionInverseRotate, quaternionMultiply, rigidSampledGeometry, type RigidBodyState } from '../../../core/rigid-body';
 import type { BodyCutHit, BodyCutShot } from '../../runtime/capabilities';
 import { cupWallThickness_m } from '../../../core/scene-shape';
 import type { BodySnapshot, EntityRecord, FluidExchange, PhysicsCommand, TickIdentity } from '../../contracts';
@@ -48,9 +48,10 @@ export class Box3DWorld {
     const keep = (shape: B3Shape) => { if (!shape.isValid()) { shape.delete(); throw new Error(`Invalid collision shape for ${entityId}`); } this.shapeEntities.set(shape.getUserData(), entityId); shape.delete(); };
     const d = description.dimensions_m;
     if (recipe?.colliders) {
-      for (const part of recipe.colliders) keep(native.createBox({ ...material, offset: part.offset_m,
+      for (const part of recipe.colliders) keep(native.createBox({ ...material, ...(part.density_kg_m3 !== undefined ? { density: part.density_kg_m3 } : {}), offset: part.offset_m,
         halfExtents: { x: part.dimensions_m.x/2, y: part.dimensions_m.y/2, z: part.dimensions_m.z/2 } }));
-    } else if (description.shape === 'box') keep(native.createBox({ ...material, halfExtents: { x: d.x / 2, y: d.y / 2, z: d.z / 2 } }));
+    } else if (description.shape === 'sampled-volume') throw new Error(`Box3D: sampled-volume body ${entityId} needs its proxy colliders (SampledBodyGeometry.proxyBoxes)`);
+    else if (description.shape === 'box') keep(native.createBox({ ...material, halfExtents: { x: d.x / 2, y: d.y / 2, z: d.z / 2 } }));
     else if (description.shape === 'sphere') keep(native.createSphere({ ...material, radius: d.x }));
     else if (description.shape === 'capsule') keep(native.createCapsule({ ...material, radius: d.x, height: d.y }));
     else if (description.shape === 'cylinder') {
@@ -175,12 +176,25 @@ export class Box3DWorld {
         const body = hit.entityId ? this.bodies.get(hit.entityId) : undefined, time_s = t + dt * hit.distance / length;
         if (!body?.recipe?.cuts) return { entityId: hit.entityId, point_m: hit.point, time_s };
         const position = body.native.getPosition(), rotation = body.native.getRotation();
-        const local = quaternionInverseRotate(rotation, { x: hit.point.x - position.x, y: hit.point.y - position.y, z: hit.point.z - position.z });
+        let point = hit.point;
+        if (body.description.shape === 'sampled-volume') {
+          // Box3D's proxy is the hull to a block's resolution: the shot lands where the chord first meets the visible
+          // surface (the raster's and picking's), from the chord's start, the proxy hit's neighbourhood included.
+          const unit = { x: d.x / length, y: d.y / length, z: d.z / length }, back = Math.min(hit.distance, .5);
+          const from = { x: hit.point.x - unit.x * back, y: hit.point.y - unit.y * back, z: hit.point.z - unit.z * back };
+          const exact = rigidSampledGeometry(body.description).raycastWorld(position, rotation, from, unit, back + 1, body.description.cuts);
+          if (!exact) {
+            if (surface <= 1) return { point_m: { x: p.x + d.x * surface, y: shot.surface_y_m!, z: p.z + d.z * surface }, time_s: t + dt * surface };
+            p = next; v = { x: v.x + g.x * dt, y: v.y + g.y * dt, z: v.z + g.z * dt }; continue;
+          }
+          point = exact.point;
+        }
+        const local = quaternionInverseRotate(rotation, { x: point.x - position.x, y: point.y - position.y, z: point.z - position.z });
         const cuts = body.description.cuts ?? [];
-        if (cuts.length >= HULL_CUT_CAPACITY) return { hull: body.entityId, entityId: body.entityId, point_m: hit.point, time_s };
+        if (cuts.length >= HULL_CUT_CAPACITY) return { hull: body.entityId, entityId: body.entityId, point_m: point, time_s };
         const r = shot.radius_m;
         body.description = { ...body.description, cuts: [...cuts, { center_m: local, halfExtents_m: { x: r, y: r, z: r }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] };
-        return { hull: body.entityId, entityId: body.entityId, point_m: hit.point, time_s };
+        return { hull: body.entityId, entityId: body.entityId, point_m: point, time_s };
       }
       if (surface <= 1) { const s = surface; return { point_m: { x: p.x + d.x * s, y: shot.surface_y_m!, z: p.z + d.z * s }, time_s: t + dt * s }; }
       p = next; v = { x: v.x + g.x * dt, y: v.y + g.y * dt, z: v.z + g.z * dt };
@@ -320,7 +334,7 @@ export class Box3DWorld {
       sum.angular.y += packet.angularImpulse_N_m_s.y + r.z*j.x-r.x*j.z;
       sum.angular.z += packet.angularImpulse_N_m_s.z + r.x*j.y-r.y*j.x;
       sum.volume += packet.displacedVolume_m3;
-      sum.materialVolume += primitiveVolume(state.description.shape, state.description.dimensions_m);
+      sum.materialVolume += state.description.shape === 'sampled-volume' ? rigidSampledGeometry(state.description).envelopeVolume_m3 : primitiveVolume(state.description.shape, state.description.dimensions_m);
     }
     for (const [body, sum] of totals) {
       body.submerged = Math.min(1, sum.volume / Math.max(1e-9, sum.materialVolume));

@@ -5,7 +5,7 @@ import { damBreakSignedDistanceAtNode, initialFluidBrickSignedDistanceAtNode,
   sceneInitialLiquidVolumes, INITIAL_FLUID_BRICK_SIZE } from "./initial-fluid";
 import { sceneHasTerrain, terrainColumnHeights } from "./terrain";
 import { sampleSolidWorld, solidWorldForScene } from "./solid-world";
-import { quaternionInverseRotate } from "./rigid-body";
+import { quaternionInverseRotate, rigidSampledGeometry } from "./rigid-body";
 import { sceneShape } from "./scene-shape";
 import type { InitialLiquidBox, SceneDescription, Vec3 } from "./model";
 import { sceneFluidBoxScene, sceneFluidLatticeDimensions, sceneLatticeDimensions } from "./scene-lattice-dimensions";
@@ -122,16 +122,21 @@ function wallContinuationAt(field: NonNullable<ReturnType<typeof proceduralSolid
  * whole uncut primitive: the space its cuts open (the hold, an authored breach)
  * is air when the scene starts, as the body's own volume is. Static cut bodies
  * keep liquid in their notches, and bodies without cuts (including hollow
- * primitives such as cups) leave the initial liquid as it was.
+ * primitives such as cups) leave the initial liquid as it was. A free
+ * sampled-volume body (a galleon), cut or not, displaces its uncut envelope:
+ * the closed hull, its hold included (SampledBodyGeometry.envelopeDistance).
  */
 export function initialBodyEnvelopeDistance(scene: Pick<SceneDescription, "rigidBodies">): ((p: Vec3) => number) | undefined {
-  const bodies = (scene.rigidBodies ?? []).filter(b => b.cuts?.length && b.motion !== "static" && b.fluidBoundary === undefined);
+  const bodies = (scene.rigidBodies ?? []).filter(b => (b.cuts?.length || b.shape === "sampled-volume") && b.motion !== "static" && b.fluidBoundary === undefined);
   if (!bodies.length) return undefined;
+  const envelopes = bodies.map(b => b.shape === "sampled-volume" ? ((g) => (p: Vec3) => g.envelopeDistance(p))(rigidSampledGeometry(b))
+    : (p: Vec3) => sceneShape(b.shape).distance_m(b.dimensions_m, p));
   return p => {
     let d = Infinity;
-    for (const b of bodies) {
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i]!;
       const local = quaternionInverseRotate(b.orientation, { x: p.x - b.position_m.x, y: p.y - b.position_m.y, z: p.z - b.position_m.z });
-      d = Math.min(d, sceneShape(b.shape).distance_m(b.dimensions_m, local));
+      d = Math.min(d, envelopes[i]!(local));
     }
     return d;
   };

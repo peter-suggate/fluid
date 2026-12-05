@@ -1,4 +1,4 @@
-import { rigidCutRenderWGSL } from "./rigid-cut-render";
+import { rigidCutRenderWGSL, SAMPLED_VOLUME_RENDER_TAG } from "./rigid-cut-render";
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
 import { seaweedShaderLibrary } from "./seaweed-render";
 import { rubberDuckShaderLibrary } from "./rubber-duck-render";
@@ -62,6 +62,7 @@ fn bodyRigidHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->RigidHit{
   else if(shape==4){let cup=cupSurfaceHit(o,d,body.halfSizeShape.x,body.halfSizeShape.y,bodyIndex);hit=RigidHit(cup.t,cup.normal);}
   else if(shape==5){let robot=bubHit(o,d,body.halfSizeShape.xyz);hit=RigidHit(robot.t,robot.normal);}
   else if(shape==10){let plate=roundedPlateSurfaceHit(o,d,body.halfSizeShape.xyz,bodyIndex);hit=RigidHit(plate.t,plate.normal);}
+  else if(shape==${SAMPLED_VOLUME_RENDER_TAG}){let sampled=sampledSurfaceHit(o,d,bodyIndex,1e20);hit=RigidHit(select(1e20,sampled.t,sampled.t>1e-4),sampled.normal);}
   else if(shape==9){let weed=seaweedHit(o,d);hit=RigidHit(weed.t,weed.normal);}
   else if(shape==11||shape==12){let duck=duckHit(o,d,body.halfSizeShape.xyz);hit=RigidHit(duck.t,duck.normal);}
   else{hit=cylinderRigidHit(o,d,body.halfSizeShape.x,body.halfSizeShape.y,true);}

@@ -2,6 +2,13 @@ import { cutMassProperties } from "./cut-mass";
 import { add, cross, dot, length, normalize, scale, sub } from "./math";
 import type { Quaternion, RigidBodyDescription, RigidShape, SceneDescription, Vec3 } from "./model";
 import { sceneShape } from "./scene-shape";
+import { sampledBodyGeometry } from "./sampled-body";
+
+/** A sampled-volume body's loaded geometry (throws when its spec is missing or its asset is not loaded). */
+export function rigidSampledGeometry(description: Pick<RigidBodyDescription, "id" | "shape" | "sampledVolume">) {
+  if (!description.sampledVolume) throw new Error(`Body ${description.id}: a sampled-volume body needs its sampledVolume spec`);
+  return sampledBodyGeometry(description.sampledVolume);
+}
 import { sceneHasTerrain, terrainHeightAt, terrainNormalAt } from "./terrain";
 
 /** Allocate the same readable body identity in every editing host. */
@@ -83,11 +90,17 @@ const ZERO = (): Vec3 => ({ x: 0, y: 0, z: 0 });
 
 /** Displaced volume, from the one table that declares what each shape is. */
 export function primitiveVolume(shape: RigidShape, dimensions: Vec3): number {
+  // A sampled-volume shape has no closed form: the table's arm refuses, naming the geometry.
   return sceneShape(shape).volume_m3(dimensions);
 }
 
 export function massProperties(body: RigidBodyDescription): MassProperties {
   const { shape, dimensions_m: d, density_kg_m3: density } = body;
+  if (shape === "sampled-volume") {
+    // About the body origin (the intact centre of mass), like a cut box's; the cuts remove their cells.
+    const m = rigidSampledGeometry(body).massProperties(density, body.cuts ?? []);
+    return { volume_m3: m.volume_m3, mass_kg: m.mass_kg, inertiaBody_kg_m2: m.inertiaBody_kg_m2 };
+  }
   // Body-local cuts remove material: a hull is a box minus its hold. Bodies
   // without cuts keep the blessed closed-form arithmetic below.
   if (body.cuts?.length) return cutMassProperties(shape, d, density, body.cuts);
@@ -259,6 +272,7 @@ export function cloneRigidBodies(bodies: RigidBodyState[]): RigidBodyState[] {
 
 export function boundingRadius(body: RigidBodyState | RigidBodyDescription): number {
   const description = "description" in body ? body.description : body;
+  if (description.shape === "sampled-volume") return rigidSampledGeometry(description).boundingRadius_m;
   return sceneShape(description.shape).boundingRadius_m(description.dimensions_m);
 }
 
@@ -266,6 +280,7 @@ function supportRadius(body: RigidBodyState, directionWorld: Vec3): number {
   const direction = normalize(directionWorld);
   const local = quaternionInverseRotate(body.orientation, direction);
   const d = body.description.dimensions_m;
+  if (body.description.shape === "sampled-volume") return Math.max(0, rigidSampledGeometry(body.description).supportRadius(local));
   let support: Vec3;
   if (body.description.shape === "sphere") {
     support = scale(normalize(local), d.x);
@@ -303,7 +318,8 @@ function applyImpulse(body: RigidBodyState, impulse: Vec3, offset: Vec3): void {
 }
 
 function solvePlaneContact(body: RigidBodyState, normal: Vec3, offset: number): void {
-  const radius = supportRadius(body, normal);
+  // The reach into the plane is the support against its normal (equal to support(normal) for every symmetric shape).
+  const radius = supportRadius(body, scale(normal, -1));
   const extreme = dot(normal, body.position_m) - radius;
   const penetration = offset - extreme;
   if (penetration <= 0) return;

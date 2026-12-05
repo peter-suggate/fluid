@@ -253,6 +253,7 @@ export type EditorActionIcon =
   | "capsule"
   | "cup"
   | "rounded-plate"
+  | "sampled-volume"
   | "ellipsoid"
   | "pipeline"
   | "render-pipeline"

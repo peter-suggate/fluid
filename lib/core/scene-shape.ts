@@ -1,3 +1,4 @@
+import { sampledBodySlots } from "./sampled-body";
 import type { Vec3 } from "./model";
 
 /**
@@ -43,11 +44,19 @@ import type { Vec3 } from "./model";
  */
 export const UNUSED_DIMENSION = "unused";
 
-export type SceneShapeName = "sphere" | "box" | "capsule" | "cylinder" | "cup" | "rounded-plate";
+export type SceneShapeName = "sphere" | "box" | "capsule" | "cylinder" | "cup" | "rounded-plate" | "sampled-volume";
 
 export interface SceneShapeKind {
   /** Validation-only representations stay out of authoring until their shared edit contract passes. */
   readonly editorPlacement?: boolean;
+  /**
+   * The shape is a loaded geometry (`RigidBodyDescription.sampledVolume`, lib/core/sampled-body.ts), not a closed form
+   * in its three dimensions: every host-maths slot below refuses and callers route through the geometry; the WGSL
+   * support, bounding, volume and render arms read the slot packed in `d.x` from tables emitted per registered geometry,
+   * and the WGSL inside/distance arms read as absent, so only consumers that sample the geometry's field (the brick
+   * engine, the rigid rasters) can carry it. Every other consumer refuses it on the host.
+   */
+  readonly sampledGeometry?: boolean;
   readonly name: SceneShapeName;
   /**
    * What a person calls it. Here rather than in a component because two
@@ -118,6 +127,10 @@ export interface SceneShapeKind {
   readonly wgslBoundingRadius: string;
   /** Statements returning `f32`, from `d` alone. */
   readonly wgslVolume: string;
+}
+
+function refuseSampled(what: string): never {
+  throw new Error(`A sampled-volume body has no closed-form ${what}: route through its geometry (sampledBodyGeometry)`);
 }
 
 const TAU_OVER_THREE_TIMES_TWO = 4.1887902047863905;
@@ -428,6 +441,19 @@ export const SCENE_SHAPE_TABLE = Object.freeze({
     wgslBoundingRadius:`return length(d.xz)+d.y;`,
     wgslVolume:`return 8.0*d.x*d.z*d.y+6.283185307179586*(d.x+d.z)*d.y*d.y+4.1887902047863905*d.y*d.y*d.y;`,
   },
+  "sampled-volume": {
+    name:"sampled-volume",label:"Sampled volume",code:6,editorPlacement:false,sampledGeometry:true,
+    dimensionLabels:[UNUSED_DIMENSION,UNUSED_DIMENSION,UNUSED_DIMENSION],hollow:true,
+    inside:()=>refuseSampled("inside"),distance_m:()=>refuseSampled("distance"),supportRadius_m:()=>refuseSampled("support"),
+    boundingRadius_m:()=>refuseSampled("bounding radius"),volume_m3:()=>refuseSampled("volume"),inertia_kg_m2:()=>refuseSampled("inertia"),
+    renderHalfExtent_m:()=>refuseSampled("render extent"),paletteLinear:[.36,.24,.14],
+    wgslRenderHalf:`return sceneSampledRenderHalf(i32(round(d.x)));`,
+    wgslInside:`return false;`,
+    wgslDistance:`return 1e20;`,
+    wgslSupportRadius:`return sceneSampledSupport(i32(round(d.x)), local);`,
+    wgslBoundingRadius:`return sceneSampledBounding(i32(round(d.x)));`,
+    wgslVolume:`return sceneSampledVolume(i32(round(d.x)));`,
+  },
 } as const satisfies Record<SceneShapeName, SceneShapeKind>);
 
 export const SCENE_SHAPE_NAMES = Object.freeze(
@@ -536,6 +562,7 @@ export function sceneShapeWgsl(): string {
     "// Generated from SCENE_SHAPE_TABLE in lib/core/scene-shape.ts. Do not edit here.",
     constants,
     cupDistanceWgsl(),
+    sampledBodyShapeWgsl(),
     emitDispatch("rigidShapeInside(shape: i32, d: vec3f, p: vec3f) -> bool",
       (shape) => shape.wgslInside, "return false;"),
     emitDispatch("rigidShapeDistance(shape: i32, d: vec3f, p: vec3f) -> f32",
@@ -586,5 +613,30 @@ export function sceneShapePresentationWgsl(): string {
       (shape) => shape.wgslRenderHalf, "return vec3f(0.0);"),
     emitDispatch("rigidShapePalette(shape: i32) -> vec3f",
       (shape) => `return vec3f(${shape.paletteLinear.join(", ")});`, "return vec3f(1.0);"),
+  ].join("\n");
+}
+
+const wgslFloat = (v: number) => { const t = String(Math.fround(v)); return /[.e]/.test(t) ? t : `${t}.0`; };
+/**
+ * The sampled-volume arms' tables: per registered geometry (lib/core/sampled-body.ts, by slot) its support hull, pad,
+ * bounding radius, envelope volume and render half-extents, as constants. Emitted when a program is compiled, so a
+ * program addresses exactly the geometries registered before it was built (callers check a body's slot against
+ * `sampledBodySlots().length` at that moment); an unknown slot reads as absent, like an unknown shape.
+ */
+export function sampledBodyShapeWgsl(): string {
+  const geometries = sampledBodySlots();
+  const tables = geometries.map((g, slot) => {
+    const p = g.supportPoints, points: string[] = [];
+    for (let i = 0; i < p.length; i += 3) points.push(`vec3f(${wgslFloat(p[i]!)},${wgslFloat(p[i + 1]!)},${wgslFloat(p[i + 2]!)})`);
+    return `const SAMPLED_SUPPORT_${slot}=array<vec3f,${points.length}>(${points.join(",")});`;
+  });
+  const arm = (body: (g: (typeof geometries)[number], slot: number) => string, fallback: string) =>
+    geometries.map((g, slot) => `  if (slot == ${slot}) { ${body(g, slot)} }`).join("\n") + `\n  ${fallback}`;
+  return [
+    ...tables,
+    `fn sceneSampledSupport(slot: i32, local: vec3f) -> f32 {\n${arm((g, slot) => `var best=-1e20; for (var i=0u;i<${g.supportPoints.length / 3}u;i++){best=max(best,dot(SAMPLED_SUPPORT_${slot}[i],local));} return best+${wgslFloat(g.supportPad_m)};`, "return 0.0;")}\n}`,
+    `fn sceneSampledBounding(slot: i32) -> f32 {\n${arm(g => `return ${wgslFloat(g.boundingRadius_m)};`, "return 0.0;")}\n}`,
+    `fn sceneSampledVolume(slot: i32) -> f32 {\n${arm(g => `return ${wgslFloat(g.envelopeVolume_m3)};`, "return 0.0;")}\n}`,
+    `fn sceneSampledRenderHalf(slot: i32) -> vec3f {\n${arm(g => `return vec3f(${g.renderHalfExtent_m.map(wgslFloat).join(",")});`, "return vec3f(0.0);")}\n}`,
   ].join("\n");
 }

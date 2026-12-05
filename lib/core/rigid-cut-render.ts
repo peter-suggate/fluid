@@ -3,35 +3,67 @@ import { cupWallThickness_m } from "./scene-shape";
 import { rigidBodyHasFixedPose, type RigidBodyDescription } from './model';
 import {GPU_RIGID_BODY_CAPACITY} from './rigid-capacity';
 import {packRigidBodyCutAtlas,RIGID_BODY_CUT_ATLAS_WIDTH,solidBoxCutWGSL} from './solid-cuts';
+import {sampledBodySlot,sampledBodySlots} from './sampled-body';
+import {packSampledRasterTables,SAMPLED_RASTER_HEADER_TEXELS} from './sampled-body-gpu';
 
 // Fixed cups are published by the static SVO. The signed wall distinguishes
 // those owners in the SVO pass while sharing the physical thickness with other paths.
 
 /** Stable renderer derivative of the same body-local cuts used by native
- * collision and shared picking. Updating a roster never changes the texture. */
+ * collision and shared picking. Row 0 is the cut atlas (a texel per body:
+ * first cut texel, cut count, finish id, cup wall — or, for a sampled-volume
+ * body, its geometry slot); rows 1.. hold every registered sampled geometry's
+ * raster tables (sampled-body-gpu.ts). Updating a roster never changes the
+ * texture, except when a body names a geometry registered after it was made:
+ * then it is remade with every current slot, `view` changes, and setBodies
+ * returns true so bind groups holding the old view are rebuilt. */
 export class RigidCutRenderAtlas {
- readonly texture:GPUTexture;
- readonly view:GPUTextureView;
+ private current:GPUTexture;
+ private currentView:GPUTextureView;
+ /** The sampled geometries (slots 0..n-1) the texture's rows carry. */
+ private sampledSlots=0;
  private key='';
+ private atlas=new Float32Array(RIGID_BODY_CUT_ATLAS_WIDTH*4);
  constructor(private readonly device:GPUDevice){
-  this.texture=device.createTexture({label:'Shared rigid surface cuts',size:[RIGID_BODY_CUT_ATLAS_WIDTH,1],format:'rgba32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
-  this.view=this.texture.createView();this.setBodies([]);
+  const made=this.make();this.current=made.texture;this.currentView=made.view;this.setBodies([]);
+ }
+ get texture():GPUTexture{return this.current;}
+ get view():GPUTextureView{return this.currentView;}
+ /** Texture rows after the cut atlas (the sampled geometries' tables). */
+ get sampledRows():number{return this.current.height-1;}
+ private make(){
+  const count=sampledBodySlots().length,tables=count?packSampledRasterTables(count):new Float32Array(0);
+  const rows=Math.ceil(tables.length/4/RIGID_BODY_CUT_ATLAS_WIDTH);
+  const texture=this.device.createTexture({label:'Shared rigid surface cuts',size:[RIGID_BODY_CUT_ATLAS_WIDTH,1+rows],format:'rgba32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+  if(rows){const padded=new Float32Array(rows*RIGID_BODY_CUT_ATLAS_WIDTH*4);padded.set(tables);
+   this.device.queue.writeTexture({texture,origin:[0,1]},padded,{bytesPerRow:RIGID_BODY_CUT_ATLAS_WIDTH*16,rowsPerImage:rows},[RIGID_BODY_CUT_ATLAS_WIDTH,rows]);}
+  this.sampledSlots=count;
+  return {texture,view:texture.createView()};
  }
  setBodies(bodies:readonly (Pick<RigidBodyDescription,'cuts'> & Partial<RigidBodyDescription>)[]):boolean{
-  const key=JSON.stringify(bodies.map(b=>[b.cuts,b.finish,b.shape==='cup' && rigidBodyHasFixedPose(b),b.shape==='cup'&&b.dimensions_m ? cupWallThickness_m(b.dimensions_m) : 0]));if(key===this.key)return false;
+  const slots=bodies.map(b=>b.shape==='sampled-volume' ? (b.sampledVolume ? sampledBodySlot(b.sampledVolume) : (()=>{throw new Error(`Body ${b.id}: a sampled-volume body needs its sampledVolume spec`);})()) : -1);
+  const key=JSON.stringify(bodies.map((b,i)=>[b.cuts,b.finish,b.shape==='cup' && rigidBodyHasFixedPose(b),b.shape==='cup'&&b.dimensions_m ? cupWallThickness_m(b.dimensions_m) : 0,slots[i]]));
+  let remade=false;
+  if(slots.some(slot=>slot>=this.sampledSlots)){
+   const old=this.current,made=this.make();this.current=made.texture;this.currentView=made.view;old.destroy();remade=true;
+   this.device.queue.writeTexture({texture:this.current},this.atlas,{bytesPerRow:RIGID_BODY_CUT_ATLAS_WIDTH*16},[RIGID_BODY_CUT_ATLAS_WIDTH,1]);
+  }
+  if(key===this.key)return remade;
   const data=packRigidBodyCutAtlas(bodies,GPU_RIGID_BODY_CAPACITY);
   bodies.forEach((b,i)=>{
     data[4*i+2]=b.finish ? workshopMaterials[b.finish].id : 0;
-    data[4*i+3]=b.shape==="cup" && b.dimensions_m ? (rigidBodyHasFixedPose(b) ? -1 : 1)*cupWallThickness_m(b.dimensions_m) : 0;
+    data[4*i+3]=slots[i]!>=0 ? slots[i]! : b.shape==="cup" && b.dimensions_m ? (rigidBodyHasFixedPose(b) ? -1 : 1)*cupWallThickness_m(b.dimensions_m) : 0;
   });
-  this.device.queue.writeTexture({texture:this.texture},data,{bytesPerRow:RIGID_BODY_CUT_ATLAS_WIDTH*16},[RIGID_BODY_CUT_ATLAS_WIDTH,1]);this.key=key;return true;
+  this.device.queue.writeTexture({texture:this.current},data,{bytesPerRow:RIGID_BODY_CUT_ATLAS_WIDTH*16},[RIGID_BODY_CUT_ATLAS_WIDTH,1]);this.key=key;this.atlas=data;return true;
  }
- destroy():void{this.texture.destroy();}
+ destroy():void{this.current.destroy();}
 }
 
 /** All display paths use tag10 for rounded plates; physical tag5 remains
  * independent of the renderer's pre-existing robot tag5. */
 export const ROUNDED_PLATE_RENDER_TAG=10;
+/** Display tag of a sampled-volume body (physical tag 6 is the paddleboat skin's display tag). */
+export const SAMPLED_VOLUME_RENDER_TAG=13;
 export function rigidCutRenderWGSL(group:number,binding:number):string{return /* wgsl */`
 @group(${group}) @binding(${binding}) var rigidSurfaceCuts:texture_2d<f32>;
 ${solidBoxCutWGSL.replaceAll('solidBoxCutDistance','rigidSurfaceBoxCutDistance')}
@@ -155,6 +187,80 @@ fn cutBoxSurfaceHit(origin:vec3f,direction:vec3f,half:vec3f,bodyIndex:u32)->Roun
    }
   }
  }return best;
+}
+// A sampled-volume body (render tag 13): its geometry's asset bricks in rows
+// 1.. (sampled-body-gpu.ts), the slot in the body's header w. The GPU twin of
+// SampledBodyGeometry.raycast on the visible surface (surfaceRaycast), step for
+// step: clipped to the asset box, empty bricks crossed in one step (to the
+// brick's far face or its skip distance), occupied ones sphere traced with a
+// floor of a fifth of an asset cell, the crossing bisected; the body's cuts as
+// roundedPlateSurfaceDistance applies them.
+struct SampledVolumeRaster{origin:vec3f,cell:f32,dims:vec3i,band:f32,indexBase:u32,nodeBase:u32,floorStep:f32,scale:f32}
+fn sampledRasterTexel(at:u32)->vec4f{return textureLoad(rigidSurfaceCuts,vec2i(i32(at%${RIGID_BODY_CUT_ATLAS_WIDTH}u),i32(at/${RIGID_BODY_CUT_ATLAS_WIDTH}u)),0);}
+fn sampledRasterVolume(bodyIndex:u32)->SampledVolumeRaster{
+ let slot=u32(round(textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).w));let at=${RIGID_BODY_CUT_ATLAS_WIDTH}u+${SAMPLED_RASTER_HEADER_TEXELS}u*slot;
+ let h0=sampledRasterTexel(at);let h1=sampledRasterTexel(at+1u);let h2=sampledRasterTexel(at+2u);
+ return SampledVolumeRaster(h0.xyz,h0.w,vec3i(round(h1.xyz)),h1.w,u32(round(h2.x)),u32(round(h2.y)),h2.z,h2.w);
+}
+fn sampledRasterNode(v:SampledVolumeRaster,f:u32)->f32{return sampledRasterTexel(v.nodeBase+(f>>2u))[f&3u];}
+fn sampledRasterBrick(v:SampledVolumeRaster,b:vec3i)->vec2f{
+ let i=u32(b.x+v.dims.x*(b.y+v.dims.y*b.z));let e=sampledRasterTexel(v.indexBase+(i>>1u));return select(e.xy,e.zw,(i&1u)==1u);
+}
+fn sampledRasterDistance(v:SampledVolumeRaster,p:vec3f,bodyIndex:u32)->f32{
+ let q=(p-v.origin)/v.cell;let n=v.dims*8;var distance=v.band;
+ if(all(q>=vec3f(0.0))&&all(q<=vec3f(n))){
+  let c=min(vec3i(floor(q)),n-vec3i(1));let b=c/8;let brick=sampledRasterBrick(v,b).x;
+  if(brick>=0.0){
+   let l=c-8*b;let f=q-vec3f(c);let i=u32(brick)*729u+u32(l.x+9*(l.y+9*l.z));
+   let c00=mix(sampledRasterNode(v,i),sampledRasterNode(v,i+1u),f.x);let c10=mix(sampledRasterNode(v,i+9u),sampledRasterNode(v,i+10u),f.x);
+   let c01=mix(sampledRasterNode(v,i+81u),sampledRasterNode(v,i+82u),f.x);let c11=mix(sampledRasterNode(v,i+90u),sampledRasterNode(v,i+91u),f.x);
+   distance=mix(mix(c00,c10,f.y),mix(c01,c11,f.y),f.z)*v.scale;
+  }
+ }
+ let header=textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0);
+ for(var j=0u;j<u32(header.y);j++){let at=i32(u32(header.x)+3u*j);
+  let center=textureLoad(rigidSurfaceCuts,vec2i(at,0),0).xyz;let extent=textureLoad(rigidSurfaceCuts,vec2i(at+1,0),0).xyz;let rotation=textureLoad(rigidSurfaceCuts,vec2i(at+2,0),0);
+  distance=max(distance,-rigidSurfaceBoxCutDistance(p,center,extent,rotation));
+ }return distance;
+}
+fn sampledRasterNormal(v:SampledVolumeRaster,p:vec3f,bodyIndex:u32)->vec3f{
+ let e=0.25*v.cell;
+ let g=vec3f(sampledRasterDistance(v,p+vec3f(e,0,0),bodyIndex)-sampledRasterDistance(v,p-vec3f(e,0,0),bodyIndex),
+  sampledRasterDistance(v,p+vec3f(0,e,0),bodyIndex)-sampledRasterDistance(v,p-vec3f(0,e,0),bodyIndex),
+  sampledRasterDistance(v,p+vec3f(0,0,e),bodyIndex)-sampledRasterDistance(v,p-vec3f(0,0,e),bodyIndex));
+ let l=length(g);return select(vec3f(0,1,0),g/l,l>0.0);
+}
+const SAMPLED_RASTER_MAX_STEPS:u32=2048u;
+fn sampledSurfaceHit(o:vec3f,d:vec3f,bodyIndex:u32,maxT:f32)->RoundedPlateSurfaceHit{
+ let miss=RoundedPlateSurfaceHit(1e20,vec3f(0,1,0));let v=sampledRasterVolume(bodyIndex);
+ let E=v.cell;let B=8.0*E;let lo=v.origin;let hi=lo+vec3f(v.dims*8)*E;
+ var t0=0.0;var t1=maxT;
+ for(var a=0u;a<3u;a++){
+  if(abs(d[a])<1e-15){if(o[a]<lo[a]||o[a]>hi[a]){return miss;}continue;}
+  let ta=(lo[a]-o[a])/d[a];let tb=(hi[a]-o[a])/d[a];t0=max(t0,min(ta,tb));t1=min(t1,max(ta,tb));
+ }
+ if(!(t0<=t1)){return miss;}
+ var t=t0;var dist=sampledRasterDistance(v,o+d*t,bodyIndex);
+ if(dist<=0.0){return RoundedPlateSurfaceHit(t,sampledRasterNormal(v,o+d*t,bodyIndex));}
+ for(var iteration=0u;iteration<SAMPLED_RASTER_MAX_STEPS&&t<t1;iteration++){
+  let b=clamp(vec3i(floor((o+d*t-lo)/B)),vec3i(0),v.dims-vec3i(1));let brick=sampledRasterBrick(v,b);
+  var next=0.0;
+  if(brick.x<0.0){
+   var leave=1e30;
+   for(var a=0u;a<3u;a++){if(abs(d[a])>=1e-15){leave=min(leave,(lo[a]+(f32(b[a])+select(0.0,1.0,d[a]>0.0))*B-o[a])/d[a]);}}
+   next=max(leave,t+brick.y)+1e-4*E;
+  }else{next=t+max(0.8*dist,v.floorStep);}
+  next=min(t1,next);
+  let dn=sampledRasterDistance(v,o+d*next,bodyIndex);
+  if(dn<=0.0){
+   var low=t;var c=next;
+   for(var i=0;i<30;i++){let m=0.5*(low+c);if(sampledRasterDistance(v,o+d*m,bodyIndex)<=0.0){c=m;}else{low=m;}}
+   return RoundedPlateSurfaceHit(c,sampledRasterNormal(v,o+d*c,bodyIndex));
+  }
+  if(next>=t1){break;}
+  t=next;dist=dn;
+ }
+ return miss;
 }
 fn rigidSurfaceCutCount(bodyIndex:u32)->u32{return u32(textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).y);}
 // A sphere is the rounded plate with no core (the rectangle shrinks to its

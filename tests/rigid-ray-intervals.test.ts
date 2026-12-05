@@ -31,7 +31,8 @@ test('interval union counts overlapping bodies once and retains narrow cuts',()=
 test('all shape intervals agree with authoritative distance membership under rotation, cuts and inversion',()=>{
  let seed=17;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
  const angle=.7,axisLength=Math.hypot(1,2,3),orientation={w:Math.cos(angle/2),x:Math.sin(angle/2)/axisLength,y:2*Math.sin(angle/2)/axisLength,z:3*Math.sin(angle/2)/axisLength};
- for(const shape of Object.keys(SCENE_SHAPE_TABLE) as SceneShapeName[])for(const inverted of [false,true]){
+ // A sampled volume has no closed form: its picking is SampledBodyGeometry.raycastWorld (refused below).
+ for(const shape of (Object.keys(SCENE_SHAPE_TABLE) as SceneShapeName[]).filter(name=>name!=='sampled-volume'))for(const inverted of [false,true]){
   const body:Parameters<typeof rigidRayIntervals>[0]={shape,dimensions_m:{x:.3,y:.4,z:shape==='cup'?.03:.25},position_m:{x:.07,y:-.04,z:.11},orientation,fluidBoundary:inverted?'interior':undefined,cuts:[{center_m:{x:0,y:.03,z:0},halfExtents_m:{x:.08,y:.04,z:.35},orientation:{w:Math.cos(.3),x:0,y:0,z:Math.sin(.3)}}]};
   for(let ray=0;ray<45;ray++){
    const origin={x:random()-.5,y:random()-.5,z:random()-.5},direction={x:random()*2-1,y:random()*2-1,z:random()*2-1},intervals=rigidRayIntervals(body,origin,direction,[-1,1]);
@@ -43,6 +44,10 @@ test('all shape intervals agree with authoritative distance membership under rot
    }
   }
  }
+});
+
+test('a sampled-volume body refuses closed-form intervals and names its picking path',()=>{
+ assert.throws(()=>rigidRayIntervals({...plate,shape:'sampled-volume'},{x:0,y:0,z:0},{x:0,y:1,z:0},[0,1]),/SampledBodyGeometry.raycastWorld/);
 });
 
 test('unknown interval shape fails explicitly',()=>{

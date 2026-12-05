@@ -780,6 +780,7 @@ function sparseScenePrimitiveForRigidBody(body: RigidBodyDescription, ownerId: n
   const center = [body.position_m.x, body.position_m.y, body.position_m.z] as const;
   const orientation = [body.orientation.x, body.orientation.y, body.orientation.z, body.orientation.w] as const;
   const materialId = materialIdForRigidBody(body);
+  if (body.shape === "sampled-volume") throw new Error(`Body ${body.id}: a sampled-volume body has no sparse-scene primitive; it must move (the rigid rasters draw it)`);
   if(body.shape === "rounded-plate")return {kind:"field-program",center,orientation,materialId,ownerId,
     envelopeRadii:[body.dimensions_m.x+body.dimensions_m.y,body.dimensions_m.y,body.dimensions_m.z+body.dimensions_m.y],
     program:{result:0,boxCuts:body.cuts,ops:[{op:"rounded-box",out:0,parameters:{a:body.dimensions_m.x,b:0,c:body.dimensions_m.z,d:body.dimensions_m.y}}]}};

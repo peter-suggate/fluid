@@ -1,5 +1,6 @@
 import { workshopMaterials } from "./workshop-materials";
-import { ROUNDED_PLATE_RENDER_TAG } from "./rigid-cut-render";
+import { ROUNDED_PLATE_RENDER_TAG, SAMPLED_VOLUME_RENDER_TAG } from "./rigid-cut-render";
+import { sampledBodySlot, sampledBodySlots } from "./sampled-body";
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
 import { RIGID_MOTOR_FLOATS, rigidMotorWGSL, rigidControlOwnerId, rigidMotorStrength, updateRigidMotorDrive, type RigidMotorDrive } from "./rigid-motor";
 import { rigidAppearanceSkin } from "./rigid-appearance";
@@ -8,7 +9,7 @@ import type { RigidBodyDescription, SceneDescription } from "./model";
 import { rigidAssemblyContactWGSL, rigidAssemblySolidWGSL, rigidAxleLanes, rigidContactTableHeader, rigidContactTableLayout, rigidContactTableThreads, rigidContactTableWGSL, RIGID_CONTACT_ITERATIONS, RIGID_MOTOR_AXLE_FLOAT, RIGID_TABLE_WORKGROUP, type RigidAssemblySolidLayout } from "./rigid-assembly-contact";
 import type { SolidOccupancyMaskWalls } from "./solid-occupancy-mask";
 import type { Quaternion, Vec3 } from "./model";
-import { boundingRadius, primitiveVolume, quaternionInverseRotate, quaternionRotate, type RigidBodyState } from "./rigid-body";
+import { boundingRadius, primitiveVolume, quaternionInverseRotate, quaternionRotate, rigidSampledGeometry, type RigidBodyState } from "./rigid-body";
 import { SVO_PRIMITIVE_MOTION_STRIDE_BYTES, svoPrimitiveMotionWGSL } from "../svo/features/scene-publication/svo-primitive-motion";
 import { sceneHasTerrain } from "./terrain";
 import {
@@ -72,7 +73,10 @@ export const GPU_RIGID_STATE_FLOATS = 32;
  * (`stepRigidMirror`) starts from exactly the record the GPU receives.
  */
 export function rigidStateRecord(body: RigidBodyState, rho: number, selection: number): number[] {
-  const d = body.description.dimensions_m, q = body.orientation, shape = sceneShapeCode(body.description.shape);
+  // A sampled-volume body packs its geometry's slot in d.x: the solver's support/bounding/volume arms, the brick
+  // engine's distance grid and the raster's bricks are all keyed by it (lib/core/sampled-body.ts).
+  const d = body.description.shape === "sampled-volume" ? { x: sampledBodySlot(body.description.sampledVolume!), y: 0, z: 0 } : body.description.dimensions_m;
+  const q = body.orientation, shape = sceneShapeCode(body.description.shape);
   // Same reason as the palette: this was a hand-rolled ternary chain that
   // fell through to the capsule's radius for anything it did not name, so a
   // cup was packed with a bounding sphere it does not have.
@@ -285,7 +289,9 @@ const rigidPlaneContactWGSL = /* wgsl */ `
 fn planeContact(body: ptr<function,RigidBody>, normal: vec3f, offset: f32) {
   let rho=max(params.step.y,1e-9); let inverseMass=(*body).inverseMassInertia.x/rho;
   if(inverseMass<=0.0){return;}
-  let radius=supportRadius(*body,normal); let penetration=offset-(dot(normal,(*body).positionShape.xyz)-radius);
+  // The body's reach into the plane: its support against the normal (every closed-form shape is symmetric, so this
+  // was also support(normal); a sampled hull is not: its masts are not its keel).
+  let radius=supportRadius(*body,-normal); let penetration=offset-(dot(normal,(*body).positionShape.xyz)-radius);
   if(penetration<=0.0){return;}
   resolveStaticContact(body,normal,penetration,radius);
 }
@@ -620,7 +626,7 @@ fn publish(index: u32) {
   let skin=motors[index].renderHalfShape;
   let half=select(rigidShapeRenderHalf(shape,body.dimensions.xyz),skin.xyz,skin.w>0.0);
   let color=select(select(rigidShapePalette(shape),skin.xyz,motors[index].timing.w>0.5),vec3f(.044,.048,.054),motors[index].timing.z>0.5);
-  renderBodies[index]=RenderBody(vec4f(body.positionShape.xyz,select(body.dimensions.w,length(half),skin.w>0.0)),vec4f(half,select(select(f32(shape),${ROUNDED_PLATE_RENDER_TAG}.0,shape==5),skin.w,skin.w>0.0)),body.orientation,vec4f(color,body.material.w));
+  renderBodies[index]=RenderBody(vec4f(body.positionShape.xyz,select(body.dimensions.w,length(half),skin.w>0.0)),vec4f(half,select(select(select(f32(shape),${ROUNDED_PLATE_RENDER_TAG}.0,shape==5),${SAMPLED_VOLUME_RENDER_TAG}.0,shape==6),skin.w,skin.w>0.0)),body.orientation,vec4f(color,body.material.w));
 }
 fn motionQuaternionXyzw(qWxyz:vec4f)->vec4f{return vec4f(qWxyz.yzw,qWxyz.x);}
 fn motionTransformMatches(record:SvoPrimitiveMotionRecord,body:RigidBody)->bool{
@@ -924,6 +930,7 @@ export class WebGPURigidBodySystem {
   private pickPipeline!: GPUComputePipeline;
   private pickBindGroup!: GPUBindGroup;
   private shaderModule?: GPUShaderModule;
+  private compiledSampledSlots?: number;
   private readonly pipelinesDeferred: boolean;
   private readonly pickParamsBuffer: GPUBuffer;
   private readonly pickResultBuffer: GPUBuffer;
@@ -977,6 +984,8 @@ export class WebGPURigidBodySystem {
     if (!this.terrainTexture && !this.solidWorldCollisionSource) {
       throw new Error("Rigid-body static contact requires terrain or SolidWorld occupancy");
     }
+    // The sampled-volume arms are emitted for the geometries registered now; a later one is refused at upload.
+    this.compiledSampledSlots ??= sampledBodySlots().length;
     this.shaderModule ??= this.device.createShaderModule({
       label: "GPU resident rigid-body solver",
       code: gpuRigidBodyShaderSource(this.terrainTexture !== undefined,
@@ -1233,14 +1242,20 @@ export class WebGPURigidBodySystem {
       const rho = this.scene.fluid.density_kg_m3;
       // The render-only selection lane uses -1 for invisible collision bodies.
       const selection = body.description.renderHidden ? -1 : this.selectionOwners[index] === this.selectedIndex ? 1 : 0;
+      const sampled = body.description.shape === "sampled-volume" ? rigidSampledGeometry(body.description) : undefined;
+      if (sampled && this.compiledSampledSlots !== undefined && sampledBodySlot(body.description.sampledVolume!) >= this.compiledSampledSlots)
+        throw new Error(`Body ${body.description.id}: its sampled geometry was registered after the rigid solver was compiled`);
       state.set(rigidStateRecord(body, rho, selection),o);
       stateWords[o+29]=nextMotionGenerations[index];
-      const half = sceneShapeRenderHalfExtent_m(body.description.shape, d);
+      const half = sampled ? sampled.renderHalfExtent_m : sceneShapeRenderHalfExtent_m(body.description.shape, d);
       const skin=rigidAppearanceSkin(body.description), renderHalf=skin?.half??half;
-      render.set([body.position_m.x,body.position_m.y,body.position_m.z,skin?.radius??state[o+7],renderHalf[0],renderHalf[1],renderHalf[2],skin?.shape??(body.description.shape==="rounded-plate"?ROUNDED_PLATE_RENDER_TAG:shape),q.w,q.x,q.y,q.z,...(body.description.launcher ? [.044,.048,.054] : body.description.finish ? workshopMaterials[body.description.finish].color : palette[shape]),selection],index*GPU_RIGID_RENDER_FLOATS);
-      const volume = primitiveVolume(body.description.shape, body.description.dimensions_m);
+      render.set([body.position_m.x,body.position_m.y,body.position_m.z,skin?.radius??state[o+7],renderHalf[0],renderHalf[1],renderHalf[2],skin?.shape??(body.description.shape==="rounded-plate"?ROUNDED_PLATE_RENDER_TAG:sampled?SAMPLED_VOLUME_RENDER_TAG:shape),q.w,q.x,q.y,q.z,...(body.description.launcher ? [.044,.048,.054] : body.description.finish ? workshopMaterials[body.description.finish].color : palette[shape]),selection],index*GPU_RIGID_RENDER_FLOATS);
+      const volume = sampled ? sampled.envelopeVolume_m3 : primitiveVolume(body.description.shape, body.description.dimensions_m);
       const waterline = this.scene.container.fillFraction * this.scene.container.height_m;
-      if (body.description.shape === "sphere") {
+      if (sampled) {
+        // The envelope below the still water at this height (exact for an upright or yawed hull; an estimate otherwise).
+        immersed[index] = sampled.envelopeVolumeBelow(waterline - body.position_m.y);
+      } else if (body.description.shape === "sphere") {
         const radius = body.description.dimensions_m.x;
         const cap = Math.max(0, Math.min(2 * radius,
           waterline - (body.position_m.y - radius)));

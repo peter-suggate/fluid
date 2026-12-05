@@ -16,7 +16,7 @@ import {
   type EditorFrame,
 } from "./editor-entity";
 import type { EditorAxis } from "./editor-axis-constraint";
-import { boundingRadius } from "./rigid-body";
+import { boundingRadius, rigidSampledGeometry } from "./rigid-body";
 import { rigidControlOwnerId, rigidMotorChannels, rigidMotorStrength, rigidMotorStrengthPatch } from "./rigid-motor";
 import { rigidAppearanceSkin } from "./rigid-appearance";
 import type { RigidBodyDescription, RigidShape, SceneDescription, Vec3 } from "./model";
@@ -55,6 +55,8 @@ const SHAPE_EXTENTS: Readonly<Record<RigidShape, {
   dimensions: (half: Vec3, previous: Vec3) => Vec3;
   links?: readonly (readonly EditorAxis[])[];
 }>> = Object.freeze({
+  // A sampled volume's extent is its geometry's (rigidBodyBox), not an editable dimension: resizing refuses.
+  "sampled-volume": {half:()=>{throw new Error("A sampled-volume body is not resized by its dimensions");},dimensions:()=>{throw new Error("A sampled-volume body is not resized by its dimensions");}},
   "rounded-plate": {half:d=>({x:d.x+d.y,y:d.y,z:d.z+d.y}),dimensions:half=>({x:Math.max(1e-8,half.x-half.y),y:half.y,z:Math.max(1e-8,half.z-half.y)})},
   sphere: {
     half: (d) => ({ x: d.x, y: d.x, z: d.x }),
@@ -103,7 +105,9 @@ const SHAPE_EXTENTS: Readonly<Record<RigidShape, {
 
 /** The body's own bounding box, centred on its origin. */
 export function rigidBodyBox(description: RigidBodyDescription): BoxExtent {
-  const half = SHAPE_EXTENTS[description.shape].half(description.dimensions_m);
+  const half = description.shape === "sampled-volume"
+    ? (([x, y, z]) => ({ x, y, z }))(rigidSampledGeometry(description).renderHalfExtent_m)
+    : SHAPE_EXTENTS[description.shape].half(description.dimensions_m);
   return { min: { x: -half.x, y: -half.y, z: -half.z }, max: { x: half.x, y: half.y, z: half.z } };
 }
 

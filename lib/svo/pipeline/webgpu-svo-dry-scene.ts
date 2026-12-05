@@ -6421,7 +6421,17 @@ export class SparseVoxelDrySceneRenderer {
   }
 
   setRigidSurfaceBodies(bodies:readonly RigidBodyDescription[]):void{
+    const view=this.rigidCutAtlas.view;
     if(this.rigidCutAtlas.setBodies(bodies)){
+      if(this.rigidCutAtlas.view!==view){
+        // A sampled geometry registered after the atlas was made remade its texture: every bind group holding the old
+        // view (binding 15) is rebuilt.
+        if(this.rasterRigidInputBindGroup&&this.rasterRigidInputLayout)this.rasterRigidInputBindGroup=this.device.createBindGroup({
+          label:"Sparse voxel raster-rigid live input binding",layout:this.rasterRigidInputLayout,entries:[
+            {binding:0,resource:{buffer:this.uniformBuffer}},{binding:1,resource:{buffer:this.bodyBuffer}},
+            {binding:14,resource:{buffer:this.rigidMotionUniformBuffer}},{binding:15,resource:this.rigidCutAtlas.view}]});
+        this.rebuild();
+      }
       this.dryFrameReuse.invalidate();this.rasterAo?.invalidateVisibility();this.rasterAo?.invalidateNativeGeometry();
       this.invalidateVoxelLightCache();this.worldGiCacheDirty=true;this.visibilityViewRevision++;this.pickingFrameToken++;
     }

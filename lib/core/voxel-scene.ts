@@ -21,6 +21,8 @@ export const VOXEL_MATERIAL_IDS = {
   "rounded-plate":22,
   marble: 23,
   obsidian: 24,
+  /** A sampled-volume body (the galleon) is drawn in teak until its asset's per-node materials reach the rigid raster. */
+  "sampled-volume": 31,
   ...Object.fromEntries(Object.entries(workshopMaterials).map(([key, value]) => [key, value.id])) as Record<WorkshopMaterial, number>,
 } as const;
 

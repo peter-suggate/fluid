@@ -74,6 +74,7 @@ const ICONS = {
   capsule: Pill,
   cup: Beaker,
   "rounded-plate": Square,
+  "sampled-volume": Square,
   ellipsoid: Egg,
   pipeline: Workflow,
   "render-pipeline": Aperture,

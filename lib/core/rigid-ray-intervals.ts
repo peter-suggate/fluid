@@ -59,6 +59,7 @@ function shapeIntervals(shape:SceneShapeName,dimensions:Vec3,o:Triple,d:Triple):
    parts.push(box(o,d,[dim[0],dim[1],dim[2]]));
    for(const side of [-1,1]){parts.push(cylinder(shift(o,2,side*dim[2]),d,dim[1],dim[0],0));parts.push(cylinder(shift(o,0,side*dim[0]),d,dim[1],dim[2],2));}
    for(const sx of [-1,1])for(const sz of [-1,1])parts.push(ball(shift(shift(o,0,sx*dim[0]),2,sz*dim[2]),d,dim[1]));break;
+  case 'sampled-volume':throw new Error('A sampled-volume body has no closed-form ray intervals: pick it through SampledBodyGeometry.raycastWorld');
   default:throw new Error(`Unsupported interval shape: ${String(shape)}`);
  }
  return unionRayIntervals(parts.filter((v):v is RayInterval=>v!==null));

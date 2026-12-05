@@ -1,6 +1,7 @@
 import type { MeshVolume } from "./imported-assets/mesh-volume";
 import type { Quaternion, Vec3 } from "./model";
 import { applySolidBoxCuts, validateSolidBoxCuts, type SolidBoxCut } from "./solid-cuts";
+import { convexHullVertices, type HullPoint } from "./convex-hull";
 
 /**
  * A rigid body whose geometry is a sampled volume (an FVX narrow-band signed distance asset) in the body frame,
@@ -63,6 +64,9 @@ export function sampledBodyKey(spec: SampledBodySpec): string {
 }
 
 const geometries = new Map<string, SampledBodyGeometry>();
+/** Registration order: a geometry's slot, the stable index every GPU table (the solver's support map, the fluid's
+ * distance grid, the raster's bricks) keys it by. A slot is never reused while the process lives. */
+const slots: SampledBodyGeometry[] = [];
 /** The loaded geometry of a spec. A spec whose asset was never loaded fails here, never as an empty body. */
 export function sampledBodyGeometry(spec: SampledBodySpec): SampledBodyGeometry {
   validateSampledBodySpec(spec);
@@ -71,8 +75,15 @@ export function sampledBodyGeometry(spec: SampledBodySpec): SampledBodyGeometry 
   return geometry;
 }
 export function registerSampledBodyGeometry(geometry: SampledBodyGeometry): SampledBodyGeometry {
-  geometries.set(sampledBodyKey(geometry.spec), geometry); return geometry;
+  const key = sampledBodyKey(geometry.spec), existing = geometries.get(key);
+  if (existing) return existing;
+  geometries.set(key, geometry); slots.push(geometry); return geometry;
 }
+export function sampledBodyGeometryReady(spec: SampledBodySpec): boolean { return geometries.has(sampledBodyKey(spec)); }
+/** Every registered geometry, by slot. A GPU program compiled now addresses exactly these. */
+export function sampledBodySlots(): readonly SampledBodyGeometry[] { return slots; }
+/** The GPU slot of a spec's registered geometry (throws when it is not loaded). */
+export function sampledBodySlot(spec: SampledBodySpec): number { return slots.indexOf(sampledBodyGeometry(spec)); }
 
 /** Squared Euclidean distance transform along one line (Felzenszwalb & Huttenlocher 2012). */
 function edt1(f: Float64Array, n: number, d: Float64Array, v: Int32Array, z: Float64Array) {
@@ -132,6 +143,9 @@ export class SampledBodyGeometry {
   private readonly assetCell: number;
   private readonly assetDims: V3;
   private readonly band: number;
+  private supportCache?: { points: Float32Array; pad: number; bounding: number; renderHalf: V3 };
+  private fluidCache?: Float32Array;
+  private skipCache?: Float32Array;
 
   constructor(spec: SampledBodySpec, volume: Pick<MeshVolume, "header" | "bricks">) {
     validateSampledBodySpec(spec);
@@ -267,6 +281,7 @@ export class SampledBodyGeometry {
    * inside hits at t = 0.
    */
   raycast(origin: Vec3, direction: Vec3, maximum_m = Infinity, cuts?: readonly SolidBoxCut[], field: SampledBodyField = "surface"): SampledBodyHit | null {
+    if (field === "surface") return this.surfaceRaycast(origin, direction, maximum_m, cuts);
     const f = this.field(field, cuts);
     const b = this.bounds;
     let t0 = 0, t1 = maximum_m;
@@ -384,5 +399,129 @@ export class SampledBodyGeometry {
         density_kg_m3: density_kg_m3 * mass / (8 * half.x * half.y * half.z) });
     }
     return boxes;
+  }
+
+  // ---- the GPU tables -----------------------------------------------------
+
+  /** The body's cells: within a half diagonal of the collision body (so every point of the surface and the shell lies
+   * in one), by envelope-grid index. */
+  private bodyAt(i: number): number { return Math.min(this.visibleAt[i]!, Math.max(this.envelopeAt[i]!, -this.envelopeAt[i]! - this.spec.shell_m)); }
+  private support() {
+    if (this.supportCache) return this.supportCache;
+    const g = this.cell_m, n = this.cells, o = this.offset_m, pad = SQRT3_2 * g;
+    // A vertex of the convex hull is the least or the greatest x of its own row (anything between is a convex
+    // combination of the two), so the rows' extremes carry the hull exactly.
+    const candidates: HullPoint[] = [];
+    for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) {
+      let lo = -1, hi = -1;
+      for (let x = 0, i = n[0] * (j + n[1] * k); x < n[0]; x++, i++) if (this.bodyAt(i) < pad) { if (lo < 0) lo = x; hi = x; }
+      if (lo < 0) continue;
+      const y = this.gridOrigin[1] + (j + 0.5) * g - o.y, z = this.gridOrigin[2] + (k + 0.5) * g - o.z;
+      for (const x of lo === hi ? [lo] : [lo, hi]) candidates.push([this.gridOrigin[0] + (x + 0.5) * g - o.x, y, z]);
+    }
+    const hull = convexHullVertices(candidates).map(p => p.map(Math.fround) as unknown as HullPoint);
+    const points = new Float32Array(hull.flat());
+    let bounding = 0; const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity];
+    for (const p of hull) { bounding = Math.max(bounding, Math.hypot(...p)); for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a]!); hi[a] = Math.max(hi[a], p[a]!); } }
+    const renderHalf = [0, 1, 2].map(a => Math.fround(Math.max(-lo[a]!, hi[a]!) + pad)) as V3;
+    return this.supportCache = { points, pad: Math.fround(pad), bounding: Math.fround((bounding + pad) * (1 + 1e-6)), renderHalf };
+  }
+  /** The convex hull of the body's cells (body frame, f32-rounded xyz triples): with `supportPad_m`, its support map. */
+  get supportPoints(): Float32Array { return this.support().points; }
+  /** What every support point stands for: its cell's half diagonal. */
+  get supportPad_m(): number { return this.support().pad; }
+  /** The collision support map along a unit body-frame direction: every point of the body lies within it. */
+  supportRadius(local: Vec3): number {
+    const { points, pad } = this.support();
+    let best = -Infinity;
+    for (let i = 0; i < points.length; i += 3) best = Math.max(best, points[i]! * local.x + points[i + 1]! * local.y + points[i + 2]! * local.z);
+    return best + pad;
+  }
+  private envelopeCache?: number;
+  /** The intact envelope's volume (what the hull displaces fully submerged). */
+  get envelopeVolume_m3(): number { return this.envelopeCache ??= this.envelopeVolumeBelow(Infinity); }
+  /** Rotation-invariant radius about the body origin. */
+  get boundingRadius_m(): number { return this.support().bounding; }
+  /** Half-extents about the origin of the box holding the whole body (the raster's proxy). */
+  get renderHalfExtent_m(): readonly [number, number, number] { return this.support().renderHalf; }
+
+  /**
+   * The fluid's grid: the collision body's distance at every envelope-grid cell centre, a conservative lower bound
+   * past the asset's narrow band. The asset stores distance only within `band` of its surface (it reads +band beyond),
+   * so far cells would all read as next to the body and every fluid tile near it; past a half diagonal, a cell takes the
+   * larger of that and its distance to the nearest near cell less a half diagonal (every surface point lies in a near
+   * cell). 1-Lipschitz up to the trilinear's own error, never over the true distance, so tile skips stay safe.
+   */
+  fluidGrid(): Float32Array {
+    if (this.fluidCache) return this.fluidCache;
+    const g = this.cell_m, n = this.cells, count = n[0] * n[1] * n[2], near = SQRT3_2 * g;
+    const out = new Float32Array(count), feature = new Uint8Array(count);
+    for (let i = 0; i < count; i++) { out[i] = this.bodyAt(i); if (out[i]! < near) feature[i] = 1; }
+    const squared = squaredDistanceTransform(feature, n);
+    for (let i = 0; i < count; i++) if (!feature[i]) out[i] = Math.max(out[i]!, (Math.sqrt(squared[i]!) - SQRT3_2) * g);
+    return this.fluidCache = out;
+  }
+  /** The fluid's distance at a body point, exactly as the GPU samples it: trilinear over `fluidGrid`, minus the cuts. */
+  fluidDistance(p: Vec3, cuts?: readonly SolidBoxCut[]): number {
+    const o = this.offset_m;
+    return applySolidBoxCuts(this.gridSample(this.fluidGrid(), p.x + o.x, p.y + o.y, p.z + o.z), cuts, p);
+  }
+  /** Where the envelope grid sits: asset-scaled metres of cell 0's corner. */
+  get gridOrigin_m(): readonly [number, number, number] { return this.gridOrigin; }
+
+  /** The asset's bricks, for the raster: the dense index (-1 empty) and per-brick nodes (excluded materials masked). */
+  get assetBricks(): { readonly index: Int32Array; readonly dims: readonly [number, number, number]; readonly nodes: readonly Float32Array[];
+    readonly origin: readonly [number, number, number]; readonly cell: number; readonly band: number } {
+    return { index: this.brickIndex, dims: this.brickDims, nodes: this.nodes, origin: this.assetOrigin, cell: this.assetCell, band: this.band };
+  }
+  /** Per brick: a lower bound on the distance (body metres) from anywhere in an empty brick to any non-empty one. */
+  brickSkip(): Float32Array {
+    if (this.skipCache) return this.skipCache;
+    const n = this.brickDims, feature = Uint8Array.from(this.brickIndex, b => b >= 0 ? 1 : 0);
+    const squared = squaredDistanceTransform(feature, n), edge = 8 * this.assetCell * this.spec.scale;
+    return this.skipCache = Float32Array.from(squared, (d2, i) => feature[i] ? 0 : Math.max(0, (Math.sqrt(d2) - Math.sqrt(3)) * edge));
+  }
+  /**
+   * The visible surface along a body-frame ray, the raster's algorithm (its GPU twin is `sampledSurfaceHit`): clipped
+   * to the asset's box, empty bricks are crossed in one step (to the brick's far face, or further by its skip
+   * distance), occupied ones sphere traced with a floor of a fifth of an asset cell, the crossing bisected.
+   */
+  private surfaceRaycast(origin: Vec3, direction: Vec3, maximum_m: number, cuts?: readonly SolidBoxCut[]): SampledBodyHit | null {
+    const s = this.spec.scale, o = this.offset_m, E = this.assetCell * s, B = 8 * E, D = this.assetDims, bd = this.brickDims;
+    const lo = [this.assetOrigin[0] * s - o.x, this.assetOrigin[1] * s - o.y, this.assetOrigin[2] * s - o.z];
+    const O = [origin.x, origin.y, origin.z], R = [direction.x, direction.y, direction.z];
+    let t0 = 0, t1 = maximum_m;
+    for (let a = 0; a < 3; a++) {
+      const hi = lo[a]! + D[a]! * E;
+      if (Math.abs(R[a]!) < 1e-15) { if (O[a]! < lo[a]! || O[a]! > hi) return null; continue; }
+      let ta = (lo[a]! - O[a]!) / R[a]!, tb = (hi - O[a]!) / R[a]!; if (ta > tb) [ta, tb] = [tb, ta];
+      t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+    }
+    if (!(t0 <= t1)) return null;
+    const at = (t: number): Vec3 => ({ x: O[0]! + R[0]! * t, y: O[1]! + R[1]! * t, z: O[2]! + R[2]! * t });
+    const f = (t: number) => this.surfaceDistance(at(t), cuts), skip = this.brickSkip();
+    const floor = 0.2 * E;
+    const hit = (a: number, c: number): SampledBodyHit => {
+      for (let i = 0; i < 30; i++) { const m = 0.5 * (a + c); if (f(m) <= 0) c = m; else a = m; }
+      return { t: c, point: at(c), normal: this.normal(at(c), cuts, "surface") };
+    };
+    let t = t0, d = f(t);
+    if (d <= 0) return { t, point: at(t), normal: this.normal(at(t), cuts, "surface") };
+    while (t < t1) {
+      const b = [0, 1, 2].map(a => Math.min(Math.max(Math.floor((O[a]! + R[a]! * t - lo[a]!) / B), 0), bd[a]! - 1));
+      const brick = b[0]! + bd[0] * (b[1]! + bd[1] * b[2]!);
+      let next: number;
+      if (this.brickIndex[brick]! < 0) {
+        let exit = Infinity;
+        for (let a = 0; a < 3; a++) if (Math.abs(R[a]!) >= 1e-15) exit = Math.min(exit, (lo[a]! + (b[a]! + (R[a]! > 0 ? 1 : 0)) * B - O[a]!) / R[a]!);
+        next = Math.max(exit, t + skip[brick]!) + 1e-4 * E;
+      } else next = t + Math.max(0.8 * d, floor);
+      next = Math.min(t1, next);
+      const dn = f(next);
+      if (dn <= 0) return hit(t, next);
+      if (next >= t1) break;
+      t = next; d = dn;
+    }
+    return null;
   }
 }

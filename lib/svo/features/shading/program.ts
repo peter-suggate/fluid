@@ -1,4 +1,4 @@
-import {rigidCutRenderWGSL} from '../../../core/rigid-cut-render';
+import {rigidCutRenderWGSL,SAMPLED_VOLUME_RENDER_TAG} from '../../../core/rigid-cut-render';
 import { GPU_RIGID_BODY_CAPACITY } from "../../../core/rigid-capacity";
 import { svoSculptPlanarWGSL } from "../scene-publication/svo-sculpt-planar";
 import { seaweedShaderLibrary } from "../../../core/seaweed-render";
@@ -4691,6 +4691,7 @@ fn bodyHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->DryHit {
     let cup=cupSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,body.halfSizeShape.y,bodyIndex);t=select(DRY_MISS,cup.t,cup.t<1e19);normal=cup.normal;
   }
   else if(shape==10){let plate=roundedPlateSurfaceHit(localOrigin,localDirection,body.halfSizeShape.xyz,bodyIndex);t=select(DRY_MISS,plate.t,plate.t<1e19);normal=plate.normal;}
+  else if(shape==${SAMPLED_VOLUME_RENDER_TAG}){let sampled=sampledSurfaceHit(localOrigin,localDirection,bodyIndex,1e20);t=select(DRY_MISS,sampled.t,sampled.t<1e19&&sampled.t>1e-4);normal=sampled.normal;}
   else if(shape==5){let robot=bubHit(localOrigin,localDirection,body.halfSizeShape.xyz);t=select(DRY_MISS,robot.t,robot.t<1e19);normal=robot.normal;}
   else if(shape==0&&rigidSurfaceCutCount(bodyIndex)>0u){let sphere=cutSphereSurfaceHit(localOrigin,localDirection,body.halfSizeShape.x,bodyIndex);t=select(DRY_MISS,sphere.t,sphere.t<1e19);normal=sphere.normal;}
   else if(shape==1&&rigidSurfaceCutCount(bodyIndex)>0u){let box=cutBoxSurfaceHit(localOrigin,localDirection,body.halfSizeShape.xyz,bodyIndex);t=select(DRY_MISS,box.t,box.t<1e19);normal=box.normal;}
@@ -5544,7 +5545,7 @@ const DRY_SURFACE_REGION_NONE:u32=0xffffffffu;
 struct DrySurfaceMaterial{baseColor:vec3f,roughness:f32,emissive:vec3f,metallic:f32,specularF0:vec3f,specularWeight:f32,regionId:u32,variationFlags:u32,valid:u32,_padding:u32,normal:vec3f}
 fn dryInvalidSurfaceMaterial()->DrySurfaceMaterial{return DrySurfaceMaterial(vec3f(0.0),1.0,vec3f(0.0),0.0,vec3f(0.04),0.0,DRY_SURFACE_REGION_NONE,0u,0u,0u,vec3f(0));}
 fn dryBodyPbrMaterialId(body:BodyGPU)->u32{
-  let shape=i32(round(body.halfSizeShape.w));if(shape==10){return ${VOXEL_MATERIAL_IDS["rounded-plate"]}u;}if(shape==0){return ${VOXEL_MATERIAL_IDS.sphere}u;}if(shape==1){return ${VOXEL_MATERIAL_IDS.box}u;}if(shape==2){return ${VOXEL_MATERIAL_IDS.capsule}u;}return ${VOXEL_MATERIAL_IDS.cylinder}u;
+  let shape=i32(round(body.halfSizeShape.w));if(shape==10){return ${VOXEL_MATERIAL_IDS["rounded-plate"]}u;}if(shape==${SAMPLED_VOLUME_RENDER_TAG}){return ${VOXEL_MATERIAL_IDS["sampled-volume"]}u;}if(shape==0){return ${VOXEL_MATERIAL_IDS.sphere}u;}if(shape==1){return ${VOXEL_MATERIAL_IDS.box}u;}if(shape==2){return ${VOXEL_MATERIAL_IDS.capsule}u;}return ${VOXEL_MATERIAL_IDS.cylinder}u;
 }
 fn dryResolvedMaterialId(hit:DryHit)->u32{
   if((hit.materialId&0x80000000u)!=0u){let i=hit.materialId&0x7fffffffu;let finish=u32(textureLoad(rigidSurfaceCuts,vec2i(i32(i),0),0).z);if(finish>0u){return finish;}if(i32(round(bodies[i].halfSizeShape.w))==4){return ${VOXEL_MATERIAL_IDS.cup}u;}return dryBodyPbrMaterialId(bodies[i]);}

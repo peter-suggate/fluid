@@ -240,6 +240,7 @@ export const UNIFORM_MIXED_SOLID_ALL_FEATURES:UniformMixedSolidFeatures=Object.f
 /** What a scene's content needs: plate integration only with a rounded plate
  * (the only shape that takes local cuts). */
 export function uniformMixedSolidSceneFeatures(scene:{readonly rigidBodies:readonly Pick<RigidBodyDescription,"shape"|"cuts">[]}):UniformMixedSolidFeatures{
+ const sampled=scene.rigidBodies.find(b=>b.shape==="sampled-volume");if(sampled)throw new Error(`A sampled-volume body needs the brick engine (the uniform engine cannot read its geometry's field)`);
  return {plates:scene.rigidBodies.some(b=>b.shape==="rounded-plate"||(b.cuts?.length??0)>0)};
 }
 export interface UniformMixedSolidResources {
@@ -458,6 +459,8 @@ export class UniformMixedSolid {
  setBodyCuts(bodies:readonly RigidBodyDescription[]):boolean{
   const signed=this.bodyCutsSigned;
   if(bodies.length===signed.length&&bodies.every((b,i)=>b===signed[i]))return false;
+  // The uniform engine's shape ladders have no sampled-volume field (its arm reads as absent): the brick engine carries it.
+  const sampled=bodies.find(b=>b.shape==="sampled-volume");if(sampled)throw new Error(`Rigid body ${sampled.id}: a sampled-volume body needs the brick engine (the uniform engine cannot read its geometry's field)`);
   if(!this.features.plates){const plate=bodies.find(b=>b.shape==="rounded-plate"||(b.cuts?.length??0)>0);if(plate)throw new Error(`Rigid body ${plate.id}: rounded plates and body cuts need the plate integration, which this scene's solid library was compiled without (no rounded plate at construction)`);}
   const key=JSON.stringify(bodies.map(b=>[b.id,b.cuts??[]])),changed=key!==this.bodyCutsKey;
   if(changed){
