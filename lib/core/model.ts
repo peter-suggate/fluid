@@ -84,7 +84,9 @@ export interface RigidBodyDescription {
   kinematic?: boolean;
   /** Reusable simulated shot. Its authored position is the muzzle in world metres. */
   launcher?: { start_s: number; period_s: number; velocity_m_s: Vec3; cutRadius_m: number };
-  /** Exact local cuts, currently supported for static rounded plates. */
+  /** Exact body-local cuts: boxes (static or free, e.g. a hull and its hold),
+   * static rounded plates, and static spheres in dry scenes. A cut box's mass
+   * properties exclude its cuts (cut-mass.ts). */
   cuts?: readonly SolidBoxCut[];
   /** Motor-driven static body; the fluid receives its moving boundary velocity. */
   prescribedMotion?: PrescribedOrbitMotion;
@@ -1085,7 +1087,7 @@ export function validateScene(scene: SceneDescription): string[] {
           || body.shape !== "sphere" || !body.kinematic || body.motion !== "static" || body.poseTrack || body.prescribedMotion
           || body.motorAttachment || scene.interaction?.entities.length) errors.push(`Invalid projectile launcher on ${body.id}`);
       }
-      if(body.cuts){try{validateSolidBoxCuts(body.cuts);}catch(e){errors.push(String(e));}if(body.motion!=='static'||!(body.shape==='rounded-plate'||body.shape==='sphere'&&scene.systems?.fluid===false))errors.push('Solid cuts currently require static or prescribed rounded plates, or such spheres in a dry scene');}
+      if(body.cuts){try{validateSolidBoxCuts(body.cuts);}catch(e){errors.push(String(e));}if(!(body.shape==='box'&&!body.motorAttachment&&body.fluidBoundary===undefined&&!body.appearance)&&(body.motion!=='static'||!(body.shape==='rounded-plate'||body.shape==='sphere'&&scene.systems?.fluid===false)))errors.push('Solid cuts currently require boxes, static or prescribed rounded plates, or such spheres in a dry scene');}
       if (body.springHingeZ) {
         const h = body.springHingeZ;
         if (body.motion !== "dynamic" || body.motorAttachment || body.poseTrack || body.prescribedMotion

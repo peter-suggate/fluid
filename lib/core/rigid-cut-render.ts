@@ -122,6 +122,40 @@ fn roundedPlateSurfaceHit(origin:vec3f,direction:vec3f,half:vec3f,bodyIndex:u32)
   }
  }return best;
 }
+// A box minus its body-local cuts (a hull minus its hold and its breaches): the six face rectangles and every cut's
+// planes, each kept only where it lies on the cut solid's surface (intersectCutBox is the CPU oracle).
+fn cutBoxSurfaceDistance(p:vec3f,half:vec3f,bodyIndex:u32)->f32{
+ let q=abs(p)-half;var distance=length(max(q,vec3f(0.0)))+min(max(q.x,max(q.y,q.z)),0.0);
+ let header=textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0);
+ for(var j=0u;j<u32(header.y);j++){let at=i32(u32(header.x)+3u*j);
+  let center=textureLoad(rigidSurfaceCuts,vec2i(at,0),0).xyz;let extent=textureLoad(rigidSurfaceCuts,vec2i(at+1,0),0).xyz;let rotation=textureLoad(rigidSurfaceCuts,vec2i(at+2,0),0);
+  distance=max(distance,-rigidSurfaceBoxCutDistance(p,center,extent,rotation));
+ }return distance;
+}
+fn cutBoxSurfaceCandidate(origin:vec3f,direction:vec3f,half:vec3f,bodyIndex:u32,t:f32,normal:vec3f,best:RoundedPlateSurfaceHit)->RoundedPlateSurfaceHit{
+ let epsilon=max(2e-8,max(half.x,max(half.y,half.z))*2e-6);
+ if(t<1e-6||t>=best.t){return best;}
+ if(abs(cutBoxSurfaceDistance(origin+t*direction,half,bodyIndex))>epsilon){return best;}
+ return RoundedPlateSurfaceHit(t,normal);
+}
+fn cutBoxSurfaceHit(origin:vec3f,direction:vec3f,half:vec3f,bodyIndex:u32)->RoundedPlateSurfaceHit{
+ var best=RoundedPlateSurfaceHit(1e20,vec3f(0,1,0));let epsilon=max(2e-8,max(half.x,max(half.y,half.z))*2e-6);
+ for(var axis=0u;axis<3u;axis++){if(abs(direction[axis])<1e-12){continue;}
+  for(var side=-1.0;side<=1.0;side+=2.0){let t=(side*half[axis]-origin[axis])/direction[axis];let p=origin+t*direction;
+   if(all(abs(p)<=half+vec3f(epsilon))){var n=vec3f(0);n[axis]=side;best=cutBoxSurfaceCandidate(origin,direction,half,bodyIndex,t,n,best);}
+  }
+ }
+ let header=textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0);
+ for(var j=0u;j<u32(header.y);j++){let at=i32(u32(header.x)+3u*j);
+  let center=textureLoad(rigidSurfaceCuts,vec2i(at,0),0).xyz;let extent=textureLoad(rigidSurfaceCuts,vec2i(at+1,0),0).xyz;let rotation=textureLoad(rigidSurfaceCuts,vec2i(at+2,0),0);let inverse=vec4f(-rotation.xyz,rotation.w);
+  let o=roundedPlateSurfaceRotate(inverse,origin-center);let d=roundedPlateSurfaceRotate(inverse,direction);
+  for(var axis=0u;axis<3u;axis++){if(abs(d[axis])<1e-12){continue;}
+   for(var side=-1.0;side<=1.0;side+=2.0){let t=(side*extent[axis]-o[axis])/d[axis];let p=o+t*d;
+    if(all(abs(p)<=extent+vec3f(epsilon))){var n=vec3f(0);n[axis]=-side;best=cutBoxSurfaceCandidate(origin,direction,half,bodyIndex,t,roundedPlateSurfaceRotate(rotation,n),best);}
+   }
+  }
+ }return best;
+}
 fn rigidSurfaceCutCount(bodyIndex:u32)->u32{return u32(textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).y);}
 // A sphere is the rounded plate with no core (the rectangle shrinks to its
 // centre), so a sphere with local cuts takes the same exact patches and cut

@@ -370,6 +370,7 @@ fn rigidBodyHit(origin:vec3f,direction:vec3f,body:BodyGPU,bodyIndex:u32)->RigidR
   let shape=i32(round(body.halfSizeShape.w));var hit=rigidMiss();
   if(shape==4&&textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).w<0.0){return hit;}
   if(shape==0&&rigidSurfaceCutCount(bodyIndex)>0u){let sphere=cutSphereSurfaceHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6),bodyIndex);hit=RigidRasterHit(sphere.t,sphere.normal,0u,select(0u,1u,sphere.t<1e19));}
+  else if(shape==1&&rigidSurfaceCutCount(bodyIndex)>0u){let box=cutBoxSurfaceHit(localOrigin,localDirection,max(body.halfSizeShape.xyz,vec3f(1e-6)),bodyIndex);hit=RigidRasterHit(box.t,box.normal,0u,select(0u,1u,box.t<1e19));}
   else if(shape==0){hit=rigidSphereHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6));}
   else if(shape==1){hit=rigidBoxHit(localOrigin,localDirection,max(body.halfSizeShape.xyz,vec3f(1e-6)));}
   else if(shape==2){hit=rigidCapsuleHit(localOrigin,localDirection,max(body.halfSizeShape.x,1e-6),max(body.halfSizeShape.y,0.0));}

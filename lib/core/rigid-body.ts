@@ -1,3 +1,4 @@
+import { cutMassProperties } from "./cut-mass";
 import { add, cross, dot, length, normalize, scale, sub } from "./math";
 import type { Quaternion, RigidBodyDescription, RigidShape, SceneDescription, Vec3 } from "./model";
 import { sceneShape } from "./scene-shape";
@@ -81,6 +82,9 @@ export function primitiveVolume(shape: RigidShape, dimensions: Vec3): number {
 
 export function massProperties(body: RigidBodyDescription): MassProperties {
   const { shape, dimensions_m: d, density_kg_m3: density } = body;
+  // Body-local cuts remove material: a hull is a box minus its hold. Bodies
+  // without cuts keep the blessed closed-form arithmetic below.
+  if (body.cuts?.length) return cutMassProperties(shape, d, density, body.cuts);
   const kind = sceneShape(shape);
   const volume = kind.volume_m3(d);
   return {

@@ -15,7 +15,7 @@
  */
 import type { SceneDescription } from "../../core/model";
 import { sceneDamBreakBox } from "../../core/initial-fluid";
-import { fluidLatticePagedCellVolumes, fluidLatticePagedVertexPhi, initialLiquidCellBounds, latticeBoxPageKeys } from "../../core/initial-liquid-lattice";
+import { initialBodyEnvelopeDistance, fluidLatticePagedCellVolumes, fluidLatticePagedVertexPhi, initialLiquidCellBounds, latticeBoxPageKeys } from "../../core/initial-liquid-lattice";
 import { sceneLatticeDimensions } from "../../core/scene-lattice-dimensions";
 import { solidVoxelEditsForScene } from "../../core/scene-lattice";
 import { sceneHasTerrain } from "../../core/terrain";
@@ -24,12 +24,14 @@ import { phiFar } from "./brick-abi";
 import { type BootStatics, type BrickEngineOptions, type BrickInitialPhi, type BrickLiquidBox, type Vec3, bootPhiAt, bootTieredSet, initialPhiPages } from "./brick-engine";
 
 /** Whether the scene's t = 0 liquid is the closed form: a plain dam-break box or tank-fill slab (fillFraction > 0),
- * nothing else, and no closed cell (voxels, terrain, a procedural solid) to bury a vertex. */
+ * nothing else, no closed cell (voxels, terrain, a procedural solid) to bury a vertex, and no cut body whose uncut
+ * primitive displaces the liquid (initialBodyEnvelopeDistance). */
 export function closedFormLiquid(scene: SceneDescription): boolean {
   const f = scene.fluid, c = scene.container;
   return scene.systems?.fluid !== false && !f.initialHeightField && !f.initialBrickSeeds_m?.length && !f.initialLiquidVolumes?.length
     && c.boundary !== "free-space" && c.walls !== "none" && c.fillFraction > 0
-    && solidVoxelEditsForScene(scene).length === 0 && !sceneHasTerrain(scene) && !proceduralSolidField(scene);
+    && solidVoxelEditsForScene(scene).length === 0 && !sceneHasTerrain(scene) && !proceduralSolidField(scene)
+    && !initialBodyEnvelopeDistance(scene);
 }
 
 /** The closed form's box in cells (closedFormLiquid scenes): the dam's box, or the tank's slab, run on through the walls.

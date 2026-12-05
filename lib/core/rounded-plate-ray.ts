@@ -31,3 +31,21 @@ export function intersectRoundedPlate(body:Pick<RigidBodyDescription,'dimensions
 export function intersectCutSphere(body:Pick<RigidBodyDescription,'dimensions_m'|'position_m'|'orientation'|'cuts'>,ray:{readonly origin:Vec3;readonly direction:Vec3},maximum_m=Infinity):RoundedPlateRayHit|null{
  return intersectRoundedPlate({...body,dimensions_m:{x:0,y:body.dimensions_m.x,z:0}},ray,maximum_m);
 }
+/** A box (full extents `dimensions_m`) minus its body-local cuts: the six face
+ * rectangles and every cut's planes, each kept where it lies on the cut
+ * solid's surface, as the GPU's cutBoxSurfaceHit does. */
+export function intersectCutBox(body:Pick<RigidBodyDescription,'dimensions_m'|'position_m'|'orientation'|'cuts'>,ray:{readonly origin:Vec3;readonly direction:Vec3},maximum_m=Infinity):RoundedPlateRayHit|null{
+ const center=body.position_m,origin=xyz(quaternionInverseRotate(body.orientation,{x:ray.origin.x-center.x,y:ray.origin.y-center.y,z:ray.origin.z-center.z})),direction=xyz(quaternionInverseRotate(body.orientation,ray.direction));
+ const half=[body.dimensions_m.x/2,body.dimensions_m.y/2,body.dimensions_m.z/2],epsilon=Math.max(1e-12,Math.max(...half)*1e-9);
+ let best:RoundedPlateRayHit|null=null;
+ const at=(t:number)=>origin.map((v,a)=>v+t*direction[a]!),accept=(t:number,n:readonly number[])=>{
+  if(!Number.isFinite(t)||t<1e-6||t>Math.min(best?.t_m??Infinity,maximum_m))return;
+  const p=at(t),q=p.map((v,a)=>Math.abs(v)-half[a]!),raw=Math.hypot(...q.map(v=>Math.max(v,0)))+Math.min(Math.max(...q),0);
+  if(Math.abs(applySolidBoxCuts(raw,body.cuts,vector(p)))>epsilon)return;
+  best={t_m:t,position_m:{x:ray.origin.x+t*ray.direction.x,y:ray.origin.y+t*ray.direction.y,z:ray.origin.z+t*ray.direction.z},normal:quaternionRotate(body.orientation,vector(n))};
+ };
+ for(let axis=0;axis<3;axis++)if(Math.abs(direction[axis]!)>1e-15)for(const side of[-1,1]){const t=(side*half[axis]!-origin[axis]!)/direction[axis]!,p=at(t);if(p.every((v,i)=>Math.abs(v)<=half[i]!+epsilon)){const n=[0,0,0];n[axis]=side;accept(t,n);}}
+ for(const cut of body.cuts??[]){const o=xyz(quaternionInverseRotate(cut.orientation,{x:origin[0]!-cut.center_m.x,y:origin[1]!-cut.center_m.y,z:origin[2]!-cut.center_m.z})),d=xyz(quaternionInverseRotate(cut.orientation,vector(direction))),extent=xyz(cut.halfExtents_m);
+  for(let axis=0;axis<3;axis++)if(Math.abs(d[axis]!)>1e-15)for(const side of[-1,1]){const t=(side*extent[axis]!-o[axis]!)/d[axis]!,p=o.map((v,i)=>v+t*d[i]!);if(p.every((v,i)=>Math.abs(v)<=extent[i]!+epsilon)){const n=[0,0,0];n[axis]=-side;accept(t,xyz(quaternionRotate(cut.orientation,vector(n))));}}
+ }return best;
+}

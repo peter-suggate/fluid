@@ -117,8 +117,29 @@ function wallContinuationAt(field: NonNullable<ReturnType<typeof proceduralSolid
 /** initialLiquidVertexPhi at a vertex no solid buries: x, y, z its lattice
  * coordinates (z a slice's plane), outputZ its layer of the authored union's
  * (boxes, from boxUnionVertexPhi). */
+/**
+ * A free body with local cuts (a hull) displaces the t = 0 liquid with its
+ * whole uncut primitive: the space its cuts open (the hold, an authored breach)
+ * is air when the scene starts, as the body's own volume is. Static cut bodies
+ * keep liquid in their notches, and bodies without cuts (including hollow
+ * primitives such as cups) leave the initial liquid as it was.
+ */
+export function initialBodyEnvelopeDistance(scene: Pick<SceneDescription, "rigidBodies">): ((p: Vec3) => number) | undefined {
+  const bodies = (scene.rigidBodies ?? []).filter(b => b.cuts?.length && b.motion !== "static" && b.fluidBoundary === undefined);
+  if (!bodies.length) return undefined;
+  return p => {
+    let d = Infinity;
+    for (const b of bodies) {
+      const local = quaternionInverseRotate(b.orientation, { x: p.x - b.position_m.x, y: p.y - b.position_m.y, z: p.z - b.position_m.z });
+      d = Math.min(d, sceneShape(b.shape).distance_m(b.dimensions_m, local));
+    }
+    return d;
+  };
+}
+
 function vertexPhiSampler(scene: SceneDescription, dimensions: readonly [number, number, number], boxes: ((x: number, y: number, z: number) => number) | undefined): (x: number, y: number, z: number, outputZ: number) => number {
   const [nx, ny, nz] = dimensions;
+  const envelope = initialBodyEnvelopeDistance(scene);
   const c = scene.container, empty = Math.max(c.width_m,c.height_m,c.depth_m), height = scene.fluid.initialHeightField;
   // Free space has no walls: the box bounds the initial liquid, so its faces
   // are free surfaces (the liquid is the fill intersected with the box), not
@@ -138,7 +159,8 @@ function vertexPhiSampler(scene: SceneDescription, dimensions: readonly [number,
     const inside = boxes ? boxes(x, y, outputZ) : Infinity;
     const liquid = scene.systems?.fluid === false ? empty
       : Math.min(base,inside <= 0 ? inside : initialLiquidVolumesSignedDistance(scene,point) ?? empty);
-    const value = free ? Math.max(liquid, outsideBox(point)) : liquid;
+    const contained = free ? Math.max(liquid, outsideBox(point)) : liquid;
+    const value = envelope ? Math.max(contained, -envelope(point)) : contained;
     return Number.isFinite(value) ? value : empty;
   };
 }
@@ -416,6 +438,7 @@ function cellVolumeSampler(scene: SceneDescription, dimensions: readonly [number
   const solidWorld=solidWorldForScene(scene);
   const boundary=geometric?proceduralSolidField(scene):undefined;
   const dam=sceneDamBreakBox(scene);
+  const envelope=initialBodyEnvelopeDistance(scene),cell=Math.min(c.width_m/nx,cellHeight,c.depth_m/nz);
   const density=(x: number, y: number, z: number): number => {
     const ground=terrain?terrain[x+nx*z]!:0,aboveGround=(y+0.5)*cellHeight>ground;
     const solidFraction=sampleSolidWorld(solidWorld,[x,y,z],geometric).solidFraction;
@@ -430,7 +453,9 @@ function cellVolumeSampler(scene: SceneDescription, dimensions: readonly [number
     // This matters more as a finely resolved pond exposes more shore cells.
     const terrainOpen=geometric ? Math.fround(1-Math.max(0,Math.min(1,
       Math.fround(ground/cellHeight)-y))) : 1;
-    return Math.fround(Math.min(solidOpen,terrainOpen,liquidFraction));
+    // A cut body's uncut primitive holds no initial liquid (initialBodyEnvelopeDistance).
+    const displaced=envelope?Math.max(0,Math.min(1,.5+envelope({x:((x+.5)/nx-.5)*c.width_m,y:(y+.5)*cellHeight,z:((z+.5)/nz-.5)*c.depth_m})/cell)):1;
+    return Math.fround(Math.min(solidOpen,terrainOpen,liquidFraction,displaced));
   };
   return {density,terrain,dam};
 }
