@@ -132,9 +132,7 @@ nothing lane N needs is in /private/tmp.
 Verification of 63e04cfe:
 - `check:types` clean.
 - Cloth and Duck Net tests: 178 tests, 86 pass, 0 fail, 92 GPU skipped.
-- The last complete `test:unit`, run before the `look.ts` / `solidFriction` change, had 2 failures, both in lane B's
-  then-uncommitted `sampled-body.test.ts`. The full rerun after the change was interrupted by the reboot. Rerun it
-  first.
+- Full `test:unit` on the committed tree: 2760 tests, 2138 pass, 0 fail (the rest are GPU skips).
 
 ## Resume list (after the reboot)
 
@@ -150,7 +148,6 @@ Landed (CPU-verified: `check:types` clean, `test:unit` 0 failures of mine):
   - `solver.solidFriction`. Without it, the levels' net would have failed its contact build: the terrain fills had no
     friction.
 
-0. Rerun `npm run test:unit` (the full post-change run was interrupted).
 1. Check the GPU is healthy (canary). Then run once, exclusively, and check `/usr/bin/log show` for 00000206:
    `tests/cloth-external.test.ts` (5 tests, including the new light-box one; the frame table has 10 records and
    `extBody`). Then run the probe:
