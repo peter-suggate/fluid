@@ -1,5 +1,17 @@
 # Scenes progress
 
+## December 6 captures ready for review
+
+READY FOR REVIEW: Duck Net
+
+READY FOR REVIEW: Canal Digger
+
+READY FOR REVIEW: Dam Keeper
+
+READY FOR REVIEW: Broadside
+
+The current target, previous play camera and revised play camera are side by side in `~/code/me/fluid-scratch/games/scenes/lighting-review/clarity-comparison.jpg`. The companion `clarity-detail-comparison.jpg` uses ungraded crops of the same camera frames. The eight-level sheet is `all-eight-levels.jpg`. Full-size captures and logs live in the per-game scene scratch directories.
+
 ## Review status
 
 READY FOR REVIEW: Duck Net
@@ -66,3 +78,55 @@ All four measured medians exceeded the 16.7 ms target. The revised Canal Digger 
 TypeScript and the generated asset catalog passed after the new canal layout. All 72 signed-volume headers matched the published files. The scene-opening and simultaneous scenery/collision edit regressions passed, along with the per-game picking, local cut, untouched surface, save/load and undo checks. The final full shared-checkout unit run had 2,163 passes, 628 skips and one failure in the existing Pen drag golden on an empty test scene. Logs are in the scene scratch directory under `types-layout.log`, `catalog-layout.log`, `unit-layout.log` and `scene-open-and-cut.log`.
 
 Broadside was captured with lane B’s sampled moving ships in the shared working tree. Lane B is holding that gameplay integration for its frame-cost work. The revised Canal takes its terrain markers from lane G’s night layout. See that lane’s progress before cherry-picking the art into a different checkout.
+
+## December 6 parallel lighting review
+
+The user requested simultaneous in-game comparisons against the four game-ready targets, with lighting as the priority. The December 5 review above applies to the earlier captures. Today’s evidence is being collected in `~/code/me/fluid-scratch/games/scenes/lighting-review/`. GPU work runs serially through the shared guard while the four scene revisions proceed in parallel.
+
+The first live Duck Net sweep used the same game state for three sun angles and grades. A lower, warmer key brought out the willow weave and the yellow ducks. The second Blender pass recessed the slate joints and added a connected canopy above the basket. Tests on the finished banks picked all 18 wet contact points within 2 cm of the sill. Canal Digger’s first live comparison used five seconds of ordinary player input. ACES brought the masonry, leaves and flowers closer to the target. A second pass added gravel to the race, reduced decorative plant sizes around the crops and moved the camera to include both beds. The new shingle, moss and terrain passed 228 streambed contact probes per level.
+
+In Dam Keeper’s first live comparison the warm ACES pass gave the reservoir a deeper green and separated the roofs from the meadow. The second model adds more distinct masonry joints and roof edges, three groups of yellow flag iris, cooler meadow pigment and two low groups of mossy slate across the near terrace edge. Broadside’s west-landing camera frames the two ships across the bay. A winding path, projecting shore and coastal pines divide the silhouette. The revised cove ground occupies 1,066 bricks, down from 2,487. A cut through the launch picked the underlying authored bed, and the nearest wet surfaces stayed within 1.8 cm of their collision faces.
+
+For the requested warmer, softer pass, all four games retain their own camera, sunlight and water palette. Duck Net’s slate has rounded shoulders and planar tops. Its sedge leaves have arched cross sections, and the alder bark and moss use quieter relief. Canal Digger has peach-colored soil, cream limestone, rounded stream pebbles and a planted curve at the end of the terrace. Dam Keeper’s slate, coping and roof tiles carry broader highlights against warm fill. Broadside’s peach horizon, softer shade under the coastal trees and golden key keep the hulls and dock legible against the green water. The before-and-after frames in the lighting review folder use the actual play cameras.
+
+Exclusive timing-mode measurements used the normal 960 × 540 play camera. The table gives medians in milliseconds after dropping the first three samples from each series. Live frames include the normal game and renderer. Paused redraws include the water and its lighting. The last column isolates the opaque pass on its warmed game target.
+
+| Scene | Captured play time | Live frame | Paused redraw | Opaque pass |
+| --- | ---: | ---: | ---: | ---: |
+| Duck Net 1 | 2.8 s | 43.7 | 63.0 | 4.5 |
+| Canal Digger 2 | 14.0 s | 21.9 | 12.0 | 5.0 |
+| Dam Keeper | 1.5 s | 19.2 | 7.2 | 3.9 |
+| Broadside | 0.5 s | 57.9 | 20.7 | 10.2 |
+
+The guard reported background GPU activity around these measurements. All four live medians exceeded 16.7 ms. Dam Keeper met the 4 ms opaque target. The Broadside measurement precedes the final sky-color adjustment. Canal Digger 2 follows normal player digs from a dry start through the wheel race to the lower crop bed. Duck Net’s final camera captures the net aimed upstream through a normal pointer input. Neither shot substitutes scenery for moving water.
+
+The remaining reference differences are visible in the comparisons. Duck Net’s falling water still lacks the white foam and streaks at the target’s lip. The optically clearer, sunlit side of the drop reveals stone. Canal Digger’s live wheel and Dam Keeper’s bags still use their gameplay appearances. Broadside’s near rim retains a fine straight line between the rocks. Its left underwater strip is much less visible in the warm pass.
+
+### Richer soil and grass
+
+The December 6 texture pass uses the same four art targets and the same play-camera framing as the preceding warm pass. Duck Net’s creek banks now carry worn loam, pockets of leaf mould, bentgrass and small fans of partly buried flint. Canal Digger’s terraces distinguish compacted paths, curved hoe marks and damp cuts around the race. The grass has straw tips and gathers around the planted tussocks. Dam Keeper’s paths have a compacted clay center, chipped flint and a feathered edge where the meadow and seedheads grow in. Broadside’s meadow has wind-shaped fescue, sparse seed heads and gravel near the approach. The sky above the cove is bluer while the key light on the shore is warmer. Each scene has a brighter grade, with soil color, roughness and small-scale relief baked into the editable assets.
+
+The published meshes and their 73 signed volumes passed format, header and payload-size checks. On Duck Net’s new grass and flint, a local cut opened 10.5 cm and 8.4 cm respectively. Both cuts survived a save/load, preserved a distant hit exactly and restored the original surface on undo. Canal Digger's dry path, worked soil and damp race returned distinct roughness values from the picker. On Dam Keeper, a cut in the new path retained the distant surface hit. Broadside’s reoriented shore grass opened by 11.6 cm while the lighthouse stayed intact.
+
+The first revised Canal Digger capture had a pale, yellow-green area between the trellises. Play-camera rays traced it to turf coverage on the back bed. A second material pass exposed terra-cotta between the plant roots and retained the planted skirts. A 12.6 cm cut preserved a neighboring surface sample across save/load.
+
+### Material and shadow cleanup
+
+The dam wall was the reference for this pass. At the same camera and play time, removing cast shadows cleared the dotted bands on the coping. Turning off ambient occlusion alone left them visible. A shadow bias of 0.12 cells kept the cast shadows and cleared most of the speckle. Raising it to 0.23 cells gave little further improvement. Dam Keeper, Duck Net and Canal Digger use 0.12 cells, and Broadside uses 0.10 cells on its larger grid.
+
+Stone color also varied across otherwise flat faces of the original dam, before shading. The revised weir uses four matte stone textures and narrower mortar joints. Shading normals on nominally flat stone moved from 3.9 degrees off-plane at the median to 1.1 degrees. The weir and Duck Net’s creek bed now use UV textures registered to their existing editable signed volumes. The duck bank keeps its gravel and bentgrass. Canal Digger keeps the hoe marks and grass margins with subtler relief on the soil, matte moss and fewer overlapping leaves. Broadside’s ledges have exposed slate with lichen confined to sheltered faces.
+
+The last Canal Digger check isolated dark pinpricks on the cabbage crowns. The original leaves became thinner than a 6.5 mm sample where they stood upright. Giving each blade thickness perpendicular to its face reduced missed source intersections from 1,132 to 166 in the same view and measured interior normal outliers from 520 to one. The revised native capture shows continuous green leaves around the pink centers. The crop in `lighting-review/garden-leaf-detail.jpg` uses identical camera coordinates before and after the geometry change. Other meshes, pigments and crop placements were preserved.
+
+A separate Duck Net level 2 timing alternated the creek’s UV texture and its baked color on the same signed geometry at the same simulation tick. The isolated opaque median was 5.78 ms with the detailed surface and 4.83 ms with baked color. The detailed surface is retained for its close-up dirt, gravel and riverbed. These are level 2 diagnostics. The table below records the normal play-camera run for level 1.
+
+The first rich Broadside capture showed isolated grass tips over the water. Camera-ray hits identified two grass clumps. The final set turns both along the shore, shifts them inland and gives the grass thicker blades with integral straw-colored tips. The formerly affected screen positions then picked the lake bed or its wall. The following figures use the final material and shadow revision for each game.
+
+| Scene | Play time | Live frame | Paused redraw | Opaque pass |
+| --- | ---: | ---: | ---: | ---: |
+| Duck Net 1 | 2.8 s | 66.6 ms | 36.4 ms | 18.6 ms |
+| Canal Digger 2 | 14.0 s | 26.0 ms | 14.5 ms | 7.4 ms |
+| Dam Keeper | 1.5 s | 32.5 ms | 13.4 ms | 9.4 ms |
+| Broadside | 0.5 s | 33.1 ms | 16.2 ms | 8.8 ms |
+
+Timings use the same 960 × 540 measured passes as the preceding table. 4 of the four representative live-frame medians exceeded the 16.7 ms budget. The logs retain the guard’s background utilization readings. The four representative frames and four additional level captures each passed the native GPU guard. TypeScript and the asset catalog passed. Twelve scene-opening, combined-edit and surface-mapping checks passed. The full shared-checkout unit run had 2,184 passes, 630 skips and 0 failures.
