@@ -48,5 +48,5 @@ export function applyBroadsideLook(scene: SceneDescription): void {
 
 export const broadsidePresentation = {
   environment: "garden", containerShell: "authored", presentationMode: "full-scene", camera: cove.camera,
-  renderProfile: { edgeAntialiasing: true, fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
+  renderProfile: { edgeAntialiasing: true, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
 } satisfies Pick<SceneDefinition, "environment" | "camera" | "renderProfile" | "presentationMode" | "containerShell">;

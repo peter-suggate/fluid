@@ -791,6 +791,16 @@
       "metallic": 0.0
     },
     {
+      "name": "ashlar/19,17,14/r0.857",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.26159205028716875,
+        0.1719559031258607
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
       "name": "Earth and path 2/17,14,10/r0.857",
       "baseColorLinear": [
         0.26159205028716875,
@@ -855,16 +865,6 @@
       "baseColorLinear": [
         0.33381557452228633,
         0.29642135334252967,
-        0.1719559031258607
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
-      "name": "ashlar/19,17,14/r0.857",
-      "baseColorLinear": [
-        0.33381557452228633,
-        0.26159205028716875,
         0.1719559031258607
       ],
       "roughness": 0.8571428571428571,
@@ -1521,16 +1521,6 @@
       "metallic": 0.0
     },
     {
-      "name": "Earth and path 2/17,10,6/r0.857",
-      "baseColorLinear": [
-        0.26159205028716875,
-        0.0849214566468118,
-        0.03113008990948415
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
       "name": "Earth and path 2/18,13,7/r0.857",
       "baseColorLinear": [
         0.29642135334252967,
@@ -1545,6 +1535,16 @@
       "baseColorLinear": [
         0.29642135334252967,
         0.14683923082122904,
+        0.03113008990948415
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "Earth and path 2/17,10,6/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.0849214566468118,
         0.03113008990948415
       ],
       "roughness": 0.8571428571428571,
@@ -1841,16 +1841,6 @@
       "metallic": 0.0
     },
     {
-      "name": "Earth and path 2/19,16,10/r0.857",
-      "baseColorLinear": [
-        0.33381557452228633,
-        0.229274769922375,
-        0.0849214566468118
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
       "name": "Earth and path 2/24,16,9/r0.857",
       "baseColorLinear": [
         0.5610070143871524,
@@ -1975,5 +1965,5 @@
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
   "uniqueNodes": 1129265,
-  "insideNodes": 557804
+  "insideNodes": 556934
 }

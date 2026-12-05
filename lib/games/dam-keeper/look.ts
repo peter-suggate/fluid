@@ -10,7 +10,7 @@ export const damPresentation = {
   containerShell: "authored",
   presentationMode: "full-scene",
   camera: valley.camera,
-  renderProfile: { edgeAntialiasing: true, environmentRefinementDepth: 1, fluidParticleDisplay: "off" },
+  renderProfile: { edgeAntialiasing: true, environmentRefinementDepth: 1, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off" },
 } satisfies Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode">;
 
 function villageNode({ asset, origin, yaw, surface }: typeof valley.instances[number], index: number): SceneryNode {

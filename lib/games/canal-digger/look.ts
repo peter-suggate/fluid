@@ -9,7 +9,7 @@ import { type SceneryNode, type SceneryySurface, SCENERY_SURFACE_IDS } from "../
 export const canalPresentation = {
   environment: "garden", containerShell: "authored", presentationMode: "full-scene",
   camera: garden.camera,
-  renderProfile: { edgeAntialiasing: true, fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
+  renderProfile: { edgeAntialiasing: true, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off", environmentRefinementDepth: 1 },
 } satisfies Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode">;
 
 function gardenNode(instance: typeof garden.instances[number], index: number): SceneryNode {

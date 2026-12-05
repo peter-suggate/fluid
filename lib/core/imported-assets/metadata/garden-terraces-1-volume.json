@@ -16,7 +16,7 @@
   ],
   "cellSize": 0.026,
   "bandWidth": 0.052,
-  "brickCount": 2124,
+  "brickCount": 2121,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -144,16 +144,6 @@
       "name": "Earth and path 1/18,14,8/r0.714",
       "baseColorLinear": [
         0.29642135334252967,
-        0.1719559031258607,
-        0.05416457340265298
-      ],
-      "roughness": 0.7142857142857143,
-      "metallic": 0.0
-    },
-    {
-      "name": "Earth and path 1/19,14,8/r0.714",
-      "baseColorLinear": [
-        0.33381557452228633,
         0.1719559031258607,
         0.05416457340265298
       ],
@@ -406,6 +396,16 @@
         0.373826020963952,
         0.1719559031258607,
         0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "Earth and path 1/19,14,8/r0.714",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.1719559031258607,
+        0.05416457340265298
       ],
       "roughness": 0.7142857142857143,
       "metallic": 0.0
@@ -1241,16 +1241,6 @@
       "metallic": 0.0
     },
     {
-      "name": "ashlar/17,15,12/r0.714",
-      "baseColorLinear": [
-        0.26159205028716875,
-        0.19941489015347055,
-        0.1240040094060311
-      ],
-      "roughness": 0.7142857142857143,
-      "metallic": 0.0
-    },
-    {
       "name": "Earth and path 1/16,15,10/r0.857",
       "baseColorLinear": [
         0.229274769922375,
@@ -1258,6 +1248,16 @@
         0.0849214566468118
       ],
       "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/17,15,12/r0.714",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.19941489015347055,
+        0.1240040094060311
+      ],
+      "roughness": 0.7142857142857143,
       "metallic": 0.0
     },
     {
@@ -1741,6 +1741,16 @@
       "metallic": 0.0
     },
     {
+      "name": "Earth and path 1/23,16,8/r0.714",
+      "baseColorLinear": [
+        0.5100464056783279,
+        0.229274769922375,
+        0.05416457340265298
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
       "name": "Earth and path 1/22,15,8/r0.714",
       "baseColorLinear": [
         0.461893589520877,
@@ -1754,16 +1764,6 @@
       "name": "Earth and path 1/22,16,8/r0.714",
       "baseColorLinear": [
         0.461893589520877,
-        0.229274769922375,
-        0.05416457340265298
-      ],
-      "roughness": 0.7142857142857143,
-      "metallic": 0.0
-    },
-    {
-      "name": "Earth and path 1/23,16,8/r0.714",
-      "baseColorLinear": [
-        0.5100464056783279,
         0.229274769922375,
         0.05416457340265298
       ],
@@ -1871,6 +1871,16 @@
       "metallic": 0.0
     },
     {
+      "name": "Earth and path 1/19,16,10/r0.857",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.229274769922375,
+        0.0849214566468118
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
       "name": "Earth and path 1/21,15,8/r0.714",
       "baseColorLinear": [
         0.41650253270397164,
@@ -1921,16 +1931,6 @@
       "metallic": 0.0
     },
     {
-      "name": "Earth and path 1/22,14,7/r0.714",
-      "baseColorLinear": [
-        0.461893589520877,
-        0.1719559031258607,
-        0.041722573919128626
-      ],
-      "roughness": 0.7142857142857143,
-      "metallic": 0.0
-    },
-    {
       "name": "Earth and path 1/19,16,11/r0.857",
       "baseColorLinear": [
         0.33381557452228633,
@@ -1964,6 +1964,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 1131841,
-  "insideNodes": 565470
+  "uniqueNodes": 1130553,
+  "insideNodes": 560922
 }

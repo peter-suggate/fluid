@@ -12,11 +12,11 @@
   "dimensions": [
     152,
     56,
-    192
+    184
   ],
   "cellSize": 0.018,
   "bandWidth": 0.036,
-  "brickCount": 690,
+  "brickCount": 682,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -51,16 +51,6 @@
       "metallic": 0.0
     },
     {
-      "name": "honey stone",
-      "baseColorLinear": [
-        0.40724021196365356,
-        0.30946892499923706,
-        0.17464740574359894
-      ],
-      "roughness": 0.8299999833106995,
-      "metallic": 0.0
-    },
-    {
       "name": "wet stone",
       "baseColorLinear": [
         0.17464740574359894,
@@ -78,6 +68,16 @@
         0.14539861679077148
       ],
       "roughness": 0.5,
+      "metallic": 0.0
+    },
+    {
+      "name": "honey stone",
+      "baseColorLinear": [
+        0.40724021196365356,
+        0.30946892499923706,
+        0.17464740574359894
+      ],
+      "roughness": 0.8299999833106995,
       "metallic": 0.0
     },
     {
@@ -101,10 +101,20 @@
       "metallic": 0.0
     },
     {
-      "name": "ashlar/20,18,14/r0.857",
+      "name": "ashlar/18,17,13/r0.857",
       "baseColorLinear": [
-        0.373826020963952,
         0.29642135334252967,
+        0.26159205028716875,
+        0.14683923082122904
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/19,17,14/r0.857",
+      "baseColorLinear": [
+        0.33381557452228633,
+        0.26159205028716875,
         0.1719559031258607
       ],
       "roughness": 0.8571428571428571,
@@ -121,10 +131,10 @@
       "metallic": 0.0
     },
     {
-      "name": "ashlar/19,17,14/r0.857",
+      "name": "ashlar/20,18,14/r0.857",
       "baseColorLinear": [
-        0.33381557452228633,
-        0.26159205028716875,
+        0.373826020963952,
+        0.29642135334252967,
         0.1719559031258607
       ],
       "roughness": 0.8571428571428571,
@@ -134,16 +144,6 @@
       "name": "ashlar/19,17,13/r0.857",
       "baseColorLinear": [
         0.33381557452228633,
-        0.26159205028716875,
-        0.14683923082122904
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
-      "name": "ashlar/18,17,13/r0.857",
-      "baseColorLinear": [
-        0.29642135334252967,
         0.26159205028716875,
         0.14683923082122904
       ],
@@ -161,16 +161,6 @@
       "metallic": 0.0
     },
     {
-      "name": "ashlar/18,16,13/r0.857",
-      "baseColorLinear": [
-        0.29642135334252967,
-        0.229274769922375,
-        0.14683923082122904
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
       "name": "ashlar/18,16,12/r0.857",
       "baseColorLinear": [
         0.29642135334252967,
@@ -181,11 +171,11 @@
       "metallic": 0.0
     },
     {
-      "name": "ashlar/17,15,12/r0.857",
+      "name": "ashlar/18,16,13/r0.857",
       "baseColorLinear": [
-        0.26159205028716875,
-        0.19941489015347055,
-        0.1240040094060311
+        0.29642135334252967,
+        0.229274769922375,
+        0.14683923082122904
       ],
       "roughness": 0.8571428571428571,
       "metallic": 0.0
@@ -198,6 +188,16 @@
         0.1240040094060311
       ],
       "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "ashlar/17,15,12/r0.857",
+      "baseColorLinear": [
+        0.26159205028716875,
+        0.19941489015347055,
+        0.1240040094060311
+      ],
+      "roughness": 0.8571428571428571,
       "metallic": 0.0
     },
     {
@@ -574,6 +574,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 388699,
-  "insideNodes": 48914
+  "uniqueNodes": 384011,
+  "insideNodes": 47603
 }

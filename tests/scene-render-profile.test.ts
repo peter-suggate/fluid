@@ -11,6 +11,20 @@ import { DEFAULT_SVO_RENDER_TUNING } from "../lib/svo/pipeline/svo-render-tuning
 
 const definition = getSceneDefinition("forest-waterfall");
 
+test("the four garden games open with their authored water optics in every level", () => {
+  const levels = [
+    "duck-net-1", "duck-net-2", "duck-net-3",
+    "canal-digger-1", "canal-digger-2", "canal-digger-3",
+    "dam-keeper", "broadside",
+  ];
+  for (const id of levels) {
+    const scene = sceneCardForDefinition(getSceneDefinition(id)).open().scene;
+    assert.ok(scene.fluid.optics?.absorption_mInv, id);
+    assert.equal(scene.renderProfile?.fluidSurfaceRenderMode, "shaded", id);
+    assert.equal(parseUIQueryState("", id).fluidSurfaceRenderMode, "shaded", id);
+  }
+});
+
 test("forest render defaults travel through definition, preset, card and saved document without changing fluid pitch", () => {
   assert.deepEqual(definition.renderProfile, { environmentRefinementDepth: 0 });
   assert.deepEqual(getScenePreset(definition.id).renderProfile, definition.renderProfile);

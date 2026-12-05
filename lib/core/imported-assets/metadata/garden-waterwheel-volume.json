@@ -7,16 +7,16 @@
   "origin": [
     -0.23099999999999998,
     -0.23099999999999998,
-    -0.16499999999999998
+    -0.154
   ],
   "dimensions": [
     88,
     88,
-    64
+    56
   ],
   "cellSize": 0.0055,
   "bandWidth": 0.011,
-  "brickCount": 728,
+  "brickCount": 650,
   "brickCells": 8,
   "nodeStrideBytes": 16,
   "materials": [
@@ -41,7 +41,7 @@
       "metallic": 0.0
     },
     {
-      "name": "cord.001",
+      "name": "cord",
       "baseColorLinear": [
         0.6038273572921753,
         0.3915724754333496,
@@ -51,40 +51,10 @@
       "metallic": 0.0
     },
     {
-      "name": "oak/21,14,7/r0.857",
-      "baseColorLinear": [
-        0.41650253270397164,
-        0.1719559031258607,
-        0.041722573919128626
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
       "name": "oak/20,14,7/r0.714",
       "baseColorLinear": [
         0.373826020963952,
         0.1719559031258607,
-        0.041722573919128626
-      ],
-      "roughness": 0.7142857142857143,
-      "metallic": 0.0
-    },
-    {
-      "name": "oak/24,16,8/r0.857",
-      "baseColorLinear": [
-        0.5610070143871524,
-        0.229274769922375,
-        0.05416457340265298
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
-      "name": "oak/20,13,7/r0.714",
-      "baseColorLinear": [
-        0.373826020963952,
-        0.14683923082122904,
         0.041722573919128626
       ],
       "roughness": 0.7142857142857143,
@@ -101,11 +71,41 @@
       "metallic": 0.0
     },
     {
-      "name": "oak/20,14,7/r0.857",
+      "name": "oak/21,14,7/r0.857",
       "baseColorLinear": [
-        0.373826020963952,
+        0.41650253270397164,
         0.1719559031258607,
         0.041722573919128626
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "oak/20,13,7/r0.714",
+      "baseColorLinear": [
+        0.373826020963952,
+        0.14683923082122904,
+        0.041722573919128626
+      ],
+      "roughness": 0.7142857142857143,
+      "metallic": 0.0
+    },
+    {
+      "name": "oak/24,16,8/r0.857",
+      "baseColorLinear": [
+        0.5610070143871524,
+        0.229274769922375,
+        0.05416457340265298
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "oak/25,17,9/r0.857",
+      "baseColorLinear": [
+        0.6148203434699,
+        0.26159205028716875,
+        0.06853841290915133
       ],
       "roughness": 0.8571428571428571,
       "metallic": 0.0
@@ -121,11 +121,11 @@
       "metallic": 0.0
     },
     {
-      "name": "oak/23,15,8/r0.857",
+      "name": "oak/20,14,7/r0.857",
       "baseColorLinear": [
-        0.5100464056783279,
-        0.19941489015347055,
-        0.05416457340265298
+        0.373826020963952,
+        0.1719559031258607,
+        0.041722573919128626
       ],
       "roughness": 0.8571428571428571,
       "metallic": 0.0
@@ -134,6 +134,16 @@
       "name": "oak/22,15,8/r0.857",
       "baseColorLinear": [
         0.461893589520877,
+        0.19941489015347055,
+        0.05416457340265298
+      ],
+      "roughness": 0.8571428571428571,
+      "metallic": 0.0
+    },
+    {
+      "name": "oak/23,15,8/r0.857",
+      "baseColorLinear": [
+        0.5100464056783279,
         0.19941489015347055,
         0.05416457340265298
       ],
@@ -181,16 +191,6 @@
       "metallic": 0.0
     },
     {
-      "name": "oak/25,17,9/r0.857",
-      "baseColorLinear": [
-        0.6148203434699,
-        0.26159205028716875,
-        0.06853841290915133
-      ],
-      "roughness": 0.8571428571428571,
-      "metallic": 0.0
-    },
-    {
       "name": "oak/19,13,7/r0.714",
       "baseColorLinear": [
         0.33381557452228633,
@@ -201,20 +201,20 @@
       "metallic": 0.0
     },
     {
-      "name": "oak/25,17,8/r0.857",
+      "name": "oak/21,15,8/r0.857",
       "baseColorLinear": [
-        0.6148203434699,
-        0.26159205028716875,
+        0.41650253270397164,
+        0.19941489015347055,
         0.05416457340265298
       ],
       "roughness": 0.8571428571428571,
       "metallic": 0.0
     },
     {
-      "name": "oak/21,15,8/r0.857",
+      "name": "oak/25,17,8/r0.857",
       "baseColorLinear": [
-        0.41650253270397164,
-        0.19941489015347055,
+        0.6148203434699,
+        0.26159205028716875,
         0.05416457340265298
       ],
       "roughness": 0.8571428571428571,
@@ -234,6 +234,6 @@
   "sign": "negative-inside",
   "solidRule": "even-odd",
   "texturePolicy": "Closest-triangle UV footprint-aware linear-color and roughness area mips; tangent-space unit-vector normal mips renormalized after filtering; isotropic largest-Jacobian-axis LOD; independent geometric gradient; metallic retained",
-  "uniqueNodes": 398002,
-  "insideNodes": 53743
+  "uniqueNodes": 355378,
+  "insideNodes": 54488
 }

@@ -58,6 +58,12 @@ def pigment(name, dark, light, rough, grain=1):
     if grain>=8:
         fine=.55*fine+.62*np.sin(6*y+1.5*wide+.30*np.sin(x))
     shade=np.clip(.50+.15*wide+.067*fine,0,1)[...,None]
+    if name=='Algal shale':
+        # This tile is parameterized continuously down the face and onto the
+        # bed. Broad olive-green deposits thin to cool blue stone at the rim.
+        coating=np.clip((y/tau-.12)/.53+.14*wide+.045*fine,0,1)
+        coating=coating*coating*(3-2*coating)
+        shade=coating[...,None]
     albedo = np.array(dark) * (1-shade) + np.array(light) * shade
     normal = np.stack([-.027 * (np.roll(fine, 1, 1) - fine),
                        -.027 * (np.roll(fine, 1, 0) - fine), np.ones_like(fine)], axis=2)
@@ -255,19 +261,56 @@ def terrain():
                 side=j//points
                 on_path=side==0 and j==path_slot
                 indices.append(0 if on_path or side==2 else 2)
-    inner=len(vertices)
-    vertices += [(x,0,z) for x,z in edge]
-    outer=len(vertices)
     last=(len(distances)-1)*n
+    outer=len(vertices)
     vertices += [(x,-.7,z) for x,y,z in vertices[last:last+n]]
-    bed=len(vertices);vertices.append((0,0,0))
-    bottom=bed+1;vertices.append((0,-.7,0))
+    bottom=len(vertices);vertices.append((0,-.7,0))
     for j in range(n):
         k=(j+1)%n
-        faces += [(j,k,inner+k,inner+j),(inner+j,inner+k,bed),(last+j,last+k,outer+k,outer+j),(outer+j,outer+k,bottom)]
-        indices += [4,5,1,1]
-    return mesh('Turf apron, tidal bed and saddle trail',vertices,faces,
-                ['Honey path','Clay','Thyme','Turf','Wet slate','Gravel'],indices,True,3.65)
+        faces += [(last+j,last+k,outer+k,outer+j),(outer+j,outer+k,bottom)]
+        indices += [1,1]
+
+    # Continuous wet stone, from the rubbed top edge down to the mineral bed.
+    # The free-slip face can recede only half a cell (6.25 cm), even at the toe.
+    previous=0
+    def wet_ring(row):
+        nonlocal previous
+        start=len(vertices)
+        vertices.extend(row)
+        for j in range(n):
+            k=(j+1)%n
+            faces.append((previous+j,previous+k,start+k,start+j))
+            indices.append(5)
+        previous=start
+    def pebble(x,z):
+        return .020+.011*sin(1.1*x+.56*z)+.008*cos(.72*x-1.26*z)
+    for y,inset in [(WATER+.025,0),(.93,.013),(.48,.024),(.13,.026),(.055,.040),(.034,.055)]:
+        row=[]
+        for x,z in edge:
+            ebb=inset*(.65+.30*sin(.81*x+.92*z))
+            row.append((x*(1-ebb/HX),y,z*(1-ebb/HZ)))
+        wet_ring(row)
+    for radius in [.977,.94,.86,.72,.55,.36,.18,.07]:
+        wet_ring([(x*radius,pebble(x*radius,z*radius),z*radius) for x,z in edge])
+    center=len(vertices);vertices.append((0,pebble(0,0),0))
+    for j in range(n):
+        faces.append((previous+j,previous+(j+1)%n,center));indices.append(5)
+    ground=mesh('Turf apron, tidal shale and saddle trail',vertices,faces,
+                ['Honey path','Clay','Thyme','Turf','Wet slate','Algal shale'],indices,True,3.65)
+    uvs=ground.data.uv_layers.active.data
+    for poly in ground.data.polygons:
+        if poly.material_index!=5: continue
+        for loop in poly.loop_indices:
+            point=ground.data.vertices[ground.data.loops[loop].vertex_index].co
+            x,z,y=point.x,-point.y,point.z
+            depth=max(0.,min(1.,(WATER-y)/WATER))
+            from_edge=max(0.,min(HX-abs(x),HZ-abs(z)))
+            # Gradual changes in mineral coverage follow the whole water column.
+            # There is no material boundary at the right angle of the basin.
+            u=x*.12+z*.09+.09*depth
+            v=.05+.39*depth+.28*(1-math.exp(-1.26*from_edge))
+            uvs[loop].uv=(u,v)
+    return ground
 
 
 def course():
@@ -557,7 +600,7 @@ def build():
         ('Honey path',(.62,.32,.14),(.92,.58,.26),.82,2),('Clay',(.43,.28,.14),(.67,.47,.21),.87,3),
         ('Thyme',(.33,.44,.08),(.63,.68,.16),.84,2),('Turf',(.25,.37,.12),(.50,.56,.18),.85,2),
         ('Wet slate',(.19,.26,.26),(.33,.39,.41),.46,4),('Slate',(.32,.36,.42),(.50,.52,.54),.75,4),
-        ('Lichen slate',(.40,.44,.44),(.59,.59,.48),.76,3),('Gravel',(.35,.37,.27),(.56,.54,.35),.65,3),
+        ('Lichen slate',(.40,.44,.44),(.59,.59,.48),.76,3),('Algal shale',(.10,.22,.23),(.24,.68,.50),.72,3),
         ('Moss shadow',(.25,.32,.10),(.40,.45,.13),.86,2),('Moss',(.35,.44,.10),(.59,.62,.15),.83,2),
         ('Moss sun',(.47,.56,.08),(.74,.73,.12),.82,2),('Bark',(.43,.23,.10),(.68,.41,.19),.79,10),
         ('Bark gold',(.44,.27,.13),(.65,.42,.22),.75,9),('Bark shade',(.25,.18,.12),(.40,.26,.14),.85,9),

@@ -12,7 +12,7 @@ export const duckNetPresentation = {
   containerShell: "authored",
   presentationMode: "full-scene",
   camera: woodland.camera,
-  renderProfile: { edgeAntialiasing: true, environmentRefinementDepth: 1, fluidParticleDisplay: "off" },
+  renderProfile: { edgeAntialiasing: true, environmentRefinementDepth: 1, fluidSurfaceRenderMode: "shaded", fluidParticleDisplay: "off" },
 } satisfies Pick<SceneDefinition, "environment" | "containerShell" | "camera" | "renderProfile" | "presentationMode">;
 
 function sceneryNode(instance: typeof woodland.instances[number], index: number): SceneryNode {

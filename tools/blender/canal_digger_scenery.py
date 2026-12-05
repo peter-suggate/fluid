@@ -161,15 +161,15 @@ def tube(name, points, radii, mat, sides=7, loop=False):
     return skin(name, rows, [mat], loop=loop, smooth=True)
 
 
-def cobble(name, p, d, material="ashlar", roundness=0.20):
+def cobble(name, p, d, material="ashlar", roundness=0.20, variation=rng):
     """Octagonal broken corners, pitched shoulder and irregular but level bed."""
     x, y, z = p
     w, h, l = d
     outline = [(-1, -0.68), (-0.65, -1), (0.72, -1), (1, -0.70), (1, 0.59), (0.72, 1), (-0.59, 1), (-1, 0.70)]
-    shape = [(a * rng.uniform(0.94, 1.01), b * rng.uniform(0.95, 1.02)) for a, b in outline]
+    shape = [(a * variation.uniform(0.94, 1.01), b * variation.uniform(0.95, 1.02)) for a, b in outline]
     sections = [
         [
-            (x + a * w * 0.5 * s, y + h * level + rng.uniform(-0.025, 0.025) * h, z + b * l * 0.5 * s)
+            (x + a * w * 0.5 * s, y + h * level + variation.uniform(-0.025, 0.025) * h, z + b * l * 0.5 * s)
             for a, b in shape
         ]
         for level, s in [(-0.5, 0.94), (-0.36, 1), (0.32, 1), (0.5, 1 - roundness)]
@@ -244,6 +244,28 @@ def place(key, p, yaw=0, levels=(1, 2, 3), role="scenery"):
     instances.append(
         dict(asset=key, position=list(p), yaw=yaw, levels=list(levels), surface=assets[key][1], role=role)
     )
+
+
+def place_ground_cover(key, position, yaw, radius):
+    # The third level has a filled spring pond. Omit dry verge plants and
+    # stones whose footprints would project into the water or cover its bank.
+    x, _, z = position
+    levels = []
+    for level in GAME["levels"]:
+        pond = level["markers"].get("water")
+        # In the overflow levels, ground cover is rooted on the uncut soil
+        # grade. Leave any partly dug bed or ditch underneath it unobstructed.
+        if not pond and abs(x) < 2 and abs(z) < 1 and grade(x) - terrain_height(level, x, z) > 0.04:
+            continue
+        if (
+            pond
+            and pond["min"][0] - radius < x < pond["max"][0] + radius
+            and pond["min"][2] - radius < z < pond["max"][2] + radius
+        ):
+            continue
+        levels.append(level["number"])
+    if levels:
+        place(key, position, yaw, levels)
 
 
 def terrain_height(level, x, z):
@@ -551,11 +573,25 @@ def ground_leaf(x, h, z, angle, length):
 
 def wall_level(level):
     parts = []
-    for edge, upper, lower in [(-0.80, 0.90, 0.55), (0.60, 0.55, 0.25), (1.55, 0.25, 0.05)]:
+    for edge in (-0.80, 0.60, 1.55):
+        # Break the stone courses at both sides of every actual step, including
+        # the 15 cm sluice. A block chosen by midpoint alone could span the slot.
+        boundaries = sorted(
+            {1.58}
+            | {
+                v[2]
+                for op in level["terrain"]
+                for v in (op["min"], op["max"])
+                if any(op["min"][0] <= edge + d < op["max"][0] for d in (-0.025, 0.025))
+            }
+        )
         for course in range(2):
             z = -1.58
-            while z < 1.58:
-                length = rng.uniform(0.145, 0.28)
+            while z < 1.58 - 1e-6:
+                available = next(bound for bound in boundaries if bound > z + 0.000001) - z
+                length = min(available, rng.uniform(0.145, 0.28))
+                if available - length < 0.065:
+                    length = available
                 mid = z + length / 2
                 # At the old ditch or at the millpond the masonry follows the cut.
                 top = terrain_height(level, edge - 0.025, min(0.999, max(-0.999, mid)))
@@ -588,7 +624,7 @@ def wall_level(level):
         if abs(h - grade(x)) < 0.01:
             parts.append(ground_leaf(x, h, z, az, size))
     if level["number"] < 3:
-        # The square spring has rounded dressed-stone corners and an opening to the level-two ditch.
+        # Both spring basins have rounded dressed-stone corners and an opening to the overflow ditch.
         for axis in [0, 1]:
             for side in [-1, 1]:
                 for j in range(4):
@@ -852,9 +888,12 @@ def hedge():
     return fence, asset("hedge", "Mixed garden hedge", 0.035, parts, "foliage")
 
 
-def wheel():
+def wheel(marker):
     parts = []
-    for z in [-0.130, 0.130]:
+    half_width = marker["width"] / 2
+    side_center = half_width - 0.018
+    radial_scale = marker["radius"] / 0.22
+    for z in [-side_center, side_center]:
         sections = []
         for i in range(32):
             a = tau * i / 32
@@ -904,7 +943,7 @@ def wheel():
     for j in range(10):
         a = j * tau / 10 + 0.02
         pts = []
-        for z in [-0.144, 0.144]:
+        for z in [-half_width + 0.002, half_width - 0.002]:
             pts.append(
                 [
                     (r * cos(a + da), r * sin(a + da), z)
@@ -912,20 +951,31 @@ def wheel():
                 ]
             )
         parts.append(skin("Paddle board", pts, ["oak"]))
-    parts.append(tube("Wheel nave", [(0, 0, -0.15), (0, 0, 0.15)], [0.041, 0.041], "chestnut", 12))
+    parts.append(tube("Wheel nave", [(0, 0, -half_width), (0, 0, half_width)], [0.041, 0.041], "chestnut", 12))
+    # The wheel axis is game Z, i.e. Blender Y. Bake its radial dimensions
+    # into vertices so the sampled body needs only the marker transform.
+    for part in parts:
+        for v in part.data.vertices:
+            v.co.x *= radial_scale
+            v.co.z *= radial_scale
     return asset("waterwheel", "Oak toy waterwheel", 0.0055, parts, "wood")
+
+
+# Half-beams and sheer heights at the six carved hull stations. The same
+# exterior displaces the offline reference water and defines the game mesh.
+BOAT_STATIONS = [
+    (-0.16, 0.007, 0.045),
+    (-0.125, 0.054, 0.043),
+    (-0.066, 0.083, 0.040),
+    (0.03, 0.091, 0.038),
+    (0.117, 0.074, 0.040),
+    (0.158, 0.056, 0.043),
+]
 
 
 def boat():
     rows = []
-    for x, w, h in [
-        (-0.16, 0.007, 0.045),
-        (-0.125, 0.054, 0.043),
-        (-0.066, 0.083, 0.040),
-        (0.03, 0.091, 0.038),
-        (0.117, 0.074, 0.040),
-        (0.158, 0.056, 0.043),
-    ]:
+    for x, w, h in BOAT_STATIONS:
         rows.append(
             [
                 (x, h, -w),
@@ -1091,7 +1141,9 @@ def assemble():
     place(grassland, (0, 0, 0))
     cabbage, pumpkin, grass, trellis, flower = plants()
     fence, hedge_mass = hedge()
-    wheel_key, boat_key = wheel(), boat()
+    wheel_level = next(level for level in GAME["levels"] if "wheel" in level["markers"])
+    wheel_marker = wheel_level["markers"]["wheel"]
+    wheel_key, boat_key = wheel(wheel_marker), boat()
     branch = apple_bough()
     place(branch, (-2.31, 0.70, 0.51), 0.60)
     place(branch, (-1.15, 1.21, 1.19), 0.92)
@@ -1109,7 +1161,7 @@ def assemble():
         (1.54, -1.01),
         (1.49, 0.89),
     ]:
-        place(border, (x, grade(x) - 0.02, z), rng.random() * tau)
+        place_ground_cover(border, (x, grade(x) - 0.02, z), rng.random() * tau, 0.25)
     # Hurdles bend round the uphill edge. The diagonal return aligns the
     # fence and the dark hedge in the upper band of the play camera.
     run = [
@@ -1155,18 +1207,42 @@ def assemble():
         (-1.11, 1.34),
         (-1.18, 1.25),
     ]:
-        place(grass, (x, grade(x) - 0.005, z), rng.random() * tau)
+        place_ground_cover(grass, (x, grade(x) - 0.005, z), rng.random() * tau, 0.15)
     stands = []
-    for z in [-0.181, 0.181]:
+    axle = Vector(wheel_marker["p"])
+    width = wheel_marker["width"]
+    posts = [part for part in wheel_level["parts"] if part["name"] == "wheel post"]
+    blocks = [part for part in wheel_level["parts"] if part["name"] == "axle block"]
+    if len(posts) != 2 or len(blocks) != 2:
+        raise ValueError("The garden wheel requires its two authored posts and axle blocks")
+    for post in posts:
+        x, y, z = Vector(post["p"]) - axle
+        rad, half_height, _ = post["d"]
         stands.append(
             tube(
-                "Oak forked wheel standard",
-                [(0, -0.067, z), (-0.006, 0.042, z), (0.002, 0.085, z)],
-                [0.017, 0.018, 0.013],
+                "Oak wheel standard",
+                [(x, y - half_height, z), (x - 0.002, y, z), (x, y + half_height, z)],
+                [rad, rad * 0.91, rad * 0.92],
                 "chestnut",
+                9,
             )
         )
-        stands.append(tube("Pegged axle", [(0, 0.052, z - 0.015), (0, 0.052, z + 0.018)], [0.020, 0.018], "oak"))
+    bearing_variation = random.Random(629)
+    for block in blocks:
+        local = Vector(block["p"]) - axle
+        stands.append(
+            cobble("Pegged oak bearing", local, tuple(2 * v for v in block["d"]), "oak", 0.12, bearing_variation)
+        )
+        sign = 1 if local.z > 0 else -1
+        stands.append(
+            tube(
+                "Oak axle journal",
+                [(0, 0, sign * width / 2), (0, 0, local.z + sign * 0.023)],
+                [0.016, 0.015],
+                "chestnut",
+                12,
+            )
+        )
     standards = asset("bearings", "Wheel standards and bearings", 0.006, stands, "wood")
     jetty = []
     for i in range(6):
@@ -1210,7 +1286,7 @@ def assemble():
         (1.45, 0.59),
         (0.25, 1.04),
     ]:
-        place(rock, (x, verge(x, z) - 0.045, z), rr.uniform(-pi, pi))
+        place_ground_cover(rock, (x, verge(x, z) - 0.045, z), rr.uniform(-pi, pi), 0.21)
     # Underplant the distant side so the edge of the terrain stays below vegetation.
     for i in range(12):
         x = -2.82 + i * 0.49
@@ -1222,7 +1298,16 @@ def assemble():
         earth, walls = terrace(level), wall_level(level)
         place(earth, (0, 0, 0), levels=[n], role="collisionSkin")
         place(walls, (0, 0, 0), levels=[n], role="collisionSkin")
-        for i, b in enumerate(m.get("beds", [])):
+        if n == 1:
+            # The game supplies seedling centres; the mature meshes have wider
+            # leaves. Place two heads across the middle of each planted strip.
+            sprouts = [part["p"] for part in level["parts"] if part["name"] == "cabbage ellipsoid"]
+            for north in (False, True):
+                strip = [point for point in sprouts if (point[2] > 0) == north]
+                z = (min(point[2] for point in strip) + max(point[2] for point in strip)) / 2
+                for x in (min(point[0] for point in strip), max(point[0] for point in strip)):
+                    place(cabbage, (x, terrain_height(level, x, z) - 0.006, z), rng.random() * tau, [n])
+        for b in m.get("beds", []) if n != 1 else []:
             x = (b["min"][0] + b["max"][0]) / 2
             z = (b["min"][2] + b["max"][2]) / 2
             # Plant the crop at the far lip of its irrigation basin. The roots sit
@@ -1238,7 +1323,7 @@ def assemble():
                 )
         if "wheel" in m:
             p = m["wheel"]["p"]
-            place(standards, (p[0], p[1] - 0.052, p[2]), levels=[n])
+            place(standards, p, levels=[n])
             place(wheel_key, p, levels=[n], role="movingReference")
         if "boat" in m:
             place(boat_key, m["boat"]["p"], levels=[n], role="movingReference")
@@ -1250,9 +1335,55 @@ def assemble():
                 place(flag, (x, terrain_height(level, x, z), z), -0.22, [n])
 
 
+def initial_pond(scene, box, boat_position):
+    """Offline still at the initial solver water level. Runtime water belongs to the game."""
+    lo, hi = box["min"], box["max"]
+    verts = [(x, y, z) for y in (lo[1], hi[1]) for z in (lo[2], hi[2]) for x in (lo[0], hi[0])]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    data = bpy.data.meshes.new("Initial pond solver bounds")
+    data.from_pydata([xyz(p) for p in verts], [], faces)
+    water = bpy.data.materials.new("Spring pond water • Blender reference")
+    water.use_nodes = True
+    shader = water.node_tree.nodes["Principled BSDF"]
+    shader.inputs["Base Color"].default_value = (0.09, 0.42, 0.32, 1)
+    shader.inputs["Transmission Weight"].default_value = 0.86
+    shader.inputs["Roughness"].default_value = 0.04
+    shader.inputs["IOR"].default_value = 1.333
+    data.materials.append(water)
+    pond = bpy.data.objects.new("Initial pond • Blender reference", data)
+    scene.collection.objects.link(pond)
+    # Keep the skiff dry inside. The moving runtime body displaces solver
+    # water independently; this cutter exists only in the initial Blender still.
+    rows = [
+        [
+            (x, h, -w),
+            (x, -0.011, -w * 0.82),
+            (x, -0.05, -w * 0.32),
+            (x, -0.05, w * 0.32),
+            (x, -0.011, w * 0.82),
+            (x, h, w),
+        ]
+        for x, w, h in BOAT_STATIONS
+    ]
+    cutter = skin("Initial skiff displacement • Blender reference", rows, ["oak"])
+    for collection in list(cutter.users_collection):
+        collection.objects.unlink(cutter)
+    scene.collection.objects.link(cutter)
+    cutter.location = xyz(boat_position)
+    cutter.display_type = "WIRE"
+    cutter.hide_render = True
+    modifier = pond.modifiers.new("Skiff displacement", "BOOLEAN")
+    modifier.operation = "DIFFERENCE"
+    modifier.solver = "EXACT"
+    modifier.object = cutter
+
+
 def reference(level):
     sc = bpy.context.scene if level == 1 else bpy.data.scenes.new("Garden " + str(level))
     sc.name = "Garden " + str(level)
+    markers = next(item["markers"] for item in GAME["levels"] if item["number"] == level)
+    if "water" in markers:
+        initial_pond(sc, markers["water"], markers["boat"]["p"])
     for inst in instances:
         if level not in inst["levels"]:
             continue
@@ -1319,7 +1450,9 @@ def main():
             )
             + "\n"
         )
-        LAYOUT.write_text(json.dumps(dict(camera=CAMERA, sun=SUN, instances=instances), indent=2) + "\n")
+        placement_file = LAYOUT.with_suffix(".json.tmp")
+        placement_file.write_text(json.dumps(dict(camera=CAMERA, sun=SUN, instances=instances), indent=2) + "\n")
+        placement_file.replace(LAYOUT)
         for level in GAME["levels"]:
             reference(level["number"])
         bpy.ops.wm.save_as_mainfile(filepath=str(SOURCE), compress=True)
