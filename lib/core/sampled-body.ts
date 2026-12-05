@@ -209,7 +209,7 @@ export class SampledBodyGeometry {
     }
     this.offset_m = { x: 0, y: 0, z: 0 };
     this.bounds = { min: { x: lo[0]!, y: lo[1]!, z: lo[2]! }, max: { x: lo[0]! + n[0] * g, y: lo[1]! + n[1] * g, z: lo[2]! + n[2] * g } };
-    const intact = this.massProperties(1, []);
+    const intact = this.unitMassProperties([]); // uncached: the moments here are about the asset origin, before the offset
     if (!(intact.volume_m3 > 0)) throw new Error(`Sampled body ${spec.asset}: no solid`);
     const c = intact.centerOfMass_m;
     (this as { offset_m: Vec3 }).offset_m = c;
@@ -330,6 +330,31 @@ export class SampledBodyGeometry {
    */
   massProperties(density_kg_m3: number, cuts: readonly SolidBoxCut[] = []): SampledBodyMass {
     validateSolidBoxCuts(cuts);
+    // O(grid) (25 ms for the galleon) and asked several times a tick by the rigid host (Box3D's body state, the upload,
+    // the render list): the unit-density moments are kept per cut set, and the mass is linear in the density.
+    const unit = this.cached(this.massCache, cuts, () => this.unitMassProperties(cuts));
+    const r = density_kg_m3;
+    return {
+      volume_m3: unit.volume_m3, mass_kg: r * unit.mass_kg, centerOfMass_m: { ...unit.centerOfMass_m },
+      inertiaBody_kg_m2: { x: r * unit.inertiaBody_kg_m2.x, y: r * unit.inertiaBody_kg_m2.y, z: r * unit.inertiaBody_kg_m2.z },
+      products_kg_m2: { x: r * unit.products_kg_m2.x, y: r * unit.products_kg_m2.y, z: r * unit.products_kg_m2.z },
+    };
+  }
+  private readonly massCache = new Map<string, SampledBodyMass>();
+  private readonly layerCache = new Map<string, Float64Array>();
+  /** A small per-cut-set cache (the most recent sets: a hull's cuts only grow). */
+  private cached<T>(cache: Map<string, T>, cuts: readonly SolidBoxCut[], make: () => T): T {
+    const key = cuts.length ? JSON.stringify(cuts) : "";
+    let value = cache.get(key);
+    if (value === undefined) {
+      value = make();
+      if (cache.size >= 8) cache.delete(cache.keys().next().value!);
+    } else cache.delete(key);
+    cache.set(key, value);
+    return value;
+  }
+  private unitMassProperties(cuts: readonly SolidBoxCut[]): SampledBodyMass {
+    const density_kg_m3 = 1;
     const g = this.cell_m, n = this.cells, o = this.offset_m, shell = this.spec.shell_m, cellVolume = g ** 3, own = g * g / 12;
     let volume = 0, weight = 0, mx = 0, my = 0, mz = 0, xx = 0, yy = 0, zz = 0, xy = 0, yz = 0, zx = 0;
     for (let k = 0, i = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let x = 0; x < n[0]; x++, i++) {
@@ -356,15 +381,23 @@ export class SampledBodyGeometry {
 
   /** The envelope's volume below a body-frame height (the water a floating hull displaces), cuts opening it. */
   envelopeVolumeBelow(y_m: number, cuts: readonly SolidBoxCut[] = []): number {
+    // Each cell's share is its layer's linear ramp in y_m, so the volume is a sum over layers of (the layer's envelope
+    // volume, kept per cut set) times that ramp: O(layers) a call instead of O(grid).
     const g = this.cell_m, n = this.cells, o = this.offset_m;
+    const layers = this.cached(this.layerCache, cuts, () => {
+      const out = new Float64Array(n[1]);
+      for (let k = 0, i = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let x = 0; x < n[0]; x++, i++) {
+        let d = this.envelopeAt[i]!;
+        if (cuts.length) d = applySolidBoxCuts(d, cuts, { x: this.gridOrigin[0] + (x + 0.5) * g - o.x, y: this.gridOrigin[1] + (j + 0.5) * g - o.y, z: this.gridOrigin[2] + (k + 0.5) * g - o.z });
+        if (d < 0.5 * g) out[j] = out[j]! + g ** 3 * Math.min(1, 0.5 - d / g);
+      }
+      return out;
+    });
     let volume = 0;
-    for (let k = 0, i = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let x = 0; x < n[0]; x++, i++) {
+    for (let j = 0; j < n[1]; j++) {
       const y = this.gridOrigin[1] + (j + 0.5) * g - o.y;
       const below = Math.min(1, Math.max(0, (y_m - (y - 0.5 * g)) / g));
-      if (!below) continue;
-      let d = this.envelopeAt[i]!;
-      if (cuts.length) d = applySolidBoxCuts(d, cuts, { x: this.gridOrigin[0] + (x + 0.5) * g - o.x, y, z: this.gridOrigin[2] + (k + 0.5) * g - o.z });
-      if (d < 0.5 * g) volume += g ** 3 * Math.min(1, 0.5 - d / g) * below;
+      if (below) volume += layers[j]! * below;
     }
     return volume;
   }

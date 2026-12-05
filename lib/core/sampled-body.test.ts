@@ -142,6 +142,33 @@ test("sampled body: the origin is the centre of mass, the proxy boxes weigh what
   assert.ok(Math.hypot(c[0]! / mass, c[1]! / mass, c[2]! / mass) < 0.02, `proxy centre ${c.map(v => (v / mass).toFixed(4))}`);
 });
 
+test("sampled body: the per-cut-set caches answer what the grid sums do, for any density, height and cut set", () => {
+  const g = galleon(), cuts = [breach()];
+  // The O(grid) sums, written out here as the oracle (the cell occupancy ramp of massProperties / envelopeVolumeBelow).
+  const n = g.cells, h = g.cell_m, o = g.offset_m, origin = g.gridOrigin_m;
+  const brute = (y_m: number, cut: readonly SolidBoxCut[]) => {
+    let v = 0;
+    for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let x = 0; x < n[0]; x++) {
+      const p = { x: origin[0] + (x + 0.5) * h - o.x, y: origin[1] + (j + 0.5) * h - o.y, z: origin[2] + (k + 0.5) * h - o.z };
+      const below = Math.min(1, Math.max(0, (y_m - (p.y - 0.5 * h)) / h)); if (!below) continue;
+      const d = g.envelopeDistance(p, cut); if (d < 0.5 * h) v += h ** 3 * Math.min(1, 0.5 - d / h) * below;
+    }
+    return v;
+  };
+  for (const cut of [[], cuts]) for (const y of [-0.3, 0.0374, 0.41, Infinity]) {
+    const a = g.envelopeVolumeBelow(y, cut), b = brute(y, cut);
+    assert.ok(Math.abs(a - b) <= 1e-9 * Math.max(1, b), `below ${y} (${cut.length} cuts): ${a} vs ${b}`);
+  }
+  for (const cut of [[], cuts, []]) {
+    const unit = g.massProperties(1, cut), heavy = g.massProperties(261, cut), again = g.massProperties(261, cut);
+    assert.deepEqual(again, heavy, "a repeated call answers the same");
+    assert.ok(Math.abs(heavy.mass_kg - 261 * unit.mass_kg) <= 1e-9 * heavy.mass_kg && Math.abs(heavy.inertiaBody_kg_m2.y - 261 * unit.inertiaBody_kg_m2.y) <= 1e-9 * heavy.inertiaBody_kg_m2.y, "linear in density");
+    heavy.centerOfMass_m.x += 1; // a caller's copy: mutating it leaves the cache alone
+    assert.notEqual(g.massProperties(261, cut).centerOfMass_m.x, heavy.centerOfMass_m.x);
+  }
+  assert.ok(g.massProperties(1, cuts).mass_kg < g.massProperties(1).mass_kg, "the cut removes material");
+});
+
 test("sampled body: unknown assets, materials and malformed specs fail explicitly", () => {
   assert.throws(() => sampledBodyGeometry({ ...SPEC, asset: "no-such-asset" }), /not loaded/);
   assert.throws(() => sampledBodyGeometry({ ...SPEC, scale: 0.2 }), /not loaded/);
