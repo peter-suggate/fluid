@@ -152,10 +152,12 @@ def bub_yard(L):
     L.box((x, MEADOW + .1, z), (.12, .1, .1), 'plank', name='shed walls')
     L.box((x, MEADOW + .21, z), (.14, .012, .12), 'slate', q=(math.cos(.08), math.sin(.08), 0, 0), name='shed roof')
     L.markers['bub'] = {'p': [.05, MEADOW + .17, .3]}
+    # Two cells (10 cm) between neighbouring bags: the brick pressure couples at most two dynamic bodies to one cell
+    # (pmgBodyJ latches FAIL.UNSUPPORTED on a third), so a pile with sub-cell gaps fails once the flood reaches it.
     bags = []
     for i in range(3):
         for j in range(2):
-            bags.append([.3 + i * .17, MEADOW + .045, .25 + j * .13])
+            bags.append([.25 + i * .24, MEADOW + .045, .12 + j * .21])
     L.markers['sandbags'] = {'p': bags, 'size': [.14, .08, .11]}
 
 
