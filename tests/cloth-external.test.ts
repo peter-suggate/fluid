@@ -10,11 +10,10 @@
  * - a light dynamic box (60 g, far past the explicit penalty's stability bound kc dt^2 n / m < 4) dropped on a sheet held
  *   at its corners settles on it, the harness stepping the box as Box3D does (v += g dt + J / m) from the cloth's
  *   reaction: it never rises above its release height (no energy from the coupling), no sheet vertex enters it, and
- *   it rests on the sagging sheet. Still open (todo): the corners carry box and sheet within 5% and the box's step
- *   lands on the pose the cloth solved for. Block Gauss-Seidel (one body Newton step a cloth iteration) leaves the
- *   joint solve far from converged at a stiff contact (corners 2.6x the load at 16 iterations, 1.6x at 64, pose 1-5 mm
- *   apart); a joint Newton step (the body's six DOFs in the PCG through a low-rank Schur term) is the fix;
- * - invalid frames, vertices and settings fail explicitly.
+ *   it rests on the sagging sheet; and the joint Newton step's own checks: the corners carry box and sheet within 5%
+ *   and the box's step lands on the pose the cloth solved for (block Gauss-Seidel, one body Newton step a cloth
+ *   iteration, failed both: corners 2.6x the load at 16 iterations, 1.6x at 64, pose 1-5 mm apart);
+ * - invalid frames, vertices and settings fail explicitly, and dynamic bodies on a cloth past one PCG patch.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -237,9 +236,10 @@ test('a light dynamic box dropped on a sheet held at its corners settles on it w
   });
 });
 
-test('the light box: corners carry box and sheet, and the box lands on the pose the cloth solved for', { skip: !gpu, todo: 'joint Newton step for dynamic bodies (block Gauss-Seidel is unconverged at a stiff contact)' }, async () => {
+test('the light box: corners carry box and sheet, and the box lands on the pose the cloth solved for', { skip: !gpu }, async t => {
   await withDevice(async device => {
     const { mismatch, mean, weight } = await lightBoxDrop(device);
+    t.diagnostic(`corners carry ${(mean / weight).toFixed(4)} x box and sheet; solved pose ${(1000 * mismatch).toFixed(4)} mm from the box's step`);
     assert.ok(Math.abs(mean / weight - 1) < 0.05, `the corners carry ${mean.toFixed(4)} N of box and sheet ${weight.toFixed(4)} N`);
     assert.ok(mismatch < 2e-4, `the cloth's solved pose is the box's own step (${(1000 * mismatch).toFixed(3)} mm apart)`);
   });
@@ -259,6 +259,13 @@ test('external terms fail explicitly on invalid frames, vertices and solvers', {
     assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), shape: { kind: 'cup' } as never }]), /unknown shape kind/);
     assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), end: { position_m: [0, 0, 0], orientation: [0, 0, 0, 2] } }]), /unit quaternion/);
     solver.destroy();
+    // The joint step sums a body's coupling inside the one-workgroup solve: past 256 vertices dynamic bodies fail.
+    const wide = clothGridData({ columns: 17, rows: 17, width_m: 0.3, height_m: 0.3, origin_m: [0, 0, 0] });
+    const { solver: big } = await solverFor(device, wide, [0, -G, 0], [0, 0, 0]);
+    big.setExternalVertices(Array.from({ length: 17 * 17 }, () => undefined));
+    assert.throws(() => big.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), body: { mass_kg: 1, inertia_kg_m2: [1, 1, 1] } }]), /one-patch cloth/);
+    big.setExternalFrames([frameAt([0, 0, 0], [0, 0, 0])]);
+    big.destroy();
     const model = buildClothSolverModel(prepareClothTopology(data, [net]), [net], []);
     await assert.rejects(ClothGPUSolver.create(device, model, { dt_s: DT, gravity_m_s2: [0, -G, 0], integrator: 'bdf2', newton: { ...CLOTH_NEWTON_SCENE_DEFAULTS, trustRegion: 'hybrid' },
       origin_m: [0, 0, 0], external: { kc_N_m: 1, radius_m: 1e-3 } }), /line-search Newton/);

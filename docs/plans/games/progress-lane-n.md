@@ -123,20 +123,28 @@ GPU healthy since the reboot: every run passed the guard (no rc 76/77/78, no 000
   - The todo records the real defect. Block Gauss-Seidel coupling (`extBody`, one body Newton step per cloth Newton
     iteration) is unconverged at a stiff contact (kc n much greater than m/dt^2). The corners carry 2.6x the load
     at 16 iterations and 1.6x at 64, and the box lands 1 to 5 mm from the pose the cloth solved for.
-- Probe `net-coupling` (from a snapshot, see below):
-  - the dipped poles reach 0.31;
-  - the net billows 9 mm downstream;
-  - no PARTICLES overflow.
-  - **Fails: the sweeping net ejects the duck at 6.5 m/s.** This is the same Gauss-Seidel defect, not a tuning
-    matter.
-  - The duck now starts upstream (`DUCK_NET_PROBE_DUCK_X`, default NET_X - 0.5). It drifts slowly (x -0.35 to
-    -0.165 by step 120), so the next probe should start it nearer the trough or run longer.
-- Fix in design: a joint Newton step for dynamic bodies, attachments to the dynamic poles included, in place of
-  `extBody`.
-  - Schur complement on the cloth: (A - B C^-1 B^T) dx = -g_c + B C^-1 g_b, then dp = -C^-1 (g_b + B^T dx).
-  - B is the contact and attachment coupling block. The low-rank term goes in the single-workgroup `pcgSolve`.
-  - One joint line search over the cloth and the body energy. A multi-patch PCG fails explicitly.
-  - Done when the light-box todo passes and the probe lifts the duck above 0.45 without ejecting it.
+- Joint Newton step for dynamic bodies (this commit) replaces the block Gauss-Seidel `extBody`.
+  - The bodies' 6 DOFs enter the cloth's Newton step through a Schur complement:
+    (A - B C^-1 B^T) dx = -g_c + B C^-1 g_b, then dp = -C^-1 (g_b + B^T dx). B is the contact and attachment
+    coupling; C is the body's Hessian plus its inertia at the predicted orientation.
+  - `extBodyPrep` builds C, inverts it and writes g_b once per Newton iteration. `nwGradient` adds the Schur
+    right-hand side. `pcgSolve` applies the low-rank term with two workgroup reductions per frame. `extBodyDir`
+    gives dp. `nwTrial` and `nwChoose` run one line search over the cloth and body energy and move the body's end
+    pose with the chosen step.
+  - A dynamic frame on a multi-patch or multigrid cloth fails explicitly (one-patch `pcgSolve` only).
+  - `tests/cloth-external.test.ts`: 6 pass, the light-box todo now among them. The corners carry 0.9999x box plus
+    sheet (was 2.6x), and the box lands 0.0002 mm from the pose the cloth solved for (was 1 to 5 mm).
+- Probe `net-coupling` (from the snapshot): passes.
+  - The dipped poles reach 0.320 (target 0.31), and the net billows 3 mm downstream.
+  - The lifted net carries the duck to y 0.620, rising with the poles (vy at most 0.9 m/s). There is no
+    ejection and no PARTICLES overflow.
+  - Scenario fix: the duck starts at NET_X - 0.35. From NET_X - 0.5 it reached only the trough's upstream hem by
+    the lift, and the hem flung it out past a pole (y 0.74 at 4 m/s).
+  - Lift check: the old `y > 0.45` sat inside the free duck's bob (0.424 to 0.462). The test now requires the
+    lifted duck's bottom to end above the highest point the free duck's top reaches over the last second.
+- **Frame cost: the net costs about 10.5 ms.** The probe's median frame is 17.2 ms with the net and 6.7 ms
+  without it, and the net has only 168 vertices. Next: stage timing with `DUCK_NET_PROBE_TIMING=1` (added to the
+  probe; it prints `info.clothPerformance`).
 - Voxel-collision boundary (scenes request 2): see "Answers to the scenes agent".
 
 Working around other lanes' work in progress: lane B's uncommitted `scene-shape.ts` WGSL fails pipeline creation in
@@ -161,8 +169,7 @@ uncommitted change.
 
 ## Resume list
 
-1. Joint Newton step for dynamic bodies, as above. Gates: the light-box todo becomes a pass, and the probe runs
-   once, exclusively.
+1. Attribute and cut the net's ~10.5 ms (stage timing first). The whole-frame target is 16.7 ms.
 2. Play each level once (60-step probe first, then one round). Re-measure pools from `H.PEAK_PARTICLES`; `scene.ts`
    POOLS is an estimate of 262144 particles.
 3. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms).

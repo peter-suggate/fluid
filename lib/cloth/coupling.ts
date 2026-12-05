@@ -11,7 +11,7 @@
  *
  * A body's frame over the step runs from its pose at the step start to its own prediction at the end (its velocity
  * over dt: the world integrates after the fluid and the cloth); a dynamic body (positive inverse mass, not held) also
- * carries its mass and inertia, and yields to the cloth within the step (extBody). The reactions return as impulses on the bodies in the
+ * carries its mass and inertia, and its pose joins the cloth's Newton step (the joint solve, external-wgsl.ts). The reactions return as impulses on the bodies in the
  * step's fluid exchange; Box3D applies them with the water's.
  */
 import type { RigidBodyState } from '../core/rigid-body';

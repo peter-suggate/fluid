@@ -18,11 +18,17 @@
  * - buoyancy: the displaced water's weight rho_w g m_v / rho_material x the wet fraction, a constant force in the step.
  *
  * Frames are the poses of rigid bodies over the step (start and end; the end pose starts as the body's own prediction,
- * its velocity over dt, since the body integrates after the cloth). A dynamic body (a frame with mass) is a block of
- * the same implicit step: after each Newton iteration extBody takes one Newton step of the body's own objective, its
- * inertia (M/dt^2 about the prediction) plus the attachment and contact energies at the cloth's iterate, and moves the
- * end pose (block Gauss-Seidel on the joint problem). So a light body pressed by a stiff net, or a pole carrying it,
- * yields within the step instead of taking the penalty explicitly (which is unstable once kc dt^2 / m is past a few). After the step extEnd sums each frame's reaction
+ * its velocity over dt, since the body integrates after the cloth). A dynamic body (a frame with mass) is six more
+ * unknowns of the same Newton step: its objective is its inertia (M/dt^2 about the prediction) plus the attachment and
+ * contact energies it shares with the cloth. Each Newton iteration solves the joint system
+ *   [A B; B^T C] [dx; dp] = -[g_c; g_b]
+ * by the Schur complement on the cloth: (A - B C^-1 B^T) dx = -g_c + B C^-1 g_b (extBodyPrep factors each body's 6x6 C
+ * and stores C^-1 and C^-1 g_b; nwGradient adds B C^-1 g_b to the right-hand side; pcgSolve adds the low-rank product
+ * -B C^-1 B^T u, its B^T u summed over the workgroup), then dp = -C^-1 (g_b + B^T dx) (extBodyDir). The line search
+ * takes the joint energy along (x + alpha dx, body pose + alpha dp), and nwChoose moves the end pose with the cloth.
+ * So a light body pressed by a stiff net, or a pole carrying it, takes the reaction the joint problem's solution gives
+ * (block Gauss-Seidel, one body step per cloth iteration, did not converge at a stiff contact: kc n >> m/dt^2 left the
+ * box's corners carrying 2.6x its weight and the probe's duck ejected at 6.5 m/s). After the step extEnd sums each frame's reaction
  * impulse dt F (attachment springs and contact penalties at the step's final pose, the torque about the frame's end
  * position), deterministically (one workgroup a frame, no atomics), and marks each vertex whose body contact switched
  * on, which restarts the BDF2 history exactly as an OGC contact onset does.
@@ -46,14 +52,18 @@ export const CLOTH_EXT_SEGMENTS = 4;
 /** Frames one document's table holds. */
 export const CLOTH_EXT_FRAMES = 16;
 /** vec4 records a frame. */
-export const CLOTH_EXT_FRAME_RECORDS = 10;
+export const CLOTH_EXT_FRAME_RECORDS = 25;
 /** Records of a frame: end position (xyz, cloth-local) and shape kind (w); end orientation (quaternion xyzw); shape
  * dimensions (xyz) and contact reach (w, the shape's bounding radius; 0: no contact with this frame); start position
  * (xyz) and anchors pending (w: 1 the step that begins an attachment to it); start orientation; the reaction's linear
  * impulse (xyz, N s) and angular impulse about the end position (xyz, N m s), written by extEnd; the body's mass (x,
  * kg; 0: kinematic, its end pose given) and principal inertia in its own axes (yzw, kg m^2); the body's predicted end
- * position (its own velocity over dt) and orientation, from which extBody moves the end pose. */
-export const CLOTH_EXT_FRAME = { end: 0, endOrientation: 1, shape: 2, start: 3, startOrientation: 4, linear: 5, angular: 6, body: 7, predicted: 8, predictedOrientation: 9 } as const;
+ * position (its own velocity over dt) and orientation, about which its inertia acts. A dynamic body's Newton records
+ * (extBodyPrep, extBodyDir; zero for a kinematic frame): C^-1 by 3x3 blocks, columns xyz (the linear block, the
+ * linear-angular block, the angular block); its gradient g_b (linear xyz and w 1 while it is not stationary; angular
+ * xyz); C^-1 g_b (linear, angular); and the iteration's direction dp (linear, angular). */
+export const CLOTH_EXT_FRAME = { end: 0, endOrientation: 1, shape: 2, start: 3, startOrientation: 4, linear: 5, angular: 6, body: 7, predicted: 8, predictedOrientation: 9,
+  inverseLinear: 10, inverseCross: 13, inverseAngular: 16, gradient: 19, gradientAngular: 20, rhs: 21, step: 23 } as const;
 /** Shape kinds: dimensions are a sphere's (radius), a capsule's (radius, half segment along y), a cylinder's (radius,
  * half height along y) or a box's half extents. */
 export const CLOTH_EXT_SHAPE = { none: 0, sphere: 1, capsule: 2, cylinder: 3, box: 4 } as const;
@@ -91,24 +101,90 @@ fn extShape(kind: u32, dims: vec3f, p: vec3f) -> vec4f {
   let l = length(c);
   return vec4f(select(vec3f(0.0, 1.0, 0.0), c / l, l > 0.0), l - dims.x);
 }
-// Frame f's contact with x (cloth-local): the outward normal and the penetration r - d (w > 0 in contact, else zero).
-fn extContactAt(f: u32, x: vec3f) -> vec4f {
+// A frame's pose: position (cloth-local) and orientation.
+struct ExtPose { p: vec3f, q: vec4f }
+// A body twist or wrench: linear and angular parts.
+struct ExtTwist { l: vec3f, a: vec3f }
+fn extQuatMul(a: vec4f, b: vec4f) -> vec4f { return vec4f(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz)); }
+// exp of a rotation vector as a unit quaternion.
+fn extQuatExp(t: vec3f) -> vec4f { let an = length(t); return select(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(t * (sin(0.5 * an) / an), cos(0.5 * an)), an > 1e-12); }
+// The rotation vector of q qh^-1 (the shorter way round).
+fn extRotVec(q: vec4f, qh: vec4f) -> vec3f {
+  var e = vec4f(qh.w * q.xyz - q.w * qh.xyz - cross(q.xyz, qh.xyz), q.w * qh.w + dot(q.xyz, qh.xyz));
+  if (e.w < 0.0) { e = -e; }
+  let s = length(e.xyz); return select(vec3f(0.0), e.xyz * (2.0 * atan2(s, e.w) / s), s > 1e-12);
+}
+fn extDynamic(f: u32) -> bool { return extFrame(f, ${CLOTH_EXT_FRAME.body}u).x > 0.0; }
+fn extTwistAt(f: u32, r: u32) -> ExtTwist { return ExtTwist(extFrame(f, r).xyz, extFrame(f, r + 1u).xyz); }
+// Frame f's end pose moved by alpha times this iteration's direction dp (alpha 0, or a kinematic frame: the end pose).
+fn extPose(f: u32, alpha: f32) -> ExtPose {
+  let p = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz; let q = extFrame(f, ${CLOTH_EXT_FRAME.endOrientation}u);
+  if (alpha == 0.0 || !extDynamic(f)) { return ExtPose(p, q); }
+  let dp = extTwistAt(f, ${CLOTH_EXT_FRAME.step}u);
+  return ExtPose(p + alpha * dp.l, normalize(extQuatMul(extQuatExp(alpha * dp.a), q)));
+}
+// Frame f at pose o: its contact with x (cloth-local), the outward normal and the penetration r - d (w > 0 in contact, else zero).
+fn extContactPose(f: u32, x: vec3f, o: ExtPose) -> vec4f {
   let s = extFrame(f, ${CLOTH_EXT_FRAME.shape}u);
   if (!(s.w > 0.0)) { return vec4f(0.0); }
-  let e = extFrame(f, ${CLOTH_EXT_FRAME.end}u); let r = P.extK.y; let rel = x - e.xyz; let reach = s.w + r;
+  let r = P.extK.y; let rel = x - o.p; let reach = s.w + r;
   if (dot(rel, rel) >= reach * reach) { return vec4f(0.0); }
-  let q = extFrame(f, ${CLOTH_EXT_FRAME.endOrientation}u); let sd = extShape(u32(e.w), s.xyz, qInvRot(q, rel));
+  let sd = extShape(u32(extFrame(f, ${CLOTH_EXT_FRAME.end}u).w), s.xyz, qInvRot(o.q, rel));
   let pen = r - sd.w;
   if (!(pen > 0.0)) { return vec4f(0.0); }
-  return vec4f(qRot(q, sd.xyz), pen);
+  return vec4f(qRot(o.q, sd.xyz), pen);
 }
-// Vertex v's attachment: its target in the frame's end pose (xyz) and spring stiffness (w; 0: not attached).
-fn extAttach(v: u32) -> vec4f {
+fn extContactAt(f: u32, x: vec3f) -> vec4f { return extContactPose(f, x, extPose(f, 0.0)); }
+// Vertex v's attachment frame slot + 1 (0: not attached).
+fn extAttachFrame(v: u32) -> u32 { return select(0u, u32(state[extSeg(EXT_TERM, v)].x), state[extSeg(EXT_ATT, v)].w > 0.0); }
+// Vertex v's attachment: its target in its frame's end pose moved by alpha dp (xyz) and spring stiffness (w; 0: not attached).
+fn extAttachAt(v: u32, alpha: f32) -> vec4f {
   let a = state[extSeg(EXT_ATT, v)];
   if (!(a.w > 0.0)) { return vec4f(0.0); }
-  let f = u32(state[extSeg(EXT_TERM, v)].x) - 1u;
-  return vec4f(qRot(extFrame(f, ${CLOTH_EXT_FRAME.endOrientation}u), a.xyz) + extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz, a.w * referenceStiffness(v));
+  let o = extPose(u32(state[extSeg(EXT_TERM, v)].x) - 1u, alpha);
+  return vec4f(qRot(o.q, a.xyz) + o.p, a.w * referenceStiffness(v));
 }
+fn extAttach(v: u32) -> vec4f { return extAttachAt(v, 0.0); }
+// The coupling block B_vf (the joint Hessian's cloth-body block of vertex v and frame f, at the end pose) applied to
+// a body twist z: contact -kc n (n.z_l + (r x n).z_a) about the contact point; attachment k (-z_l + r x z_a) about
+// the target. B_vf^T u is extCoupleT.
+fn extCouple(f: u32, v: u32, x: vec3f, z: ExtTwist) -> vec3f {
+  var out = vec3f(0.0); let c = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
+  if (extAttachFrame(v) == f + 1u) { let at = extAttach(v); out += at.w * (cross(at.xyz - c, z.a) - z.l); }
+  let ct = extContactAt(f, x);
+  if (ct.w > 0.0) { let n = ct.xyz; let rn = cross(x - (P.extK.y - ct.w) * n - c, n); out -= P.extK.x * (dot(n, z.l) + dot(rn, z.a)) * n; }
+  return out;
+}
+fn extCoupleT(f: u32, v: u32, x: vec3f, u: vec3f) -> ExtTwist {
+  var out = ExtTwist(vec3f(0.0), vec3f(0.0)); let c = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
+  if (extAttachFrame(v) == f + 1u) { let at = extAttach(v); out.l -= at.w * u; out.a -= at.w * cross(at.xyz - c, u); }
+  let ct = extContactAt(f, x);
+  if (ct.w > 0.0) { let n = ct.xyz; let rn = cross(x - (P.extK.y - ct.w) * n - c, n); let s = P.extK.x * dot(n, u); out.l -= s * n; out.a -= s * rn; }
+  return out;
+}
+// Whether vertex v couples to frame f (attached to it, or touching its shape).
+fn extCouples(f: u32, v: u32, x: vec3f) -> bool { return extAttachFrame(v) == f + 1u || extContactAt(f, x).w > 0.0; }
+// C_f^-1 z (extBodyPrep's inverse; zero for a kinematic frame).
+fn extInverse(f: u32, z: ExtTwist) -> ExtTwist {
+  let b = P.ext.w + f * EXT_FR; let L = ${CLOTH_EXT_FRAME.inverseLinear}u; let X = ${CLOTH_EXT_FRAME.inverseCross}u; let A = ${CLOTH_EXT_FRAME.inverseAngular}u;
+  let Cl = mat3x3f(state[b + L].xyz, state[b + L + 1u].xyz, state[b + L + 2u].xyz);
+  let Cx = mat3x3f(state[b + X].xyz, state[b + X + 1u].xyz, state[b + X + 2u].xyz);
+  let Ca = mat3x3f(state[b + A].xyz, state[b + A + 1u].xyz, state[b + A + 2u].xyz);
+  return ExtTwist(Cl * z.l + Cx * z.a, transpose(Cx) * z.l + Ca * z.a);
+}
+// Dynamic frame f's inertia energy at pose o: (m |p - p^|^2 + theta^T Ih theta) / (2 dt^2), theta the rotation from
+// the predicted orientation and Ih the world inertia there (fixed over the step, so the gradient is Ih theta / dt^2).
+fn extInertia(f: u32, o: ExtPose) -> f32 {
+  let body = extFrame(f, ${CLOTH_EXT_FRAME.body}u);
+  if (!(body.x > 0.0)) { return 0.0; }
+  let qh = extFrame(f, ${CLOTH_EXT_FRAME.predictedOrientation}u); let dl = o.p - extFrame(f, ${CLOTH_EXT_FRAME.predicted}u).xyz;
+  let th = extRotVec(o.q, qh); let tb = qInvRot(qh, th); let dt = P.extK.z;
+  return 0.5 * (body.x * dot(dl, dl) + dot(tb, body.yzw * tb)) / (dt * dt);
+}
+// The body's own length (torque against force in its stationarity and step tests): its contact reach, at least r.
+fn extBodyLength(f: u32) -> f32 { return max(extFrame(f, ${CLOTH_EXT_FRAME.shape}u).w, P.extK.y); }
+// Whether dynamic frame f's gradient is outside the residual tolerance (extBodyPrep's flag).
+fn extUnsettled(f: u32) -> bool { return extFrame(f, ${CLOTH_EXT_FRAME.gradient}u).w > 0.0; }
 fn extUp() -> vec3f { let g = P.gravity.xyz; let l = length(g); return select(vec3f(0.0, 1.0, 0.0), -g / l, l > 0.0); }
 // The external terms' gradient and Hessian block at vertex v at xv.
 fn extSystem(v: u32, xv: vec3f) -> System {
@@ -134,14 +210,15 @@ fn extSystem(v: u32, xv: vec3f) -> System {
   }
   return s;
 }
-// The external terms' energy at vertex v at xv, measured from the step start x_t where a term is linear (buoyancy).
-fn extEnergy(v: u32, xv: vec3f) -> f32 {
+// The external terms' energy at vertex v at xv, the frames at their end poses moved by alpha dp (the line search's
+// trial), measured from the step start x_t where a term is linear (buoyancy).
+fn extEnergyAt(v: u32, xv: vec3f, alpha: f32) -> f32 {
   if (P.ext.z == 0u) { return 0.0; }
   var e = 0.0;
-  let at = extAttach(v);
+  let at = extAttachAt(v, alpha);
   if (at.w > 0.0) { let r = xv - at.xyz; e += 0.5 * at.w * dot(r, r); }
   let kc = P.extK.x;
-  for (var f = 0u; f < P.ext.y; f++) { let c = extContactAt(f, xv); if (c.w > 0.0) { e += 0.5 * kc * c.w * c.w; } }
+  for (var f = 0u; f < P.ext.y; f++) { let c = extContactPose(f, xv, extPose(f, alpha)); if (c.w > 0.0) { e += 0.5 * kc * c.w * c.w; } }
   let fl = state[extSeg(EXT_FLUID, v)];
   if (fl.w > 0.0) {
     let t = state[extSeg(EXT_TERM, v)]; let h = hEff();
@@ -151,6 +228,7 @@ fn extEnergy(v: u32, xv: vec3f) -> f32 {
   }
   return e;
 }
+fn extEnergy(v: u32, xv: vec3f) -> f32 { return extEnergyAt(v, xv, 0.0); }
 
 // A new state's first step (uploadState zeroes the normals finishStep keeps): the drag's sheet normals at the live pose.
 @compute @workgroup_size(${workgroup}) fn extNormals(@builtin(global_invocation_id) id: vec3u) {
@@ -215,14 +293,15 @@ var<workgroup> extAng: array<vec3f, ${workgroup}>;
   }
 }
 
-// After each Newton iteration: workgroup f takes one Newton step of dynamic frame f's own objective at the cloth's
-// iterate (block Gauss-Seidel), in the body's twist (dp, dtheta) about its current end pose c, q:
-//   (M/dt^2 + H) [dp; dtheta] = [F; tau] - M/dt^2 [c - p^; theta(q q^-1)]
-// with M = diag(m I, R I_body R^T), and F, tau, H the attachments' and contacts' generalized force on the body and
-// their Gauss-Newton Hessian, summed over every vertex deterministically. A kinematic frame (mass 0) keeps its pose.
+// Before each Newton iteration's gradient: workgroup f sums dynamic frame f's share of the attachments and contacts at
+// the iterate (its generalized force [F; tau] and their Gauss-Newton Hessian, over every vertex deterministically), and
+// lane 0 forms the body's block of the joint system in its twist (dp, dtheta) about the end pose c, q:
+//   C = M/dt^2 + H,  g_b = M/dt^2 [c - p^; theta(q qh^-1)] - [F; tau]
+// with M = diag(m I, Ih) (Ih the world inertia at the predicted orientation, as extInertia), and stores C^-1 (by
+// Cholesky), g_b with its stationarity flag, and C^-1 g_b. A kinematic frame stores zeros (no unknowns: B C^-1 vanishes).
 var<workgroup> extBodyRed: array<array<vec4f, 7>, ${workgroup}>;
 fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-r.z, 0.0, r.x), vec3f(r.y, -r.x, 0.0)); }
-@compute @workgroup_size(${workgroup}) fn extBody(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
+@compute @workgroup_size(${workgroup}) fn extBodyPrep(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
   let f = wg.x;
   if (P.ext.z == 0u || f >= P.ext.y) { return; }
   // (A kinematic frame still runs the reduction: its mass is storage, so returning before the barriers would not be
@@ -232,8 +311,9 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
   // Lane sums: force (3), torque (3), and the 6x6 Hessian's blocks Hpp (6, symmetric), Hpt (9), Htt (6, symmetric).
   var F = vec3f(0.0); var T = vec3f(0.0); var Hpp = mat3x3f(); var Hpt = mat3x3f(); var Htt = mat3x3f();
   for (var v = lane; v < P.n.x; v += ${workgroup}u) {
+    // (A pinned vertex is no unknown, but its attachment and contact still load the body.)
     let x = pos(v);
-    if (state[extSeg(EXT_ATT, v)].w > 0.0 && u32(state[extSeg(EXT_TERM, v)].x) == f + 1u) {
+    if (extAttachFrame(v) == f + 1u) {
       let at = extAttach(v); let k = at.w; let r = at.xyz - c.xyz; let Fv = k * (x - at.xyz); let X = extCross(r);
       F += Fv; T += cross(r, Fv);
       Hpp += k * IDENTITY; Hpt -= k * X; Htt -= k * (X * X);
@@ -254,25 +334,26 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
     if (lane < stride) { for (var k = 0u; k < 7u; k++) { extBodyRed[lane][k] += extBodyRed[lane + stride][k]; } }
     workgroupBarrier();
   }
-  if (lane != 0u || !(body.x > 0.0)) { return; }
+  if (lane != 0u) { return; }
+  if (!(body.x > 0.0)) {
+    for (var k = ${CLOTH_EXT_FRAME.inverseLinear}u; k < ${CLOTH_EXT_FRAME.step + 2}u; k++) { state[base + k] = vec4f(0.0); }
+    return;
+  }
   let a = extBodyRed[0];
   let Fs = a[0].xyz; let Ts = vec3f(a[0].w, a[1].xy);
   let pp = mat3x3f(vec3f(a[1].z, a[1].w, a[2].x), vec3f(a[1].w, a[2].y, a[2].z), vec3f(a[2].x, a[2].z, a[2].w));
   let pt = mat3x3f(a[3].xyz, vec3f(a[3].w, a[4].xy), vec3f(a[4].zw, a[5].x));
   let tt = mat3x3f(vec3f(a[5].y, a[5].z, a[5].w), vec3f(a[5].z, a[6].x, a[6].y), vec3f(a[5].w, a[6].y, a[6].z));
-  // Inertia about the prediction: m/dt^2 and R I_body R^T / dt^2 (the rotation's deviation as a rotation vector).
+  // Inertia about the prediction: m/dt^2 and Ih / dt^2 (the rotation's deviation as a rotation vector).
   let dt = P.extK.z; let w = 1.0 / (dt * dt);
   let ph = state[base + ${CLOTH_EXT_FRAME.predicted}u].xyz; let qh = state[base + ${CLOTH_EXT_FRAME.predictedOrientation}u];
-  var e = vec4f(qh.w * q.xyz - q.w * qh.xyz - cross(q.xyz, qh.xyz), q.w * qh.w + dot(q.xyz, qh.xyz));
-  if (e.w < 0.0) { e = -e; }
-  let s = length(e.xyz); let theta = select(vec3f(0.0), e.xyz * (2.0 * atan2(s, e.w) / s), s > 1e-12);
-  let R = mat3x3f(qRot(q, vec3f(1.0, 0.0, 0.0)), qRot(q, vec3f(0.0, 1.0, 0.0)), qRot(q, vec3f(0.0, 0.0, 1.0)));
+  let theta = extRotVec(q, qh);
+  let R = mat3x3f(qRot(qh, vec3f(1.0, 0.0, 0.0)), qRot(qh, vec3f(0.0, 1.0, 0.0)), qRot(qh, vec3f(0.0, 0.0, 1.0)));
   let Iw = R * mat3x3f(vec3f(body.y, 0.0, 0.0), vec3f(0.0, body.z, 0.0), vec3f(0.0, 0.0, body.w)) * transpose(R);
-  // The 6x6 system, column-major in A[col * 6 + row], solved by Cholesky.
-  var A: array<f32, 36>; var b: array<f32, 6>;
-  let rp = Fs - body.x * w * (c.xyz - ph); let rt = Ts - w * (Iw * theta);
+  let gl = body.x * w * (c.xyz - ph) - Fs; let ga = w * (Iw * theta) - Ts;
+  // C, column-major in A[col * 6 + row], factored by Cholesky; then C^-1 column by column.
+  var A: array<f32, 36>;
   for (var i = 0u; i < 3u; i++) {
-    b[i] = rp[i]; b[i + 3u] = rt[i];
     for (var j = 0u; j < 3u; j++) {
       A[j * 6u + i] = pp[j][i] + select(0.0, body.x * w, i == j);
       A[(j + 3u) * 6u + i] = pt[j][i];
@@ -290,13 +371,27 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
       A[j * 6u + i] = t / l;
     }
   }
-  for (var i = 0u; i < 6u; i++) { var t = b[i]; for (var k = 0u; k < i; k++) { t -= A[k * 6u + i] * b[k]; } b[i] = t / A[i * 6u + i]; }
-  for (var ii = 0u; ii < 6u; ii++) { let i = 5u - ii; var t = b[i]; for (var k = i + 1u; k < 6u; k++) { t -= A[i * 6u + k] * b[k]; } b[i] = t / A[i * 6u + i]; }
-  let dp = vec3f(b[0], b[1], b[2]); let dth = vec3f(b[3], b[4], b[5]); let an = length(dth);
-  let dq = select(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(dth * (sin(0.5 * an) / an), cos(0.5 * an)), an > 1e-12);
-  let nq = vec4f(dq.w * q.xyz + q.w * dq.xyz + cross(dq.xyz, q.xyz), dq.w * q.w - dot(dq.xyz, q.xyz));
-  state[base + ${CLOTH_EXT_FRAME.end}u] = vec4f(c.xyz + dp, c.w);
-  state[base + ${CLOTH_EXT_FRAME.endOrientation}u] = normalize(nq);
+  var inv: array<f32, 36>;
+  for (var col = 0u; col < 6u; col++) {
+    var b: array<f32, 6>;
+    for (var i = 0u; i < 6u; i++) { b[i] = select(0.0, 1.0, i == col); }
+    for (var i = 0u; i < 6u; i++) { var t = b[i]; for (var k = 0u; k < i; k++) { t -= A[k * 6u + i] * b[k]; } b[i] = t / A[i * 6u + i]; }
+    for (var ii = 0u; ii < 6u; ii++) { let i = 5u - ii; var t = b[i]; for (var k = i + 1u; k < 6u; k++) { t -= A[i * 6u + k] * b[k]; } b[i] = t / A[i * 6u + i]; }
+    for (var i = 0u; i < 6u; i++) { inv[col * 6u + i] = b[i]; }
+  }
+  // Blocks by columns: linear (rows 0-2, cols 0-2), cross (rows 0-2, cols 3-5), angular (rows 3-5, cols 3-5).
+  for (var j = 0u; j < 3u; j++) {
+    state[base + ${CLOTH_EXT_FRAME.inverseLinear}u + j] = vec4f(inv[j * 6u], inv[j * 6u + 1u], inv[j * 6u + 2u], 0.0);
+    state[base + ${CLOTH_EXT_FRAME.inverseCross}u + j] = vec4f(inv[(j + 3u) * 6u], inv[(j + 3u) * 6u + 1u], inv[(j + 3u) * 6u + 2u], 0.0);
+    state[base + ${CLOTH_EXT_FRAME.inverseAngular}u + j] = vec4f(inv[(j + 3u) * 6u + 3u], inv[(j + 3u) * 6u + 4u], inv[(j + 3u) * 6u + 5u], 0.0);
+  }
+  // Stationary: |g_l|^2 + |g_a / L|^2 within the Newton residual tolerance (the cloth's |P g|^2 test, newton1.z).
+  let L = extBodyLength(f); let unsettled = dot(gl, gl) + dot(ga, ga) / (L * L) > bitcast<f32>(P.newton1.z);
+  state[base + ${CLOTH_EXT_FRAME.gradient}u] = vec4f(gl, select(0.0, 1.0, unsettled));
+  state[base + ${CLOTH_EXT_FRAME.gradientAngular}u] = vec4f(ga, 0.0);
+  let z = extInverse(f, ExtTwist(gl, ga));
+  state[base + ${CLOTH_EXT_FRAME.rhs}u] = vec4f(z.l, 0.0); state[base + ${CLOTH_EXT_FRAME.rhs + 1}u] = vec4f(z.a, 0.0);
+  state[base + ${CLOTH_EXT_FRAME.step}u] = vec4f(0.0); state[base + ${CLOTH_EXT_FRAME.step + 1}u] = vec4f(0.0);
 }
 `;
 }

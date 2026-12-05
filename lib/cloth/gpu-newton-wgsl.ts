@@ -49,6 +49,7 @@ import { clothMultigridWGSL, type ClothMGLayout } from './multigrid';
  * within rounding). Delta starts at ||d||_M of the line search's last (full) step.
  */
 import { CLOTH_LINE_SEARCH } from './oracle';
+import { CLOTH_EXT_FRAME, CLOTH_EXT_FRAMES } from './external-wgsl';
 
 export const CLOTH_NEWTON_SEGMENTS = { g: 0, r0: 1, r1: 2, w0: 3, w1: 4, s0: 5, s1: 6, d: 7, p: 8, m0: 9, m1: 10, moves: 11 } as const;
 /** Line-search trials per Newton iteration: steps 1, 1/2, ..., 2^-(TRIALS-1). */
@@ -524,7 +525,12 @@ fn pcgBlock(blocks: u32, k: u32, c: u32, lane: u32) -> u32 { return blocks + (3u
     }
     nwAssembleRow(v, &Hb, &Bw);
   }
-  var r0 = -g;
+  var r0 = -g;${external ? `
+  // The joint system's Schur right-hand side: -g_c + sum over dynamic frames of B_vf C_f^-1 g_f (external-wgsl.ts).
+  if (P.ext.z != 0u && !nwPinned(v)) {
+    let xv = pos(v);
+    for (var f = 0u; f < P.ext.y; f++) { if (extDynamic(f)) { r0 += extCouple(f, v, xv, extTwistAt(f, ${CLOTH_EXT_FRAME.rhs}u)); } }
+  }` : ''}
   ${contact ? `nw[nseg(NW_HINV, v)] = M0; nw[nseg(NW_HINV + 1u, v)] = M1;
   // The reduced system: r0 = -P g and the preconditioner P M^-1 P (pinned rows: no set, P = I on zero rows).
   if (!nwPinned(v)) {
@@ -630,7 +636,12 @@ var<workgroup> pcgRed: array<vec4f, PCG_PATCH>;
 var<workgroup> pcgOut: vec4f;
 var<workgroup> pcgScal: vec4f;
 var<workgroup> pcgNorm: vec4f;
-var<workgroup> pcgTrust: vec4f;
+var<workgroup> pcgTrust: vec4f;${external ? `
+// pcgSolve's dynamic frames: the coupled frames' mask (built atomically, then uniform with the bodies' stationarity),
+// and the low-rank product's per-frame sum (64 B, within clothPCGSharedCap's reserve).
+var<workgroup> extMaskA: atomic<u32>;
+var<workgroup> extMask: vec2u;
+var<workgroup> extY: array<vec4f, 2>;` : ''}
 // Where the product's far columns and contact partners read their vector: 0 the PCG's u, 1 the trust-region trial's
 // move (nwModel).
 var<private> pcgSrc: u32;
@@ -731,7 +742,20 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
   let tr = NW_HYBRID && trust.x != 0.0;
   // ||d||_M^2, <d, p>_M, ||p||_M^2 (the recurrences of pcgStep), d's norm after the last update, the boundary reached.
   var dd = 0.0; var dp = 0.0; var pp = 0.0; var dn = 0.0; var edge = false;
-  var tol2 = bitcast<f32>(P.newton1.y);
+  var tol2 = bitcast<f32>(P.newton1.y);${external ? `
+  // The dynamic frames the patch's rows couple to (fixed over the solve: the iterate and the end poses hold), and whether
+  // a body is not stationary (then the solve's residual test cannot end Newton: dx = 0 leaves dp = -C^-1 g_b).
+  if (own && !nwPinned(v) && P.ext.z != 0u) {
+    let xv = pos(v);
+    for (var f = 0u; f < P.ext.y; f++) { if (extDynamic(f) && extCouples(f, v, xv)) { atomicOr(&extMaskA, 1u << f); } }
+  }
+  workgroupBarrier();
+  if (lead) {
+    var still = 0u;
+    if (P.ext.z != 0u) { for (var f = 0u; f < P.ext.y; f++) { if (extDynamic(f) && extUnsettled(f)) { still = 1u; } } }
+    extMask = vec2u(atomicLoad(&extMaskA), still);
+  }
+  let extM = workgroupUniformLoad(&extMask);` : ''}
   for (var i = 0u; i <= cap; i++) {
     if (i > 0u) {
       // gamma = r.u, delta = w.u of iteration i - 1 (pcgRed[0] after the reduction below), uniform.
@@ -741,7 +765,7 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
         gamma0 = gam;
         tol2 = pcgForcing(sums.z, prior, ctl.w);
         if (lead) { var rr = prior; if (ctl.w == 0.0) { rr.x = sums.z; } rr.y = sums.z; rr.z = tol2; nw[nwControl() + 1u] = rr; nw[pcgScalar(0u)] = vec4f(gam, tol2, 0.0, 0.0); }
-        if (sums.z <= bitcast<f32>(P.newton1.z) && sums.w == 0.0) { stop = 2u; break; }
+        if (sums.z <= bitcast<f32>(P.newton1.z) && sums.w == 0.0${external ? ' && extM.y == 0u' : ''}) { stop = 2u; break; }
       }
       if (!(gam > tol2 * gamma0)) { stop = 1u; break; }
       var beta = 0.0; var denom = sums.y;
@@ -779,7 +803,28 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
         w += e.y * pcgULocal(bitcast<u32>(e.x)) + e.w * pcgULocal(bitcast<u32>(e.z));
       }
       ${contact ? `if (!nwPinned(v)) { w = nwProjectP(v, w + ${contactHv}); }` : proximity ? 'if (!nwPinned(v)) { w += pxVertexHv(v); }' : ''}
-    }
+    }${external ? `
+    // The Schur complement's low-rank product: w_v -= B_vf C_f^-1 y_f, y_f = sum_j B_jf^T u_j over the coupled
+    // dynamic frames (projected as the row's other terms are; a pinned row has u = 0 and takes none).
+    for (var f = 0u; f < ${CLOTH_EXT_FRAMES}u; f++) {
+      if ((extM.x & (1u << f)) == 0u) { continue; }
+      var t = ExtTwist(vec3f(0.0), vec3f(0.0));
+      if (own && !nwPinned(v)) { t = extCoupleT(f, v, pos(v), u); }
+      // Two sums through pcgRed (the solve's own reduction array; each ends in a uniform load, a barrier, before reuse).
+      for (var h = 0u; h < 2u; h++) {
+        pcgRed[lane] = select(vec4f(t.a.yz, 0.0, 0.0), vec4f(t.l, t.a.x), h == 0u);
+        workgroupBarrier();
+        for (var st = PCG_PATCH / 2u; st > 0u; st >>= 1u) { if (lane < st) { pcgRed[lane] += pcgRed[lane + st]; } workgroupBarrier(); }
+        if (lead) { extY[h] = pcgRed[0]; }
+        workgroupBarrier();
+      }
+      let y = workgroupUniformLoad(&extY);
+      if (own && !nwPinned(v)) {
+        let z = extInverse(f, ExtTwist(y[0].xyz, vec3f(y[0].w, y[1].xy)));
+        let lr = -extCouple(f, v, pos(v), z);
+        w += ${contact ? 'nwProjectP(v, lr)' : 'lr'};
+      }
+    }` : ''}
     // The reduction's barriers also order this iteration's reads of the staged u before the next one overwrites it;
     // pcgOut is read after the next iteration's uniform load (a barrier).
     ${reduce(`vec4f(dot(r, u), dot(w, u), select(0.0, dot(r, r), i == 0u), select(0.0, f32(own && nw[nseg(${S.g}u, v)].w > 1.0), i == 0u))`)}
@@ -856,7 +901,8 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
     if (cut != 0.0) { for (var k = 0u; k < ${CLOTH_NEWTON_TRIALS}u; k++) { trav[k / 4u][k % 4u] = nw[nseg(${S.moves}u + k, v)].w; } }` : ''}
     let w = vertexRest(v).x / (h * h); let rv = xv - state[seg(S_Y, v)].xyz; let gs = grabSpring(v, xv);
     let damped = P.state1.z != 0u;${external ? `
-    // The external terms (attachments, frame contact, drag, buoyancy) as the exact change of their energy.
+    // The external terms (attachments, frame contact, drag, buoyancy) as the exact change of their energy, the dynamic
+    // frames at their trial poses (end pose + alpha dp: the joint step's).
     let ex0 = extEnergy(v, xv);` : ''}
     var alpha = 1.0;
     for (var k = 0u; k < ${CLOTH_NEWTON_TRIALS}u; k++) {
@@ -864,7 +910,7 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
       nwS[k / 4u][k % 4u] = dot(gv, d);
       let lin = w * dot(rv, d) + dot(gs.xyz, d); let quad = 0.5 * (w + gs.w) * dot(d, d);
       nwAdd(k, vec2f(lin + quad, abs(lin) + quad + (w * length(rv) + length(gs.xyz)) * length(d)));${external ? `
-      { let exk = extEnergy(v, xv + d); nwAdd(k, vec2f(exk - ex0, abs(ex0) + abs(exk))); }` : ''}
+      { let exk = extEnergyAt(v, xv + d, alpha); nwAdd(k, vec2f(exk - ex0, abs(ex0) + abs(exk))); }` : ''}
       alpha *= 0.5;
     }
     for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
@@ -1047,7 +1093,9 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
     counts = vec4f(counts.x, counts.y + 1.0, counts.z + select(1.0, 0.0, chosen > 0.0), rho);
   } else {
     for (var k = 0u; k < ${CLOTH_NEWTON_TRIALS}u; k++) {
-      let e = select(E1[k - 4u], E0[k], k < 4u); let fl = select(F1[k - 4u], F0[k], k < 4u); let sl = select(S1[k - 4u], S0[k], k < 4u);
+      var e = select(E1[k - 4u], E0[k], k < 4u); var fl = select(F1[k - 4u], F0[k], k < 4u); var sl = select(S1[k - 4u], S0[k], k < 4u);${external ? `
+      // The dynamic bodies' inertia along the joint step, and their share of the slope (g_b . alpha dp).
+      { let bt = extBodiesTrial(alpha); e += bt.x; fl += bt.y; sl += bt.z; }` : ''}
       if (sl < 0.0 && e <= ${CLOTH_LINE_SEARCH.armijo} * sl + 4.0 * EPS32 * fl) { chosen = alpha; ${contact ? 'held = select(T1[k - 4u], T0[k], k < 4u); ' : ''}break; }
       alpha *= 0.5;
     }
@@ -1076,12 +1124,22 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
   // Nor is a small step convergence while the iterate is not stationary (Claude's ruling on RESULT 43: stiff barriers
   // keep steps short at |g| far above the f32 floor): every vertex's gradient (sm.w, nwGradient's g.w: the whole
   // gradient, a certificate's load counted as residual) within the f32 floor of its gradient.
-  let small = chosen > 0.0 && chosen * sqrt(sm.y) <= tolV * hEff() && held == 0.0 && sm.w <= 1.0 && !(region && tn.y != 0.0);
+  ${external ? `// The dynamic bodies move with the cloth by the accepted step (their end poses: the next iteration's linearization).
+  if (chosen > 0.0 && P.ext.z != 0u) {
+    for (var f = 0u; f < P.ext.y; f++) {
+      if (!extDynamic(f)) { continue; }
+      let o = extPose(f, chosen); let b = P.ext.w + f * EXT_FR;
+      state[b + ${CLOTH_EXT_FRAME.end}u] = vec4f(o.p, state[b + ${CLOTH_EXT_FRAME.end}u].w); state[b + ${CLOTH_EXT_FRAME.endOrientation}u] = o.q;
+    }
+  }` : ''}
+  // A dynamic body takes the same rules: its step within tol h~ (its rotation at its length) and its gradient within tolerance.
+  let bodies = ${external ? 'extBodiesSettled(chosen, tolV * hEff())' : 'true'};
+  let small = chosen > 0.0 && chosen * sqrt(sm.y) <= tolV * hEff() && held == 0.0 && sm.w <= 1.0 && !(region && tn.y != 0.0) && bodies;
   // (A rejected trust-region step is no stall: Delta shrinks and Newton runs on.) A stall is convergence only at a
   // stationary iterate (every vertex's whole gradient within its f32 floor, as for a small step): elsewhere no trial
   // descending is no answer (C1 RESULT 49: off the detection point the contact's g was not the trial energy's gradient,
   // and the stall read as done at |g| 0.16 |m g|), so Newton runs on and the contact hook re-detects about the iterate.
-  let stalled = chosen == 0.0 && !(sm.x > 0.0) && !region && sm.w <= 1.0;
+  let stalled = chosen == 0.0 && !(sm.x > 0.0) && !region && sm.w <= 1.0 && bodies;
   nw[nwControl()] = vec4f(select(0.0, ${DONE}, stalled || small), 0.0, chosen, ctl.w + 1.0);
 }
 
@@ -1114,6 +1172,53 @@ ${contact ? `// After the line search and before the move (every position still 
   if (ctl.z > 0.0 && D.w != 0.0 && any(nw[nseg(${S.moves}u + u32(round(-log2(a))), v)].xyz != a * D.xyz)) {
     if (nwTravelHeldAt(v, ${activeSet ? 'act' : 'ogcProjectActive(v, x, y, a)'}, x, y, nw[nseg(${S.g}u, v)].xyz)) { nw[nwControl() + 2u].w = 1.0; }
   }
+}
+` : ''}
+${external ? `// The dynamic frames' inertia change, its rounding, and the slope g_b . alpha dp along the joint step (nwChoose).
+fn extBodiesTrial(alpha: f32) -> vec3f {
+  var out = vec3f(0.0);
+  if (P.ext.z == 0u) { return out; }
+  for (var f = 0u; f < P.ext.y; f++) {
+    if (!extDynamic(f)) { continue; }
+    let e0 = extInertia(f, extPose(f, 0.0)); let e1 = extInertia(f, extPose(f, alpha));
+    let g = extTwistAt(f, ${CLOTH_EXT_FRAME.gradient}u); let dp = extTwistAt(f, ${CLOTH_EXT_FRAME.step}u);
+    out += vec3f(e1 - e0, abs(e0) + abs(e1), alpha * (dot(g.l, dp.l) + dot(g.a, dp.a)));
+  }
+  return out;
+}
+// Every dynamic frame stationary (extBodyPrep's flag) and its step alpha dp within tol (its rotation at its length).
+fn extBodiesSettled(alpha: f32, tol: f32) -> bool {
+  if (P.ext.z == 0u) { return true; }
+  for (var f = 0u; f < P.ext.y; f++) {
+    if (!extDynamic(f)) { continue; }
+    let dp = extTwistAt(f, ${CLOTH_EXT_FRAME.step}u);
+    if (extUnsettled(f) || alpha * length(dp.l) > tol || alpha * length(dp.a) * extBodyLength(f) > tol) { return false; }
+  }
+  return true;
+}
+// After the PCG: workgroup f recovers dynamic frame f's direction dp = -C_f^-1 (g_f + sum_v B_vf^T dx_v), the sum over
+// every free vertex deterministically (a kinematic frame keeps dp = 0).
+var<workgroup> extDirRed: array<array<vec4f, 2>, ${workgroup}>;
+@compute @workgroup_size(${workgroup}) fn extBodyDir(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let ctl = nwControlUniform(lane);
+  let f = wg.x;
+  if (ctl.x != 0.0 || P.ext.z == 0u || f >= P.ext.y) { return; }
+  var t = ExtTwist(vec3f(0.0), vec3f(0.0));
+  for (var v = lane; v < P.n.x; v += NW_WG) {
+    if (nwPinned(v)) { continue; }
+    let u = extCoupleT(f, v, pos(v), nwD(v)); t.l += u.l; t.a += u.a;
+  }
+  extDirRed[lane] = array<vec4f, 2>(vec4f(t.l, t.a.x), vec4f(t.a.yz, 0.0, 0.0));
+  workgroupBarrier();
+  for (var st = NW_WG / 2u; st > 0u; st >>= 1u) {
+    if (lane < st) { extDirRed[lane][0] += extDirRed[lane + st][0]; extDirRed[lane][1] += extDirRed[lane + st][1]; }
+    workgroupBarrier();
+  }
+  if (lane != 0u || !extDynamic(f)) { return; }
+  let y = extDirRed[0]; let g = extTwistAt(f, ${CLOTH_EXT_FRAME.gradient}u);
+  let z = extInverse(f, ExtTwist(g.l + y[0].xyz, g.a + vec3f(y[0].w, y[1].xy)));
+  let b = P.ext.w + f * EXT_FR;
+  state[b + ${CLOTH_EXT_FRAME.step}u] = vec4f(-z.l, 0.0); state[b + ${CLOTH_EXT_FRAME.step + 1}u] = vec4f(-z.a, 0.0);
 }
 ` : ''}
 @compute @workgroup_size(${workgroup}) fn nwApply(@builtin(global_invocation_id) id: vec3u) {

@@ -137,8 +137,8 @@ export interface ClothExternalFrame {
   readonly start: { readonly position_m: ClothVector; readonly orientation: readonly [number, number, number, number] };
   /** The body's predicted end pose (its own velocity over dt). A dynamic body's end pose then moves within the step. */
   readonly end: { readonly position_m: ClothVector; readonly orientation: readonly [number, number, number, number] };
-  /** A dynamic body: its mass and principal inertia in its own axes, so it yields to the cloth within the step (extBody,
-   * block Gauss-Seidel). Absent: kinematic, the end pose is given. */
+  /** A dynamic body: its mass and principal inertia in its own axes, so its pose is six more unknowns of the cloth's
+   * Newton step (the joint solve, external-wgsl.ts; a one-patch cloth only). Absent: kinematic, the end pose is given. */
   readonly body?: { readonly mass_kg: number; readonly inertia_kg_m2: ClothVector };
 }
 
@@ -282,11 +282,12 @@ export function clothBendingStencil(model: ClothSolverModel): { offsets: Uint32A
 /** Rows per PCG patch: one 256-thread workgroup per patch, one row per thread (gpu-newton-wgsl.ts, pcgStep). */
 export const CLOTH_PCG_PATCH = 256;
 /** Workgroup-memory vertices (vec3 as three f32 arrays) a patch can stage under a device's workgroup storage limit
- * (pcgStep also holds a 256-record reduction and two scalars): its rows and as much of its halo as fits; the rest of
- * a halo is read through global memory. */
+ * (pcgStep also holds a 256-record reduction and its scalars: four vec4s, the control record, and pcgSolve's dynamic
+ * frame mask and sum, 64 B): its rows and as much of its halo as fits; the rest of a halo is read through global memory. */
+const CLOTH_PCG_SCALAR_BYTES = 192;
 export function clothPCGSharedCap(workgroupStorageBytes: number): number {
-  const cap = Math.floor((workgroupStorageBytes - 16 * CLOTH_PCG_PATCH - 64) / 12 / 32) * 32;
-  if (cap < CLOTH_PCG_PATCH) throw new Error(`Cloth PCG needs ${12 * CLOTH_PCG_PATCH + 16 * CLOTH_PCG_PATCH + 64} B of workgroup storage; the device grants ${workgroupStorageBytes}`);
+  const cap = Math.floor((workgroupStorageBytes - 16 * CLOTH_PCG_PATCH - CLOTH_PCG_SCALAR_BYTES) / 12 / 32) * 32;
+  if (cap < CLOTH_PCG_PATCH) throw new Error(`Cloth PCG needs ${12 * CLOTH_PCG_PATCH + 16 * CLOTH_PCG_PATCH + CLOTH_PCG_SCALAR_BYTES} B of workgroup storage; the device grants ${workgroupStorageBytes}`);
   return cap;
 }
 /** u32 words per patch in the patch table: K1, K2, halo count, halo word, block record, bending record, column word, rows. */
@@ -550,7 +551,7 @@ const CONTACT_LIN_PCG_KERNELS = ['pcgStepOverflow'] as const;
 /** With contact: the BDF2 restart's scans of C2's contact state. */
 const RESTART_KERNELS = ['restartScan', 'onsetScan'] as const;
 /** With external terms: an attachment's anchors, and the step end's frame reactions and contact onsets. */
-const EXTERNAL_KERNELS = ['extNormals', 'extBegin', 'extEnd', 'extBody'] as const;
+const EXTERNAL_KERNELS = ['extNormals', 'extBegin', 'extEnd', 'extBodyPrep', 'extBodyDir'] as const;
 type Kernel = typeof EXTERNAL_KERNELS[number] | 'nwTrialHead' | 'nwTrialTail' | 'nwTrialHeadGate' | typeof CLOTH_MG_KERNELS[number] | 'grabBegin' | 'beginStep' | 'frameElements' | 'frame' | 'diagnose' | 'reduceDiagnostics' | 'finishStep' | typeof NEWTON_KERNELS[number] | typeof RESTART_KERNELS[number] | typeof CONTACT_NEWTON_KERNELS[number] | typeof CONTACT_LIN_KERNELS[number] | typeof CONTACT_LIN_PCG_KERNELS[number];
 const KERNELS: readonly Kernel[] = ['grabBegin', 'beginStep', 'frameElements', 'frame', 'diagnose', 'reduceDiagnostics', 'finishStep', ...NEWTON_KERNELS];
 
@@ -582,7 +583,7 @@ export class ClothGPUSolver {
    * live frame count, and whether the next step begins attachments (extBegin). */
   private externalVertices?: Float32Array<ArrayBuffer>;
   private externalFrames = 0;
-  /** Whether any of the step's frames is a dynamic body (extBody runs). */
+  /** Whether any of the step's frames is a dynamic body (the joint step's extBodyPrep and extBodyDir run). */
   private externalDynamic = false;
   private externalAnchorsPending = false;
   private externalNormalsPending = false;
@@ -864,6 +865,9 @@ export class ClothGPUSolver {
       table.set(table.subarray(at(F.end), at(F.end) + 3), at(F.predicted));
       table.set(table.subarray(at(F.endOrientation), at(F.endOrientation) + 4), at(F.predictedOrientation));
     });
+    // The joint step's body coupling is a low-rank term summed inside the one-workgroup solve (pcgSolve).
+    if (dynamic && (this.tables.pcg.patches !== 1 || this.tables.pcg.multigrid))
+      throw new Error(`Cloth frames with dynamic bodies need a one-patch cloth (pcgSolve, at most ${CLOTH_PCG_PATCH} vertices, no multigrid); this cloth has ${this.tables.pcg.patches} patches`);
     this.externalDynamic = dynamic;
     for (const i of pending) if (!(Number.isInteger(i) && i >= 0 && i < frames.length)) throw new Error(`Cloth frame slot ${i} is not in the frame list`);
     this.device.queue.writeBuffer(this.state, 16 * this.tables.frameRecord, table);
@@ -948,6 +952,8 @@ export class ClothGPUSolver {
     for (let n = 0; n < its; n++) {
       if (split) pass = split(pass);
       this.run(pass, 'nwFaces', this.threads(this.T));
+      // Dynamic frames: each body's block of the joint system at this iterate (before the gradient's Schur right-hand side).
+      if (this.options.external && this.externalDynamic) this.run(pass, 'extBodyPrep', this.externalFrames);
       this.run(pass, 'nwGradient', W);
       // The contact linearization at this iterate, compiled for every product of the iteration (pcgStep, nwModel).
       if (this.tables.pcg.contactLin) for (const name of CONTACT_LIN_KERNELS) this.run(pass, name, this.tables.pcg.patches);
@@ -966,6 +972,8 @@ export class ClothGPUSolver {
         // With compiled records: the same iteration's rows of the patches they could not hold (matrix-free).
         if (this.tables.pcg.contactLin) this.run(pass, 'pcgStepOverflow', this.tables.pcg.patches, i);
       }
+      // Dynamic frames: the body directions from the cloth's (dp = -C^-1 (g_b + B^T dx)).
+      if (this.options.external && this.externalDynamic) this.run(pass, 'extBodyDir', this.externalFrames);
       this.hooks.filter?.(pass);
       if (this.options.contact) this.run(pass, 'nwProject', this.threads(CLOTH_PROJECT_LANES * this.N));
       if(this.options.lazyLineSearch){this.run(pass,'nwTrialHead',W);this.run(pass,'nwTrialHeadGate',1);this.run(pass,'nwTrialTail',W);}
@@ -977,8 +985,6 @@ export class ClothGPUSolver {
       if (this.options.contact) this.run(pass, 'nwAccept', W);
       this.run(pass, 'nwApply', W);
       this.hooks.afterNewtonStep?.(pass, n === its - 1);
-      // Dynamic frames: one Newton step of each body's own objective at this iterate (block Gauss-Seidel).
-      if (this.options.external && this.externalDynamic) this.run(pass, 'extBody', this.externalFrames);
     }
     this.hooks.beforeFinish?.(pass);
     if (this.diagnostics) {
