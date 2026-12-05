@@ -106,6 +106,33 @@ class SceneVoxelReader implements VoxelReader {
   pick(ray: EditorRay, options: SolidVoxelPickOptions = {}): PickedSolidVoxel | undefined {
     const length = Math.hypot(ray.direction.x, ray.direction.y, ray.direction.z);
     if (!(length > 1e-12)) return undefined;
+    // A ray that lies in a cell-face plane (no motion on that axis, its origin on the plane) touches the cells on both
+    // sides, and rounding decides which column the walk takes (floor puts it in one, whose exact box can then miss it
+    // by 1e-17). Walk each side, a hair off the plane, and take the nearer surface, reported on the ray as given.
+    const o = [ray.origin.x, ray.origin.y, ray.origin.z], dir = [ray.direction.x, ray.direction.y, ray.direction.z];
+    const planar = AXES.filter((axis) => {
+      if (Math.abs(dir[axis]!) > 1e-12 * length) return false;
+      const cells = (o[axis]! - this.origin_m[axis]) / this.cell_m[axis];
+      return Math.abs(cells - Math.round(cells)) < 1e-6;
+    });
+    if (planar.length === 0) return this.walk(ray, options);
+    let best: PickedSolidVoxel | undefined;
+    for (let side = 0; side < 1 << planar.length; side += 1) {
+      const shifted = [...o];
+      planar.forEach((axis, k) => {
+        const plane = this.origin_m[axis] + Math.round((o[axis]! - this.origin_m[axis]) / this.cell_m[axis]) * this.cell_m[axis];
+        shifted[axis] = plane + ((side >> k) & 1 ? 1 : -1) * 1e-6 * this.cell_m[axis];
+      });
+      const picked = this.walk({ origin: { x: shifted[0]!, y: shifted[1]!, z: shifted[2]! }, direction: ray.direction }, options);
+      if (picked && (!best || picked.distance_m < best.distance_m)) best = picked;
+    }
+    if (!best) return undefined;
+    const t = best.distance_m / length;
+    return { ...best, point_m: { x: o[0]! + t * dir[0]!, y: o[1]! + t * dir[1]!, z: o[2]! + t * dir[2]! } };
+  }
+
+  private walk(ray: EditorRay, options: SolidVoxelPickOptions): PickedSolidVoxel | undefined {
+    const length = Math.hypot(ray.direction.x, ray.direction.y, ray.direction.z);
     const d = [ray.direction.x / length, ray.direction.y / length, ray.direction.z / length];
     const o = [ray.origin.x, ray.origin.y, ray.origin.z];
     const normalized = { origin: ray.origin, direction: { x: d[0]!, y: d[1]!, z: d[2]! } };
