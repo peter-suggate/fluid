@@ -45,6 +45,18 @@ export function rigidShadowScreenBounds(records: Float32Array, count: number, vi
   return { x: left, y: top, width: Math.max(0, Math.min(width, right) - left), height: Math.max(0, Math.min(height, bottom) - top) };
 }
 
+/** Each body's bounding sphere from its GPU record (xyz centre, w the larger of its radius and half-extent length), as
+ * rigidShadowScreenBounds bounds it. */
+export function rigidBoundingSpheres(records: Float32Array, count: number): Float32Array {
+  const spheres = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const at = i * 16;
+    spheres.set([records[at]!, records[at + 1]!, records[at + 2]!,
+      Math.max(records[at + 3]!, Math.hypot(records[at + 4]!, records[at + 5]!, records[at + 6]!))], i * 4);
+  }
+  return spheres;
+}
+
 export function expandScreenRect(rect: ScreenRect, margin: number, width: number, height: number): ScreenRect {
   if (!rect.width || !rect.height) return rect;
   const x = Math.max(0, rect.x - margin), y = Math.max(0, rect.y - margin);

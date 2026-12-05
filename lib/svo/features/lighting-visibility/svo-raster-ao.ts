@@ -37,6 +37,14 @@ export interface RasterTriangleCaster {
   /** Changes whenever the pose changes. */
   readonly tick: number;
 }
+/** What a body frame's temporal tile reuse needs (encode): this frame's serial, and when the primary was retained, its
+ * redraw rectangle (full-resolution pixels), every body sphere now and last frame (xyz centre, w radius) and the
+ * direction toward every light (all directional). */
+export interface RasterTemporalFrame {
+  readonly serial: number;
+  readonly inputs?: { readonly redraw: { x: number; y: number; width: number; height: number }; readonly spheres: Float32Array;
+    readonly lights: readonly { x: number; y: number; z: number }[] };
+}
 export interface RasterAoPipelines {
   shadow: GPURenderPipeline;
   nativeShadow?: GPURenderPipeline;
@@ -58,6 +66,11 @@ export interface RasterAoPipelines {
   inlineEdges: GPUComputePipeline;
   exactFinalize: GPUComputePipeline;
   mappedLights?: GPUComputePipeline;
+  /** Temporal tile reuse: the per-tile dirty test, its dilated tile list and dispatch, and the moving casters' cells. */
+  temporalSelf?: GPUComputePipeline;
+  temporalList?: GPUComputePipeline;
+  temporalFinalize?: GPUComputePipeline;
+  casterMask?: GPUComputePipeline;
   mappedExactEdges?: GPUComputePipeline;
   mappedInlineEdges?: GPUComputePipeline;
 }
@@ -447,6 +460,137 @@ fn rasterShadeLightChanged(c:vec2i,layer:i32)->bool{
 }
 `;
 
+/** Cells per side of a sun map's caster coverage grid (RASTER_TEMPORAL_MASK_WORDS per layer). */
+const RASTER_TEMPORAL_MASK_GRID = 64;
+const RASTER_TEMPORAL_MASK_WORDS = RASTER_TEMPORAL_MASK_GRID * RASTER_TEMPORAL_MASK_GRID * 2;
+const RASTER_TEMPORAL_MAX_SPHERES = 64;
+const RASTER_TEMPORAL_MAX_LIGHTS = 4;
+/** redraw vec4i, counts vec4u, lights, spheres. */
+const RASTER_TEMPORAL_PARAM_BYTES = 32 + 16 * (RASTER_TEMPORAL_MAX_LIGHTS + RASTER_TEMPORAL_MAX_SPHERES);
+
+/**
+ * Temporal tile reuse of the shadow filtering and AO producers. A frame whose view, parameters and static shadow maps
+ * are unchanged from the last produced frame, and whose primary was retained outside its redraw rectangle, recomputes
+ * only the 16x16 tiles whose inputs can have changed. All other tiles keep last frame's outputs, which are what a full
+ * recompute would write (unwritten misses included: no path writes them). A pixel is dirty when, for what the producers
+ * read for it:
+ * - its drawn geometry or any geometry its horizon AO taps reach (its projected radius, as rasterHorizonVisibility
+ *   computes it) lies in the redraw rectangle, or its AO importance texels (level zero and the footprint mip) cover the
+ *   reduced quads the redraw changes;
+ * - its sun-map footprint (blocker search, PCSS disk and bilinear support, both sun layers) meets a cell the moving
+ *   triangle casters cover now or covered last frame (rasterCasterMaskMain);
+ * - its ray toward any directional light meets a rigid body's sphere now or last frame (the body ray test);
+ * - the AO footprint normalisation changed (the range guard), or the seam refinement is on: then every tile is.
+ * The edge producer reads the reduced quad around each pixel, so a dirty tile also dirties its eight neighbours.
+ */
+const rasterTemporalTilesWGSL = /* wgsl */ `
+struct RasterTemporal { redraw:vec4i, counts:vec4u, lights:array<vec4f,${RASTER_TEMPORAL_MAX_LIGHTS}>, spheres:array<vec4f,${RASTER_TEMPORAL_MAX_SPHERES}> }
+@group(2) @binding(31) var<uniform> rasterTemporal:RasterTemporal;
+@group(2) @binding(32) var<storage,read> rasterCasterMaskNow:array<u32>;
+@group(2) @binding(33) var<storage,read> rasterCasterMaskPrevious:array<u32>;
+@group(2) @binding(34) var<storage,read_write> rasterTemporalSelf:array<u32>;
+@group(2) @binding(35) var<storage,read> rasterTemporalRangeChanged:array<u32,4>;
+var<workgroup> rasterTemporalDirty:atomic<u32>;
+var<workgroup> rasterTemporalBounds:array<atomic<i32>,8>;
+// Chebyshev pixel distance from c to the half-open rectangle [r.xy, r.zw); zero inside.
+fn rasterTemporalRectDistance(c:vec2i,r:vec4i)->i32{let d=max(max(r.xy-c,c-(r.zw-1)),vec2i(0));return max(d.x,d.y);}
+fn rasterTemporalPixelDirty(c:vec2i,changedLo:vec2i,changedHi:vec2i)->bool{
+  let redraw=rasterTemporal.redraw;
+  // Geometry, identity and the reduced quads around the redrawn pixels.
+  if(rasterTemporalRectDistance(c,redraw)<=4){return true;}
+  let g=drySplitGeometryAt(c);if(!(g.w<DRY_MISS)||dot(g.xyz,g.xyz)<.1){return false;}
+  let pixel=vec2f(c)+.5;let position=rasterWorldAt(pixel,g.w);
+  if((dry.materialPublication.w&1u)!=0u){
+    let radius=dryContactVisibilityRadius();
+    let viewDepth=dot(position-uniforms.cameraPosition.xyz,normalize(uniforms.cameraTarget.xyz-uniforms.cameraPosition.xyz));
+    let projected=clamp(rasterHorizonProjectedRadius(radius,viewDepth,uniforms.viewport.y,cameraTanHalfFov()),2.0,160.0);
+    if(f32(rasterTemporalRectDistance(c,redraw))<=projected+2.0){return true;}
+    let stride=f32(rasterVisibilityStride());let coordinate=pixel/stride;
+    if(all(vec2i(coordinate)>=changedLo)&&all(vec2i(coordinate)<=changedHi)){return true;}
+    if(u32(clamp(rasterLighting.depthCell.w,0.0,36.0))<24u){
+      let support=projected/stride+.5;
+      let level=min(u32(ceil(log2(max(1.0,2.0*support)))),textureNumLevels(rasterAoImportance)-1u);
+      let scale=i32(exp2(f32(level)));let dims=vec2i(textureDimensions(rasterAoImportance,level));
+      let lo=clamp(vec2i(floor((coordinate-support)/f32(scale))),vec2i(0),dims-1);
+      let hi=clamp(vec2i(floor((coordinate+support)/f32(scale))),vec2i(0),dims-1);
+      if(all(hi>=min(changedLo/scale,dims-1))&&all(lo<=min(changedHi/scale,dims-1))){return true;}
+    }
+  }
+  let cell=max(dry.mapping.cellSize.x,max(dry.mapping.cellSize.y,dry.mapping.cellSize.z));
+  for(var s=0u;s<rasterTemporal.counts.x;s++){
+    let sphere=rasterTemporal.spheres[s];let r=sphere.w*1.02+4.0*cell;let o=sphere.xyz-position;let o2=dot(o,o);
+    if(o2<=r*r){return true;}
+    for(var l=0u;l<rasterTemporal.counts.y;l++){
+      let t=dot(o,rasterTemporal.lights[l].xyz);
+      if(t>=0.0&&o2-t*t<=r*r){return true;}
+    }
+  }
+  if((dry.materialPublication.w&2u)!=0u){
+    let size=f32(rasterLighting.control.w>>16u);
+    for(var layer=0u;layer<2u;layer++){
+      let p=rasterShadowPosition(position,layer);
+      let t=vec2i(clamp(floor((p.xy*vec2f(.5,-.5)+.5)*size),vec2f(-1e6),vec2f(1e6)));
+      atomicMin(&rasterTemporalBounds[layer*4u],t.x);atomicMin(&rasterTemporalBounds[layer*4u+1u],t.y);
+      atomicMax(&rasterTemporalBounds[layer*4u+2u],t.x);atomicMax(&rasterTemporalBounds[layer*4u+3u],t.y);
+    }
+  }
+  return false;
+}
+@compute @workgroup_size(8,8) fn rasterTemporalSelfMain(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_id) local:vec3u,@builtin(local_invocation_index) lane:u32){
+  if(lane==0u){
+    atomicStore(&rasterTemporalDirty,select(0u,1u,rasterTemporalRangeChanged[0]!=0u||(dry.materialPublication.w&128u)!=0u));
+    for(var i=0u;i<2u;i++){atomicStore(&rasterTemporalBounds[i*4u],0x7fffffff);atomicStore(&rasterTemporalBounds[i*4u+1u],0x7fffffff);
+      atomicStore(&rasterTemporalBounds[i*4u+2u],-0x7fffffff);atomicStore(&rasterTemporalBounds[i*4u+3u],-0x7fffffff);}
+  }
+  workgroupBarrier();
+  let dims=vec2i(textureDimensions(drySplitGeometryRead));
+  // The importance texels the redraw can change: each reduced texel's importance reads its aligned 2x2 reduced quad.
+  let redraw=rasterTemporal.redraw;
+  let changedLo=max(vec2i(0),redraw.xy/2-vec2i(1))&vec2i(~1);let changedHi=(redraw.zw/2+vec2i(1))|vec2i(1);
+  let origin=(vec2i(group.xy)*8+vec2i(local.xy))*2;var dirty=false;
+  for(var y=0;y<2;y++){for(var x=0;x<2;x++){
+    let c=origin+vec2i(x,y);if(any(c>=dims)){continue;}
+    dirty=dirty||rasterTemporalPixelDirty(c,changedLo,changedHi);
+  }}
+  if(dirty){atomicStore(&rasterTemporalDirty,1u);}
+  workgroupBarrier();
+  if(atomicLoad(&rasterTemporalDirty)==0u&&(dry.materialPublication.w&2u)!=0u){
+    // The tile's sun-map footprint: blocker search (0.79 of the search radius), the PCSS disk (at most 48 texels)
+    // and the bilinear quads, against the caster cells changed since last frame.
+    let size=f32(rasterLighting.control.w>>16u);let cellTexels=max(1,i32(size)/${RASTER_TEMPORAL_MASK_GRID});
+    for(var layer=0u;layer<2u;layer++){
+      let lo=vec2i(atomicLoad(&rasterTemporalBounds[layer*4u]),atomicLoad(&rasterTemporalBounds[layer*4u+1u]));
+      let hi=vec2i(atomicLoad(&rasterTemporalBounds[layer*4u+2u]),atomicLoad(&rasterTemporalBounds[layer*4u+3u]));
+      if(any(hi<lo)){continue;}
+      let texel=2.0*rasterMapExtent(layer)/size;
+      let search=max(2.0,length(uniforms.container.xyz)*tan(dry.tuningRays1.y*.5)/texel);
+      let reach=i32(ceil(max(search,48.0)))+4;
+      let cellLo=clamp(max(lo-vec2i(reach),vec2i(0))/cellTexels,vec2i(0),vec2i(${RASTER_TEMPORAL_MASK_GRID - 1}));
+      let cellHi=clamp(max(hi+vec2i(reach),vec2i(0))/cellTexels,vec2i(0),vec2i(${RASTER_TEMPORAL_MASK_GRID - 1}));
+      let span=cellHi-cellLo+1;let count=u32(span.x*span.y);
+      for(var i=lane;i<count;i+=64u){
+        let cell=cellLo+vec2i(i32(i)%span.x,i32(i)/span.x);
+        let word=layer*${RASTER_TEMPORAL_MASK_GRID * RASTER_TEMPORAL_MASK_GRID}u+u32(cell.y*${RASTER_TEMPORAL_MASK_GRID}+cell.x);
+        if((rasterCasterMaskNow[word]|rasterCasterMaskPrevious[word])!=0u){atomicStore(&rasterTemporalDirty,1u);}
+      }
+    }
+  }
+  workgroupBarrier();
+  if(lane==0u){rasterTemporalSelf[group.y*((u32(dims.x)+15u)/16u)+group.x]=atomicLoad(&rasterTemporalDirty);}
+}
+// The edge producer reads the reduced quad around each pixel, one reduced texel into the neighbouring tiles.
+@compute @workgroup_size(64) fn rasterTemporalListMain(@builtin(global_invocation_id) id:vec3u){
+  let dims=textureDimensions(drySplitGeometryRead);let columns=(dims.x+15u)/16u;let rows=(dims.y+15u)/16u;
+  if(id.x>=columns*rows){return;}
+  let tile=vec2i(i32(id.x%columns),i32(id.x/columns));var dirty=false;
+  for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+    let n=tile+vec2i(x,y);if(any(n<vec2i(0))||n.x>=i32(columns)||n.y>=i32(rows)){continue;}
+    dirty=dirty||rasterTemporalSelf[u32(n.y)*columns+u32(n.x)]!=0u;
+  }}
+  if(dirty){let index=atomicAdd(&rasterTileRequestsOutput[0],1u);atomicStore(&rasterTileRequestsOutput[4u+index],id.x);}
+}
+`;
+
 export function rasterAoProducerWGSL(backdrop: boolean): string {
   return /* wgsl */ `
 @group(2) @binding(4) var rasterContactOutput:texture_storage_2d<rgba16float,write>;
@@ -559,6 +703,26 @@ struct RasterTriangleShadowVertex { @builtin(position) position:vec4f, @location
   if(layer>=2u){return RasterTriangleShadowVertex(rasterSpotClip(world,rasterLighting.spots[layer-2u]),world);}
   return RasterTriangleShadowVertex(vec4f(rasterShadowPosition(world,layer),1),world);
 }
+// The sun-map cells a moving triangle caster can draw into this frame (temporal tile reuse): each triangle's texel
+// box in both sun layers, one texel wider for rasterization, marks the cells it meets. origin.w is the triangle count.
+@group(1) @binding(60) var<storage,read_write> rasterCasterMaskOutput:array<atomic<u32>>;
+@compute @workgroup_size(64) fn rasterCasterMaskMain(@builtin(global_invocation_id) id:vec3u){
+  let triangle=id.y*65535u*64u+id.x;if(f32(triangle)>=rasterTriangleCaster.origin.w){return;}
+  let size=f32(rasterLighting.control.w>>16u);let cellTexels=max(1.0,floor(size/${RASTER_TEMPORAL_MASK_GRID}.0));
+  for(var layer=0u;layer<2u;layer++){
+    var lo=vec2f(1e9);var hi=vec2f(-1e9);
+    for(var v=0u;v<3u;v++){
+      let world=rasterCasterPositions[rasterCasterTriangles[triangle][v]].xyz+rasterTriangleCaster.origin.xyz;
+      let t=(rasterShadowPosition(world,layer).xy*vec2f(.5,-.5)+.5)*size;lo=min(lo,t);hi=max(hi,t);
+    }
+    if(any(hi< vec2f(-1.0))||any(lo>vec2f(size+1.0))){continue;}
+    let cellLo=vec2i(clamp(floor((lo-1.0)/cellTexels),vec2f(0),vec2f(${RASTER_TEMPORAL_MASK_GRID - 1})));
+    let cellHi=vec2i(clamp(floor((hi+1.0)/cellTexels),vec2f(0),vec2f(${RASTER_TEMPORAL_MASK_GRID - 1})));
+    for(var y=cellLo.y;y<=cellHi.y;y++){for(var x=cellLo.x;x<=cellHi.x;x++){
+      atomicStore(&rasterCasterMaskOutput[layer*${RASTER_TEMPORAL_MASK_GRID * RASTER_TEMPORAL_MASK_GRID}u+u32(y*${RASTER_TEMPORAL_MASK_GRID}+x)],1u);
+    }}
+  }
+}
 @fragment fn rasterTriangleShadowFragment(input:RasterTriangleShadowVertex)->@builtin(frag_depth) f32{
   let layer=rasterLighting.control.y;
   if(layer>=2u){let spot=rasterLighting.spots[layer-2u];if(spot.rangeRadiusIndex.w>0.0&&distance(input.world,spot.positionNear.xyz)<=spot.rangeRadiusIndex.y){discard;}}
@@ -600,6 +764,7 @@ ${importedSurfaceShadowWGSL}
 ${rasterHorizonWGSL}
 ${rasterHorizonRangeProducerWGSL}
 ${rasterShadeGuardWGSL}
+${rasterTemporalTilesWGSL}
 ${rasterCoarseAoWGSL}
 fn rasterContactAt(id:vec3u)->f32{
   let dims=textureDimensions(rasterContactOutput);if(any(id.xy>=dims)){return 1.0;}
@@ -671,6 +836,26 @@ export class SvoRasterAo {
   private classifyGroup?: GPUBindGroup;
   private tileRequests?: GPUBuffer;
   private tileIndirect?: GPUBuffer;
+  private readonly temporalLayout: GPUBindGroupLayout;
+  private readonly casterMaskLayout: GPUBindGroupLayout;
+  /** Sun-map cells the moving triangle casters cover: [casterMaskParity] now, the other at the last caster redraw. */
+  private readonly casterMasks: GPUBuffer[];
+  private readonly casterMaskGroups: GPUBindGroup[];
+  private casterMaskParity = 0;
+  private readonly temporalParams: GPUBuffer;
+  private readonly temporalWords = new ArrayBuffer(RASTER_TEMPORAL_PARAM_BYTES);
+  private temporalSelf?: GPUBuffer;
+  private temporalGroups: GPUBindGroup[] = [];
+  /** Whether the params' control word carries the tile-list bit for a temporal frame. */
+  private temporalControl = false;
+  /** The serial and producer flags of the last frame whose visibility was produced, whole or by tiles. */
+  private lastProducedSerial?: number;
+  private lastProducedFlags?: string;
+  private temporalFrames = 0;
+  /** Why the last body frame produced every tile (diagnostics); undefined when it reused tiles. */
+  temporalDecline?: string;
+  /** Tile requests of the last temporal frame: [count, ...] (diagnostics). */
+  get temporalTileRequests():GPUBuffer|undefined{return this.tileRequests;}
   private exactRequests?: GPUBuffer;
   private exactIndirect?: GPUBuffer;
   readonly params: GPUBuffer;
@@ -729,11 +914,11 @@ export class SvoRasterAo {
     return { reusedFrames:this.visibilityReusedFrames, producedFrames:this.visibilityProducedFrames,
       lastFrameReused:this.visibilityLastFrameReused };
   }
-  invalidateVisibility():void { this.visibilityCacheKey=undefined; }
+  invalidateVisibility():void { this.visibilityCacheKey=undefined;this.lastProducedSerial=undefined; }
   visibilityEnabled = true;
   visibilityQueueEnabled = true;
   private shadowResolution = SVO_RASTER_SHADOW_SIZE;
-  private get visibilityControl():number{return (this.shadowResolution << 16) | (this.mapsComplete ? 4 : 0) | (this.visibilityEnabled ? 1+(this.visibilityTilingEnabled?2:0) : 0);}
+  private get visibilityControl():number{return (this.shadowResolution << 16) | (this.mapsComplete ? 4 : 0) | (this.visibilityEnabled ? 1+(this.visibilityTilingEnabled||this.temporalControl?2:0) : 0);}
   // The measured M1 Max scenes favour coherent empty-lane exits over a
   // separate compaction dispatch. Keep compaction opt-in for sparse workloads.
   private visibilityTilingEnabled = false;
@@ -764,6 +949,15 @@ export class SvoRasterAo {
       {binding:27,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint"}},{binding:28,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint"}},
       {binding:29,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint",viewDimension:"2d-array"}},{binding:30,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"uint",viewDimension:"2d-array"}}]});
     this.shadeGuardParams=device.createBuffer({label:"Partial re-shade rectangle",size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.temporalLayout=device.createBindGroupLayout({label:"Temporal visibility tiles",entries:[
+      {binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:"uniform"}},{binding:17,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}},
+      {binding:23,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"unfilterable-float"}},{binding:31,visibility:GPUShaderStage.COMPUTE,buffer:{type:"uniform"}},
+      {binding:32,visibility:GPUShaderStage.COMPUTE,buffer:{type:"read-only-storage"}},{binding:33,visibility:GPUShaderStage.COMPUTE,buffer:{type:"read-only-storage"}},
+      {binding:34,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}},{binding:35,visibility:GPUShaderStage.COMPUTE,buffer:{type:"read-only-storage"}}]});
+    this.casterMaskLayout=device.createBindGroupLayout({label:"Moving caster sun-map cells",entries:[{binding:60,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}}]});
+    this.casterMasks=[0,1].map(i=>device.createBuffer({label:`Moving caster sun-map cells ${i}`,size:RASTER_TEMPORAL_MASK_WORDS*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST}));
+    this.casterMaskGroups=this.casterMasks.map(buffer=>device.createBindGroup({layout:this.casterMaskLayout,entries:[{binding:60,resource:{buffer}}]}));
+    this.temporalParams=device.createBuffer({label:"Temporal visibility tiles",size:RASTER_TEMPORAL_PARAM_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.importanceMipLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"unfilterable-float"}},{binding:1,visibility:GPUShaderStage.COMPUTE,storageTexture:{access:"write-only",format:"r32float"}}]});
     this.params=device.createBuffer({label:"Raster lighting parameters",size:(2+RASTER_MAX_LOCAL_SHADOW_VIEWS)*RASTER_LIGHTING_PARAM_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.cache=device.createBuffer({label:"Raster shadow cache generations and indirect draws",size:CACHE.bytes,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
@@ -799,8 +993,8 @@ export class SvoRasterAo {
       {binding:2,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}},{binding:3,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}}]});
     const storage={type:"read-only-storage" as const};
     this.triangleCasterLayout=device.createBindGroupLayout({label:"Raster triangle caster",entries:[
-      {binding:0,visibility:GPUShaderStage.VERTEX,buffer:storage},{binding:1,visibility:GPUShaderStage.VERTEX,buffer:storage},
-      {binding:2,visibility:GPUShaderStage.VERTEX,buffer:{type:"uniform"}}]});
+      {binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.COMPUTE,buffer:storage},{binding:1,visibility:GPUShaderStage.VERTEX|GPUShaderStage.COMPUTE,buffer:storage},
+      {binding:2,visibility:GPUShaderStage.VERTEX|GPUShaderStage.COMPUTE,buffer:{type:"uniform"}}]});
     this.emptyLayout=device.createBindGroupLayout({label:"Raster triangle caster (no mesh arena)",entries:[]});
     this.emptyGroup=device.createBindGroup({layout:this.emptyLayout,entries:[]});
     this.aoLayout=device.createBindGroupLayout({entries:[uniform,aoRange,{binding:23,visibility:GPUShaderStage.FRAGMENT|GPUShaderStage.COMPUTE,texture:{sampleType:"unfilterable-float"}},
@@ -870,7 +1064,14 @@ export class SvoRasterAo {
       layout:this.device.createPipelineLayout({bindGroupLayouts:[scene,this.emptyLayout,this.shadowLayout,this.triangleCasterLayout]}),
       vertex:{module,entryPoint:"rasterTriangleShadowVertex"},fragment:{module,entryPoint:"rasterTriangleShadowFragment",targets:[]},
       primitive:{topology:"triangle-list",cullMode:"none"},depthStencil:{format:"depth32float",depthWriteEnabled:true,depthCompare:"less"}});
-    return {triangleShadow,shadow,terrain,casters,ao,nativeShadow,nativeCut,nativeCachedCut,lights,lightEdges,aoTiled,classify,finalize,exactEdges,exactFinalize,inlineEdges,exactContact,aoRange,mappedLights:mapped[0],mappedExactEdges:mapped[1],mappedInlineEdges:mapped[2]};
+    const temporalLayout=this.device.createPipelineLayout({bindGroupLayouts:[scene,split,this.temporalLayout]});
+    const [temporalSelf,temporalList,temporalFinalize,casterMask]=await Promise.all([
+      this.device.createComputePipelineAsync({label:"Temporal visibility dirty tiles",layout:temporalLayout,compute:{module,entryPoint:"rasterTemporalSelfMain"}}),
+      this.device.createComputePipelineAsync({label:"Temporal visibility tile list",layout:temporalLayout,compute:{module,entryPoint:"rasterTemporalListMain"}}),
+      this.device.createComputePipelineAsync({label:"Temporal visibility tile dispatch",layout:temporalLayout,compute:{module,entryPoint:"rasterFinalizeTiles"}}),
+      this.device.createComputePipelineAsync({label:"Moving caster sun-map cells",layout:this.device.createPipelineLayout({bindGroupLayouts:[scene,this.casterMaskLayout,this.shadowLayout,this.triangleCasterLayout]}),compute:{module,entryPoint:"rasterCasterMaskMain"}}),
+    ]);
+    return {temporalSelf,temporalList,temporalFinalize,casterMask,triangleShadow,shadow,terrain,casters,ao,nativeShadow,nativeCut,nativeCachedCut,lights,lightEdges,aoTiled,classify,finalize,exactEdges,exactFinalize,inlineEdges,exactContact,aoRange,mappedLights:mapped[0],mappedExactEdges:mapped[1],mappedInlineEdges:mapped[2]};
   }
   private readonly triangleCasterLayout: GPUBindGroupLayout;
   private readonly emptyLayout: GPUBindGroupLayout;
@@ -889,7 +1090,9 @@ export class SvoRasterAo {
     for (const source of sources) {
       const old = this.triangleCasters.get(source.key);
       const uniform = old?.uniform ?? this.device.createBuffer({ label: "Raster triangle caster", size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      if (old?.source.origin_m.some((v, i) => v !== source.origin_m[i]) ?? true) this.device.queue.writeBuffer(uniform, 0, new Float32Array([...source.origin_m, 0]));
+      // w: the triangle count, for the moving casters' sun-map cells (rasterCasterMaskMain).
+      if (!old || old.source.origin_m.some((v, i) => v !== source.origin_m[i]) || old.source.triangleCount !== source.triangleCount)
+        this.device.queue.writeBuffer(uniform, 0, new Float32Array([...source.origin_m.slice(0, 3), source.triangleCount]));
       if (old && old.source.revision === source.revision && same(old.source.positions, source.positions) && same(old.source.triangles, source.triangles)) { old.source = source; continue; }
       const group = this.device.createBindGroup({ label: "Raster triangle caster", layout: this.triangleCasterLayout, entries: [
         { binding: 0, resource: source.positions }, { binding: 1, resource: source.triangles }, { binding: 2, resource: { buffer: uniform } }] });
@@ -1016,6 +1219,8 @@ export class SvoRasterAo {
     this.tileRequests?.destroy();this.tileIndirect?.destroy();
     this.tileRequests=this.device.createBuffer({label:"Occupied lighting tiles",size:(4+Math.ceil(fullWidth/16)*Math.ceil(fullHeight/16))*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
     this.tileIndirect=this.device.createBuffer({label:"Lighting tile indirect dispatch",size:12,usage:GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_DST});
+    this.temporalSelf?.destroy();
+    this.temporalSelf=this.device.createBuffer({label:"Temporal visibility dirty tiles",size:Math.max(4,Math.ceil(fullWidth/16)*Math.ceil(fullHeight/16)*4),usage:GPUBufferUsage.STORAGE});
     this.aoImportance?.destroy();this.aoImportance=this.device.createTexture({label:"Screen-space AO importance",size:[width,height],mipLevelCount:Math.min(9,1+Math.floor(Math.log2(Math.max(width,height)))),format:"r32float",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
     this.aoImportanceView=this.aoImportance.createView();
     this.importanceMipGroups=Array.from({length:this.aoImportance.mipLevelCount-1},(_,i)=>this.device.createBindGroup({layout:this.importanceMipLayout,entries:[
@@ -1023,6 +1228,11 @@ export class SvoRasterAo {
       {binding:1,resource:this.aoImportance!.createView({baseMipLevel:i+1,mipLevelCount:1})},
     ]}));
     this.classifyGroup=this.device.createBindGroup({layout:this.classifyLayout,entries:[{binding:0,resource:{buffer:this.params,offset:0,size:RASTER_LIGHTING_PARAM_BYTES}},{binding:17,resource:{buffer:this.tileRequests}},{binding:22,resource:{buffer:this.aoRange}},{binding:24,resource:this.aoImportance.createView({baseMipLevel:0,mipLevelCount:1})}]});
+    this.temporalGroups=[0,1].map(parity=>this.device.createBindGroup({label:"Temporal visibility tiles",layout:this.temporalLayout,entries:[
+      {binding:0,resource:{buffer:this.params,offset:0,size:RASTER_LIGHTING_PARAM_BYTES}},{binding:17,resource:{buffer:this.tileRequests!}},
+      {binding:23,resource:this.aoImportanceView!},{binding:31,resource:{buffer:this.temporalParams}},
+      {binding:32,resource:{buffer:this.casterMasks[parity]!}},{binding:33,resource:{buffer:this.casterMasks[1-parity]!}},
+      {binding:34,resource:{buffer:this.temporalSelf!}},{binding:35,resource:{buffer:this.rangeChangedDrawArgs}}]}));
     this.lightVisibility?.destroy();this.lightVisibility=this.device.createTexture({label:"Current-frame all-light visibility RGB10",size:[fullWidth,fullHeight,this.storedVisibilityLayers],format:"r32uint",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
     this.guide?.destroy();this.guide=this.device.createTexture({label:"Resolved visibility reconstruction",size:[fullWidth,fullHeight],format:"rg32uint",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
     this.ao?.destroy();this.ao=this.device.createTexture({label:"Half-resolution sun visibility and horizon AO",size:[width,height],format:"rgba16float",usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
@@ -1056,7 +1266,7 @@ export class SvoRasterAo {
   private readonly aoPassDescriptor: GPUComputePassDescriptor = { label: "Half-resolution sun visibility and horizon AO" };
   private renderedSettledGeneration = -1;
 
-  encode(encoder:GPUCommandEncoder,pipelines:RasterAoPipelines,scene:GPUBindGroup,mesh:GPUBindGroup,split:GPUBindGroup,state:GPUBuffer,arenaQuads:number,aoEnabled:boolean,shadowsEnabled:boolean,shadowComplete?:()=>void,aoComplete?:()=>void,settledMeshKey?:string,drawNative?:(pass:GPURenderPassEncoder,cutPipeline?:GPURenderPipeline,cachedPipeline?:GPURenderPipeline)=>void,receiverKey?:string,partialShade?:{shade?:{x:number;y:number;width:number;height:number}}):void{
+  encode(encoder:GPUCommandEncoder,pipelines:RasterAoPipelines,scene:GPUBindGroup,mesh:GPUBindGroup,split:GPUBindGroup,state:GPUBuffer,arenaQuads:number,aoEnabled:boolean,shadowsEnabled:boolean,shadowComplete?:()=>void,aoComplete?:()=>void,settledMeshKey?:string,drawNative?:(pass:GPURenderPassEncoder,cutPipeline?:GPURenderPipeline,cachedPipeline?:GPURenderPipeline)=>void,receiverKey?:string,partialShade?:{shade?:{x:number;y:number;width:number;height:number};temporal?:RasterTemporalFrame}):void{
     if(state!==this.meshState){this.renderedSettledKey=undefined;this.meshState=state;this.cacheGroup=this.device.createBindGroup({layout:this.cacheLayout,entries:[{binding:0,resource:{buffer:state}},{binding:1,resource:{buffer:this.params,offset:0,size:64}},{binding:2,resource:{buffer:this.cache}},{binding:3,resource:{buffer:this.redraw}}]});}
     const settledKey=settledMeshKey;
     const staticReuse=settledKey!==undefined&&settledKey===this.renderedSettledKey&&this.renderedSettledGeneration===this.generation;
@@ -1096,6 +1306,17 @@ export class SvoRasterAo {
     }
     const triangleShadow=pipelines.triangleShadow;
     if(casterRedraw&&this.shadowTwin&&triangleShadow){
+      // The cells the casters cover now; the other mask keeps those of the last redraw, still in the maps until now.
+      if(pipelines.casterMask){
+        this.casterMaskParity^=1;encoder.clearBuffer(this.casterMasks[this.casterMaskParity]!);
+        const mask=encoder.beginComputePass({label:"Moving caster sun-map cells"});mask.setPipeline(pipelines.casterMask);
+        mask.setBindGroup(0,scene);mask.setBindGroup(1,this.casterMaskGroups[this.casterMaskParity]!);mask.setBindGroup(2,this.shadowGroups[0]!);
+        for(const caster of this.triangleCasters.values()){
+          const groups=Math.ceil(caster.source.triangleCount/64);if(!groups)continue;
+          mask.setBindGroup(3,caster.group);mask.dispatchWorkgroups(Math.min(groups,65535),Math.ceil(groups/65535));
+        }
+        mask.end();
+      }
       encoder.copyTextureToTexture({texture:this.shadowTwin},{texture:this.shadow},[this.shadowResolution,this.shadowResolution,this.shadowPhysicalLayers]);
       for(let layer=0;layer<this.shadowLayerCount;){
         const physical=rasterShadowTile(this.localViews[layer-2],layer,this.spotCount,this.shadowResolution).layer;
@@ -1120,6 +1341,19 @@ export class SvoRasterAo {
     this.visibilityLastFrameReused=reuseVisibility;
     // The guards only raise the full-frame draw; a reused visibility frame changed nothing, so it stays at zero.
     if(partialShade)encoder.clearBuffer(this.rangeChangedDrawArgs);
+    const produces=(aoEnabled||shadowsEnabled)&&this.visibilityEnabled;
+    const temporal=partialShade?.temporal;
+    const flags=`${aoEnabled}:${shadowsEnabled}:${this.mapsComplete}:${this.storedVisibilityLayers}:${this.visibilityQueueEnabled}`;
+    // Reuse tiles only after the frame just before this one produced every output, under the same flags, with the
+    // static maps unchanged since (staticReuse: only the moving casters redrew) and only sun maps.
+    this.temporalDecline=!temporal?.inputs?"inputs":!produces?"off":!pipelines.temporalSelf||!pipelines.temporalList||!pipelines.temporalFinalize||!pipelines.casterMask||!this.temporalSelf?"pipelines"
+      :this.visibilityTilingEnabled?"tiling":!this.visibilityQueueEnabled?"queue":!staticReuse?"shadows":this.shadowLayerCount!==2||this.spotCount?"local maps"
+      :this.lastProducedSerial===undefined||this.lastProducedSerial!==temporal.serial-1?"history":this.lastProducedFlags!==flags?"flags"
+      :temporal.inputs.spheres.length>4*RASTER_TEMPORAL_MAX_SPHERES||temporal.inputs.lights.length>RASTER_TEMPORAL_MAX_LIGHTS?"bodies"
+      :aoEnabled&&this.farAoTaps<36&&!this.rangeGuard?"range":undefined;
+    const temporalFrame=!reuseVisibility&&this.temporalDecline===undefined;
+    this.lastProducedSerial=produces&&!reuseVisibility?temporal?.serial:undefined;this.lastProducedFlags=flags;
+    this.setTemporalControl(temporalFrame);
     if(reuseVisibility){this.visibilityReusedFrames++;return;}
     this.visibilityProducedFrames++;
     if(aoEnabled&&this.farAoTaps<36){
@@ -1134,6 +1368,25 @@ export class SvoRasterAo {
         this.importanceMipGroups.forEach((group,i)=>{bounds.setBindGroup(0,group);bounds.dispatchWorkgroups(Math.ceil(Math.max(1,this.ao!.width>>(i+1))/8),Math.ceil(Math.max(1,this.ao!.height>>(i+1))/8));});bounds.end();
       }
     }
+    const tiled=this.visibilityTilingEnabled||temporalFrame;
+    if(temporalFrame&&temporal?.inputs){
+      this.temporalFrames++;
+      const {redraw,spheres,lights}=temporal.inputs,words=this.temporalWords;
+      new Int32Array(words,0,4).set([redraw.x,redraw.y,redraw.x+redraw.width,redraw.y+redraw.height]);
+      new Uint32Array(words,16,4).set([spheres.length/4,lights.length,0,0]);
+      const floats=new Float32Array(words,32);floats.fill(0);
+      lights.forEach((light,i)=>floats.set([light.x,light.y,light.z,0],i*4));
+      floats.set(spheres,RASTER_TEMPORAL_MAX_LIGHTS*4);
+      this.device.queue.writeBuffer(this.temporalParams,0,words);
+      encoder.clearBuffer(this.tileRequests!,0,4);
+      const pass=encoder.beginComputePass({label:"Temporal visibility tiles"});
+      pass.setBindGroup(0,scene);pass.setBindGroup(1,split);pass.setBindGroup(2,this.temporalGroups[this.casterMaskParity]!);
+      const columns=Math.ceil(this.fullWidth/16),rows=Math.ceil(this.fullHeight/16);
+      pass.setPipeline(pipelines.temporalSelf!);pass.dispatchWorkgroups(columns,rows);
+      pass.setPipeline(pipelines.temporalList!);pass.dispatchWorkgroups(Math.ceil(columns*rows/64));
+      pass.setPipeline(pipelines.temporalFinalize!);pass.dispatchWorkgroups(1);pass.end();
+      encoder.copyBufferToBuffer(this.tileRequests!,4,this.tileIndirect!,0,12);
+    }
     if((aoEnabled||shadowsEnabled)&&this.visibilityEnabled&&this.visibilityTilingEnabled){
       encoder.clearBuffer(this.tileRequests!,0,4);
       const pass=encoder.beginComputePass({label:"Classify occupied visibility tiles"});
@@ -1142,7 +1395,7 @@ export class SvoRasterAo {
       pass.setPipeline(pipelines.finalize);pass.dispatchWorkgroups(1);pass.end();
       encoder.copyBufferToBuffer(this.tileRequests!,4,this.tileIndirect!,0,12);
     }
-    if(aoEnabled||shadowsEnabled){const ao=encoder.beginComputePass(this.aoPassDescriptor);ao.setPipeline(this.visibilityEnabled?pipelines.aoTiled:pipelines.ao);ao.setBindGroup(0,scene);ao.setBindGroup(1,split);ao.setBindGroup(2,this.aoGroup!);if(this.visibilityEnabled&&this.visibilityTilingEnabled)ao.dispatchWorkgroupsIndirect(this.tileIndirect!,0);else ao.dispatchWorkgroups(Math.ceil(this.ao!.width/8),Math.ceil(this.ao!.height/8));ao.end();}
+    if(aoEnabled||shadowsEnabled){const ao=encoder.beginComputePass(this.aoPassDescriptor);ao.setPipeline(this.visibilityEnabled?pipelines.aoTiled:pipelines.ao);ao.setBindGroup(0,scene);ao.setBindGroup(1,split);ao.setBindGroup(2,this.aoGroup!);if(this.visibilityEnabled&&tiled)ao.dispatchWorkgroupsIndirect(this.tileIndirect!,0);else ao.dispatchWorkgroups(Math.ceil(this.ao!.width/8),Math.ceil(this.ao!.height/8));ao.end();}
     if((aoEnabled||shadowsEnabled)&&this.visibilityEnabled){
       encoder.clearBuffer(this.exactRequests!,0,4);
       for(const [pipeline,label] of [
@@ -1150,7 +1403,7 @@ export class SvoRasterAo {
         [this.visibilityQueueEnabled?pipelines.lightEdges:this.mapsComplete&&pipelines.mappedInlineEdges?pipelines.mappedInlineEdges:pipelines.inlineEdges,"Resolve visibility and exact edges"],
       ] as const){
         if(label==="Reduced all-light visibility"&&!shadowsEnabled)continue;
-        const pass=encoder.beginComputePass({label});pass.setPipeline(pipeline);pass.setBindGroup(0,scene);pass.setBindGroup(1,split);pass.setBindGroup(2,this.lightGroup!);if(this.visibilityTilingEnabled&&pipeline!==pipelines.inlineEdges&&pipeline!==pipelines.mappedInlineEdges)pass.dispatchWorkgroupsIndirect(this.tileIndirect!,0);else pass.dispatchWorkgroups(Math.ceil((label!=="Reduced all-light visibility"?Math.ceil(this.fullWidth/2):this.ao!.width)/8),Math.ceil((label!=="Reduced all-light visibility"?Math.ceil(this.fullHeight/2):this.ao!.height)/8));pass.end();
+        const pass=encoder.beginComputePass({label});pass.setPipeline(pipeline);pass.setBindGroup(0,scene);pass.setBindGroup(1,split);pass.setBindGroup(2,this.lightGroup!);if(tiled&&pipeline!==pipelines.inlineEdges&&pipeline!==pipelines.mappedInlineEdges)pass.dispatchWorkgroupsIndirect(this.tileIndirect!,0);else pass.dispatchWorkgroups(Math.ceil((label!=="Reduced all-light visibility"?Math.ceil(this.fullWidth/2):this.ao!.width)/8),Math.ceil((label!=="Reduced all-light visibility"?Math.ceil(this.fullHeight/2):this.ao!.height)/8));pass.end();
       }
     }
     if((aoEnabled||shadowsEnabled)&&this.visibilityEnabled&&this.visibilityQueueEnabled){
@@ -1180,6 +1433,13 @@ export class SvoRasterAo {
     }else if(produced)this.shadeHistoryValid=false;
     if(aoEnabled||shadowsEnabled)aoComplete?.();
   }
+  /** The params' control word carries the tile-list bit only on a temporal frame (rasterQueuedCoordinate). */
+  private setTemporalControl(enabled:boolean):void{
+    if(Boolean(this.temporalControl)===enabled)return;
+    this.temporalControl=enabled;
+    for(let layer=0;layer<this.shadowLayerCount;layer++)this.device.queue.writeBuffer(this.params,layer*RASTER_LIGHTING_PARAM_BYTES+12,new Uint32Array([this.visibilityControl]));
+  }
+  get temporalStatistics(){return {frames:this.temporalFrames,decline:this.temporalDecline};}
   /** Whether a partial re-shade can be guarded this frame (rangeChangedDrawArgs): the guards are compiled and last
    * frame's visibility was kept. */
   get partialShadeReady():boolean{return this.rangeGuard!==undefined&&this.shadeGuardPipeline!==undefined&&this.shadeHistoryValid&&this.shadeHistory?.source===this.guide;}
@@ -1208,5 +1468,5 @@ export class SvoRasterAo {
 }`})}});
     return {pipeline,group:this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:this.aoRange}},{binding:1,resource:{buffer:this.aoRangePrevious}},{binding:2,resource:{buffer:this.rangeChangedDrawArgs}}]})};
   }
-  destroy():void{this.shadeGuardParams.destroy();this.shadeHistory?.guide.destroy();this.shadeHistory?.light.destroy();this.aoRangePrevious.destroy();this.rangeChangedDrawArgs.destroy();this.shadowTwin?.destroy();for(const caster of this.triangleCasters.values())caster.uniform.destroy();this.triangleCasters.clear();this.aoImportance?.destroy();this.aoRange.destroy();this.nativeDrawArguments?.destroy();this.params.destroy();this.cache.destroy();this.redraw.destroy();this.casters.destroy();this.shadow.destroy();this.ao?.destroy();this.shadowVisibility?.destroy();this.lightVisibility?.destroy();this.guide?.destroy();this.tileRequests?.destroy();this.tileIndirect?.destroy();this.exactRequests?.destroy();this.exactIndirect?.destroy();}
+  destroy():void{this.temporalParams.destroy();this.temporalSelf?.destroy();for(const mask of this.casterMasks)mask.destroy();this.shadeGuardParams.destroy();this.shadeHistory?.guide.destroy();this.shadeHistory?.light.destroy();this.aoRangePrevious.destroy();this.rangeChangedDrawArgs.destroy();this.shadowTwin?.destroy();for(const caster of this.triangleCasters.values())caster.uniform.destroy();this.triangleCasters.clear();this.aoImportance?.destroy();this.aoRange.destroy();this.nativeDrawArguments?.destroy();this.params.destroy();this.cache.destroy();this.redraw.destroy();this.casters.destroy();this.shadow.destroy();this.ao?.destroy();this.shadowVisibility?.destroy();this.lightVisibility?.destroy();this.guide?.destroy();this.tileRequests?.destroy();this.tileIndirect?.destroy();this.exactRequests?.destroy();this.exactIndirect?.destroy();}
 }

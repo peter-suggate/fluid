@@ -1,6 +1,6 @@
 import { sceneDetailRegions } from "./refinement-regions";
 import { rigidScreenBounds } from "../svo/features/primary-visibility/rigid-screen-bounds";
-import { rigidShadowScreenBounds } from "../svo/features/primary-visibility/rigid-shade-bounds";
+import { rigidBoundingSpheres, rigidShadowScreenBounds } from "../svo/features/primary-visibility/rigid-shade-bounds";
 import { ROUNDED_PLATE_RENDER_TAG, SAMPLED_VOLUME_RENDER_TAG } from "./rigid-cut-render";
 import {publishSceneRigidSurfaces} from './rigid-surface';
 import { GPU_RIGID_BODY_CAPACITY } from "./rigid-capacity";
@@ -3206,6 +3206,7 @@ export class FluidLabRenderer {
       const shadeInputs = bodyBounds && this.svoDryScenePipeline?.bodyShadeInputs([scene.container.width_m, scene.container.height_m, scene.container.depth_m]);
       this.svoDryScenePipeline?.setCpuBodyScreenBounds(bodyBounds, shadeInputs ? {
         shadow: rigidShadowScreenBounds(this.bodyUploadWords, bodyCount, basis, tanHalfFov, presentWidth, presentHeight, shadeInputs.towardLights, shadeInputs.domainMin.y, shadeInputs.contactRadius_m),
+        spheres: rigidBoundingSpheres(this.bodyUploadWords, bodyCount), towardLights: shadeInputs.towardLights,
       } : undefined);
       this.svoDryScenePipeline?.setRigidSurfaceBodies(surfaceBodies);
       this.svoDryScenePipeline?.setFixedRigidPresentation(fixedRigidPresentationKey(bodies, selectedBodyId), surfaceBodies);

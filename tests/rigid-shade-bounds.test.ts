@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { rigidScreenBounds } from "../lib/svo/features/primary-visibility/rigid-screen-bounds";
-import { expandScreenRect, rigidShadowScreenBounds } from "../lib/svo/features/primary-visibility/rigid-shade-bounds";
+import { expandScreenRect, rigidBoundingSpheres, rigidShadowScreenBounds } from "../lib/svo/features/primary-visibility/rigid-shade-bounds";
 
 // Camera at (0, 3, 4) looking down 30 degrees toward -z.
 const pitch = Math.PI / 6;
@@ -62,4 +62,15 @@ test("the shadow bound grows by the contact reach", () => {
     const p = { x: .3 + .35 * Math.cos(a), y: .5 + .35 * Math.sin(a * 1.7), z: .35 * Math.sin(a) };
     if (Math.hypot(p.x - .3, p.y - .5, p.z) <= .35) assert.ok(inside(grown, project(p)));
   }
+});
+
+test("each body's bounding sphere is its record's centre and the larger of its radius and half-extent length", () => {
+  const records = new Float32Array([...body(.3, .5, 0, .2), ...body(-1, 2, 3, .1)]);
+  records[16 + 3] = .5; // a radius larger than the half-extent length
+  const spheres = rigidBoundingSpheres(records, 2);
+  assert.equal(spheres.length, 8);
+  assert.deepEqual([...spheres.subarray(0, 3)].map((v) => +v.toFixed(5)), [.3, .5, 0]);
+  assert.ok(Math.abs(spheres[3]! - Math.hypot(.12, .12, .12)) < 1e-6);
+  assert.ok(Math.abs(spheres[7]! - .5) < 1e-6);
+  assert.equal(rigidBoundingSpheres(records, 0).length, 0);
 });

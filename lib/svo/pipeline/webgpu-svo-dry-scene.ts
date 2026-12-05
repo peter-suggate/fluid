@@ -18,7 +18,11 @@ import { importedSurfaceShadowInstances, type ImportedSurfaceShadowGroup } from 
 import { MESH_ASSETS, meshAssetVolume } from "../../core/imported-assets/asset-library";
 import { meshVolumeSurface, prepareMeshVolumeSurfaces } from "../../core/imported-assets/mesh-volume-surface";
 import { svoVoxelLightCacheShape } from "../features/lighting-visibility/svo-voxel-light-cache";
-import { SvoRasterAo, type RasterAoPipelines, type RasterTriangleCaster } from "../features/lighting-visibility/svo-raster-ao";
+import { SvoRasterAo, type RasterAoPipelines, type RasterTemporalFrame, type RasterTriangleCaster } from "../features/lighting-visibility/svo-raster-ao";
+
+/** A moving body frame's re-shade bound (rigid-shade-bounds.ts), with the body spheres (xyz centre, w radius) and light
+ * directions the raster producers' temporal tile reuse tests. */
+export interface BodyShade { shadow: ScreenRect; spheres?: Float32Array; towardLights?: readonly { x: number; y: number; z: number }[] }
 import { canUseOpaqueConeLighting, canUseOpaqueRasterLighting } from "../features/shading/deferred-specialization";
 import type { SceneDescription } from "../../core/model";
 import {
@@ -5891,16 +5895,28 @@ export class SparseVoxelDrySceneRenderer {
   /** The moving bodies' screen bounds, and the pixels they can shadow (rigid-shade-bounds.ts): their spheres, grown by
    * the contact AO radius, swept along every light to the domain floor. Without a shade bound the deferred lighting
    * re-shades the whole frame. */
-  setCpuBodyScreenBounds(bounds: ScreenRect | undefined, shade?: { shadow: ScreenRect }): void {
+  setCpuBodyScreenBounds(bounds: ScreenRect | undefined, shade?: BodyShade): void {
     this.bodyRect = bounds; this.bodyShade = bounds ? shade : undefined;
   }
-  private bodyShade?: { shadow: ScreenRect };
-  private previousBodyShade?: { shadow: ScreenRect };
+  private bodyShade?: BodyShade;
+  private previousBodyShade?: BodyShade;
+  /** Counts encodes, so the raster producers can tell that their last produced frame was the one just before. */
+  private dryEncodeSerial = 0;
   private bodyShadeTarget?: GPUTextureView;
   /** The deferred lighting's scissor this frame, when it re-shaded only the bodies' pixels. */
   bodyShadeRect?: ScreenRect;
   /** Why the deferred lighting re-shaded the whole frame instead (diagnostics). */
   bodyShadeDecline?: string;
+  /** The raster producers' temporal tile reuse (SvoRasterAo): with the primary retained, the redraw rectangle and every
+   * body sphere and light direction now and last frame. */
+  private rasterTemporalFrame(serial: number): RasterTemporalFrame {
+    const current = this.bodyShade, previous = this.previousBodyShade, redraw = this.primaryRedrawRect;
+    if (!redraw || !current?.spheres || !previous?.spheres || !current.towardLights || this.experiments.waterShadows === true
+      || this.disabledStages.size > 0 || this.silhouetteRefinementEnabled) return { serial };
+    const spheres = new Float32Array(current.spheres.length + previous.spheres.length);
+    spheres.set(current.spheres); spheres.set(previous.spheres, current.spheres.length);
+    return { serial, inputs: { redraw, spheres, lights: current.towardLights } };
+  }
   /** What a moving body's re-shade bound needs from this pipeline: the domain box, the contact AO radius
    * (dryContactVisibilityRadius, or the exact contact floor of four cells when larger) and the direction toward every
    * light. Undefined when a light is not directional, since a local light's body shadow has no bounded sweep. */
@@ -7078,6 +7094,7 @@ export class SparseVoxelDrySceneRenderer {
     const primaryKey = canRetainPrimary ? sceneKey : undefined;
     this.primaryRedrawRect = this.staticPrimaryReuse.matches(primaryKey) && this.previousBodyRect && this.bodyRect
       ? enclosingScreenRect(this.previousBodyRect, this.bodyRect) : undefined;
+    const encodeSerial = ++this.dryEncodeSerial;
     if (this.sculptWallMesh && this.sculptWallBuild) {
       if (this.sculptWallSourceKey?.[0] !== this.scene?.fieldProgramBlocks || this.sculptWallSourceKey?.[1] !== this.scene?.primitiveRecords) {
         this.sculptWallSourceKey = [this.scene?.fieldProgramBlocks, this.scene?.primitiveRecords];
@@ -7327,7 +7344,7 @@ export class SparseVoxelDrySceneRenderer {
             ? this.shadowReuseKey : undefined, this.drawImportedShadows,
           this.visibilityViewValid && this.renderTuning.rasterStillViewReuse && !this.experiments.waterShadows && this.disabledStages.size===0 && !this.rigidBodiesRequested()
             ? `${this.visibilityViewRevision}:${this.visibilityInputsRevision}` : undefined,
-          precomputedLighting && !usePrepass && this.rigidBodiesRequested() ? { shade } : undefined);
+          precomputedLighting && !usePrepass && this.rigidBodiesRequested() ? { shade, temporal: this.rasterTemporalFrame(encodeSerial) } : undefined);
         this.rasterAoTrace = undefined;
       }
 

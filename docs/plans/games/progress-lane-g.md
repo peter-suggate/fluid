@@ -612,6 +612,43 @@ scenery is about 1.8 ms and the voxel mesh about 0.9 ms of the redraw.
   full frustum and whose big instances (terraces, ground) cover the scissor anyway. Next for the mesh draw:
   per-cluster culling of imported meshes against the scissor.
 
+## Temporal tile reuse for shadow filtering + AO (lane G, item 2, 2026-12-06)
+
+Coordinator's contract: recompute only the 16-px tiles whose screen-space shadow/AO inputs changed, chosen on the
+GPU, with a full-redraw fallback; any change of light direction, camera or parameters dirties the whole frame.
+Files: `svo-raster-ao.ts`, `webgpu-svo-dry-scene.ts`, `webgpu-renderer.ts`, `rigid-shade-bounds.ts`
+(`rigidBoundingSpheres`), `tests/rigid-shade-bounds.test.ts`.
+
+- **When it runs.** Only on a frame that redraws the retained primary inside a rect (so the camera, parameters,
+  scene and mesh are unchanged: the primary key covers them), whose previous frame was produced by the same
+  path with the same flags, with static shadow reuse, no local light maps, no water shadows and bodies present.
+  Otherwise the full frame runs, as before. Declines are counted by reason (`temporalStatistics`).
+- **Dirty tiles, on the GPU** (`rasterTemporalSelfMain`, 8×8 lanes per tile, 2×2 px each). A pixel is dirty if:
+  - it lies within 4 px of the primary redraw rect;
+  - its AO reach (projected radius + 2 px) meets that rect, or its importance texel lies in the AO range that
+    changed (the footprint normalisation's min/max, checked by the re-shade's range guard: a change dirties all);
+  - its ray toward any light passes within any body's sphere (radius ·1.02 + 4 cells), this frame's or last's;
+  - its sun-map texels (blocker search + PCSS disk + bilinear) meet a cell the moving triangle casters touched
+    now or at the last caster redraw (`rasterCasterMaskMain`, one thread per triangle, a 64×64 mask per sun layer).
+  Misses are never dirty and never written. A dirty tile is dilated to its 3×3 neighbours for the edges pass, then
+  appended to the tile list that the AO, lights and edges passes already dispatch indirectly.
+- **Why it is exact by induction.** Clean tiles keep last frame's outputs, which equal a recompute because none of
+  their inputs changed; dirty tiles are recomputed whatever their occupancy.
+- **Gate** (`gate-temporal.sh`, g-head7 = g-head6 + these files): **differing 0 / 0** (presented and dry HDR) at
+  L2 ticks 2/300/540 and Dam ticks 2/450/900. Tick 2 and the frames before the first retained redraw decline with
+  "inputs" (full frame). Temporal frames: L2 428 of 600, Dam 991 of 1000.
+- **Timing, 2400-tick rounds, before (g-head6, item 1) / after (g-head7), interleaved:**
+  | Level | frame p50 before / after | GPU render p50 before / after | step p50 | dirty tiles at the gate tick |
+  | --- | --- | --- | --- | --- |
+  | Canal 2 | 23.99 / **23.77** | 9.41 / **8.73** | 11.67 / 11.71 | 592 of 3375 (18%) |
+  | Dam Keeper | 22.74 / **22.11** | 8.15 / **7.92** | 11.46 / 11.45 | 2169 of 3375 (64%) |
+  Pass trace on Dam after: shadow filtering + AO 1.64 ms (2.1 ms full).
+- **What limits it.** Dam keeps 64% of tiles dirty because each body is one sphere about its centre and the light
+  ray test sweeps it across the scene. On Broadside (lane B's attribution) a COM sphere covers most of the frame.
+  Next ("2b", approved by fluid-29): each body's asymmetric oriented box from its support points in the same ray
+  test, and pixels inside the redraw rect dirty only if their G-buffer inputs changed. Cast effects stay with the
+  per-pixel ray/AO-reach test. Gate on a frame where a galleon's shadow sweeps across still water and deck.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
