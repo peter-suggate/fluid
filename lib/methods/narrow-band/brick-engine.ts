@@ -302,7 +302,7 @@ export function bootTieredSet(o: Pick<BrickEngineOptions, "lattice" | "box" | "f
  * BrickEngineOptions.staticsDeferred false, the ground, a boundary or a body), keeps its band.
  * Bodies with their spheres (BootStatics.bodySpheres) are local solids: a band brick a sphere meets is a misfit, so
  * it and its two-brick ring keep their band, and the shape test frees the rest. A body's contact is the census's body
- * rule (cdBodyHeld: the stamp's sphere and reach), which reaches no brick the sphere misses, so the first head reads
+ * rule (cdBodyHeld: the mark's sphere and travel, pbBodyMarkTile), which reaches no brick the sphere misses, so the first head reads
  * the shape test's φ alone there, as without the body. Without spheres (the engine's own boot, an inverted body) a
  * body keeps the whole band.
  */

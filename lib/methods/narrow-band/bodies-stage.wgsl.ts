@@ -13,7 +13,8 @@
  * - cfg.z = 0, over F_BODY (NEAR_BODY | BODY_WAS): a NEAR_BODY brick's BMASK is the bodies whose bounding sphere,
  *   dilated by length(2h), one cell and the swept reach (|v| + |w| r) dt, meets the brick's box (pbBrickCandidates);
  *   a BODY_WAS-only brick is the clean-up pass, BMASK 0: the static values and W = 0 (bitwise the static hooks').
- * - cfg.z = 1, over F_ENTER (A2's entry path): an entering brick with an h tile whose BMASK is not 0 becomes NEAR_BODY
+ * - cfg.z = 1, over F_ENTER (A2's entry path): an entering brick with an h tile one of whose tiles a body marks
+ *   (pbBrickMarkTile, setMark's NEAR_BODY criterion; lane B 2026-12-05, before the looser BMASK != 0) becomes NEAR_BODY
  *   and is stamped in the same step, so no brick enters open inside a body. One with no h tile (part 2's claims start
  *   4h) is stamped from part 2's setMark on (NEAR_BODY); a dry 4h tile of a body's brick stays 4h (lane A2: the census
  *   holds a body's band and liquid tiles h, and a liquid native row in a body's brick latches in rowsC). It runs after
@@ -34,12 +35,12 @@
  * BODIES flag and BODY_FLAG.COUPLING. */
 import type { BrickLayout } from "./brick-abi";
 import type { BrickBinding, BrickKernel } from "./brick-kernel";
-import { brickAbiWGSL } from "./brick-abi";
+import { brickAbiWGSL, resolveBox } from "./brick-abi";
 import { CFG, declareBindings } from "./brick-kernel";
 import { BRICK_SET_HELPERS_WGSL } from "./brick-set.wgsl";
 import { brickStaticWGSL } from "./brick-static.wgsl";
 import { pbBodyCoupleWGSL, pbBodyStampWGSL } from "./bodies-shapes.wgsl";
-import { BODIES_RO, BODY_CUTS_RO, pbBrickBodiesWGSL, pbWgslVec3, type BrickBodiesFrame, PB_BRICK_CANDIDATES_WGSL } from "./bodies-binding.wgsl";
+import { BODIES_RO, BODY_CUTS_RO, pbBrickBodiesWGSL, pbWgslVec3, type BrickBodiesFrame, PB_BRICK_CANDIDATES_WGSL, PB_BRICK_MARK_WGSL } from "./bodies-binding.wgsl";
 import { pbCoupleBrickWGSL, pbStampBrickWGSL } from "./bodies-kernels.wgsl";
 import type { SolidOccupancyMaskWalls } from "../../core/solid-occupancy-mask";
 
@@ -77,6 +78,7 @@ fn bsPut(l:u32,ch:u32,v:f32){
 fn bsOpen(l:u32,open:bool){let f=NB_PHI_F_FLAGS+NB_STRIDE*bsSlot+l;phi[f]=select(phi[f]&~NB_FLAG_OPEN,phi[f]|NB_FLAG_OPEN,open);}
 ${pbStampBrickWGSL({ putCut: "bsPut", putOpen: "bsOpen" })}
 ${PB_BRICK_CANDIDATES_WGSL}
+${PB_BRICK_MARK_WGSL}
 var<workgroup> wHead:vec4u;
 @compute @workgroup_size(512) fn bodyStamp(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   // Lane 0 decides the brick and takes its slot (one nbKTake caller a brick); x stamped, y F slot, z K slot, w BMASK.
@@ -93,7 +95,14 @@ var<workgroup> wHead:vec4u;
         // (cdBodyHeld). Backyard's board bricks under the resting ball entered so and latched UNSUPPORTED at frame 1
         // (2026-11-18), when every tile of a body's brick had to be h.
         let hTiles=(atomicLoad(&dir[r+NB_REC_MASK])&0xffu)!=0u;
-        if((cls&NB_CLASS_NEAR_BODY)==0u&&hTiles&&nbInLattice(nbFOrigin(s))){mask=pbBrickCandidates(nbFOrigin(s));go=mask!=0u;}
+        // The entry test is setMark's NEAR_BODY criterion (a body marks one of the brick's tiles, pbBrickMarkTile), which
+        // the census's body rule reads too (cdBodyHeld), so every brick stamped here has its band and liquid tiles h. A brick
+        // a body can reach within the horizon has a marked tile (its cells inside the body are within the mark's margin),
+        // so none enters open inside a body; the stamp's BMASK is still pbBrickCandidates (every body that marks it).
+        if((cls&NB_CLASS_NEAR_BODY)==0u&&hTiles&&nbInLattice(nbFOrigin(s))){
+          for(var t=0u;t<8u;t++){if(pbBrickMarkTile(nbFOrigin(s),t)){go=true;break;}}
+          if(go){mask=pbBrickCandidates(nbFOrigin(s));go=mask!=0u;}
+        }
         if(go){atomicOr(&dir[r+NB_REC_CLASS],NB_CLASS_NEAR_BODY);}
       }else{
         go=(cls&(NB_CLASS_NEAR_BODY|NB_CLASS_BODY_WAS))!=0u;
@@ -123,7 +132,7 @@ var<workgroup> wHead:vec4u;
    let world=pbWorldCell(c);let inside=nbStaticSolidAt(world)||pbBodyAtCandidates(world,head.w)>=0;
    phi[f]=select(phi[f]&~NB_FLAG_INSIDE,phi[f]|NB_FLAG_INSIDE,inside);}
 }`].join("\n");
-  return { bodyStamp: { label: "bodyStamp", entry: "bodyStamp", code, bindings, cfgZ: [0, 1] } };
+  return { bodyStamp: { label: "bodyStamp", entry: "bodyStamp", code: resolveBox(L, code), bindings, cfgZ: [0, 1] } };
 }
 
 /** The fluid numbers couple needs: the density (p = X rho / dt). */
@@ -153,8 +162,7 @@ var<private> bcScale:f32;
 fn bcFrac(l:u32)->f32{return cut[NB_CUT_FRAC+NB_STRIDE*bcK+l];}
 fn bcPressure(c:vec3i,l:u32)->f32{return pres[NB_PRES_F_X+NB_STRIDE*bcS+l]*bcScale;}
 // A vertex's phi (h) as nbVertexPhi reads an h-owned vertex (the census keeps a body's band and liquid tiles and their
-// one-tile ring h, and every tile near a moving body; elsewhere a dry 4h tile whose F word is the owner-resolved
-// cache): NB_PHI_FAR outside the lattice's vertices, NB_PHI_AIR_C where no F slot holds it.
+// one-tile ring h; elsewhere a dry 4h tile whose F word is the owner-resolved cache): NB_PHI_FAR outside the lattice's vertices, NB_PHI_AIR_C where no F slot holds it.
 fn bcVertex(v:vec3i)->f32{
  if(any(v<vec3i(0))||any(v>NB_LATTICE)){return NB_PHI_FAR;}
  let s=nbFSlotOfBrick(v>>vec3u(3u));if(s>=NB_SEAM){return NB_PHI_AIR_C;}

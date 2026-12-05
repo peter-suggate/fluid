@@ -1,6 +1,6 @@
 /**
- * A static body's dry tiles at 4h (lane A2, 2026-12-01). The census's body rule (cdBodyHeld) holds a tile h only when
- * it is band or liquid, or a body near it moves: a dry tile of a static body's brick is a static cut brick's dry tile
+ * A body's dry tiles at 4h (lane A2, 2026-12-01; every body, moving or not, lane B 2026-12-05). The census's body rule
+ * (cdBodyHeld) holds a tile h only when it is band or liquid: a dry tile of a body's brick is a static cut brick's dry tile
  * (no pressure row; a liquid native row in a body's brick latches in rowsC). Before, every tile of a stamped brick was
  * h, those tiles' rings stayed resident, and setMark marked the ring bricks near the body in turn: the awning's whole
  * canopy and posts were h (6511 h tiles at step 300, 3770 of them dry; 2908 now, F 2004 to 1433).
@@ -25,13 +25,20 @@ import "../index";
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
 const METHOD = "uniform-narrow-band-flip";
 
-test("body LOD: a dry tile near no moving body is held by nothing; setMark marks a 4h tile without a latch", () => {
+test("body LOD: a dry tile is held by nothing; setMark marks a 4h tile without a latch", async () => {
   const frame = { frame_m: [0, 0, 0] as const, h_m: 0.02 };
   const L = new BrickLayout({ lattice: [64, 64, 64], f: 64, c: 8, b: 16, k: 64, particles: 1024 });
   const decide = brickCensusKernels(L, { tiered: true, bodies: frame }).censusDecide.code;
   const held = decide.slice(decide.indexOf("fn cdBodyHeld("), decide.indexOf("const CD_SLACK"));
-  assert.ok(held.includes("if(!(ring||moving)){return false;}"), "cdBodyHeld returns before the stamp and mark tests");
-  assert.ok(held.indexOf("if(!(ring||moving)){return false;}") < held.indexOf("NB_CLASS_NEAR_BODY|NB_CLASS_BODY_WAS"), "before the stamped-brick test");
+  assert.ok(held.includes("if(!ring){return false;}"), "cdBodyHeld returns before the stamp and mark tests");
+  assert.ok(held.indexOf("if(!ring){return false;}") < held.indexOf("NB_CLASS_NEAR_BODY|NB_CLASS_BODY_WAS"), "before the stamped-brick test");
+  // Lane B (2026-12-05): a body's motion holds no dry tile, and the brick test is the mark's (setMark's NEAR_BODY
+  // criterion, the stamp's entry test), not the looser BMASK bound.
+  assert.ok(!held.includes("moving"), "no moving-body hold");
+  assert.ok(!held.includes("pbBrickCandidates") && held.includes("pbBrickMarkTile(8*nb,n&7u)"), "the 8 bricks' marks");
+  const { brickBodyKernels } = await import("./bodies-stage.wgsl");
+  const stamp = brickBodyKernels(L, frame, { openTop: false }).bodyStamp.code;
+  assert.ok(stamp.includes("if(pbBrickMarkTile(nbFOrigin(s),t)){go=true;break;}"), "the stamp's entry test is the mark");
   assert.ok(decide.includes("cdBodyHeld(t,band||cdTileLiquid(t))"), "ring: band or liquid");
   const mark = brickSetKernels(L, { tiered: true, bodies: frame }).setMark.code;
   assert.ok(mark.includes("if(pbBrickMarkTile(o,t)){atomicOr(&wBody,1u<<t);}"), "setMark marks the tile");
