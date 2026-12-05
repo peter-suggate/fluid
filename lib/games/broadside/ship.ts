@@ -94,23 +94,30 @@ const schema = gameSchema({ player: "1", name: "Jackdaw", enemy: "kestrel", sail
 const player = (ctx: BehaviorTickContext): BroadsidePlayer => (str(ctx.entity.config, "player") === "2" ? 2 : 1);
 const playing = (phase: { value: string }) => phase.value === "play";
 
-function actionsFor(p: BroadsidePlayer): ActionDefinition[] {
+/**
+ * Each action is declared on the behavior that reads it: the input router addresses a sample to the declaring
+ * behavior (entity, behavior, action), and a runtime only sees samples addressed to its own behavior id. The helm reads
+ * steer and sail; the cannons read fire.
+ */
+function helmActionsFor(p: BroadsidePlayer): ActionDefinition[] {
   const k = BROADSIDE_KEYS[p];
   return [
     { id: `p${p}-steer`, label: `Player ${p} steer`, kind: "axis1", scope: "game", bindings: [{ device: "keyboard", code: k.port, value: -1 }, { device: "keyboard", code: k.starboard, value: 1 }] },
     { id: `p${p}-sail`, label: `Player ${p} sail`, kind: "axis1", scope: "game", bindings: [{ device: "keyboard", code: k.hoist, value: 1 }, { device: "keyboard", code: k.furl, value: -1 }] },
-    { id: `p${p}-fire`, label: `Player ${p} fire`, kind: "button", scope: "game", bindings: [{ device: "keyboard", code: k.fire, value: true }] },
   ];
+}
+function cannonActionsFor(p: BroadsidePlayer): ActionDefinition[] {
+  return [{ id: `p${p}-fire`, label: `Player ${p} fire`, kind: "button", scope: "game", bindings: [{ device: "keyboard", code: BROADSIDE_KEYS[p].fire, value: true }] }];
 }
 const phaseInput = { ...roundPorts.phase };
 
 export const helmBehavior: BehaviorPlugin = {
   id: HELM_BEHAVIOR, schema, editor: gameEditor("Helm", "Broadside", 0, schema, rules), requiresHost: ["box3d"],
-  phases: [{ phase: "intent" }], inputs: [phaseInput], actions: [...actionsFor(1), ...actionsFor(2)],
+  phases: [{ phase: "intent" }], inputs: [phaseInput], actions: [...helmActionsFor(1), ...helmActionsFor(2)],
 };
 export const cannonBehavior: BehaviorPlugin = {
   id: CANNON_BEHAVIOR, schema, editor: gameEditor("Cannons", "Broadside", 1, schema, rules), requiresHost: ["box3d", BODY_CUT_CAPABILITY],
-  phases: [{ phase: "intent" }], inputs: [phaseInput],
+  phases: [{ phase: "intent" }], inputs: [phaseInput], actions: [...cannonActionsFor(1), ...cannonActionsFor(2)],
 };
 export const hullBehavior: BehaviorPlugin = {
   id: HULL_BEHAVIOR, schema, editor: gameEditor("Hull", "Broadside", 2, schema, rules), requiresHost: ["box3d", FLUID_VOLUME_CAPABILITY],
@@ -164,14 +171,17 @@ export const helmRuntime: PhysicsBehaviorFactory = {
     friction: .4, restitution: .05, colliders: galleonColliders(), cuts: [] }),
   create: () => {
     const phase = { value: "play" };
-    let sail = 0;
+    // The sail steps one level per press: an axis sample carries no edge (only buttons do), so the step is taken where
+    // the held axis leaves rest or reverses.
+    let sail = 0, held = 0;
     return { tick: (_p, ctx) => {
       roundPhase(ctx, phase);
       const b = body(ctx); if (!b) return;
-      const p = player(ctx), c = ctx.entity.config;
+      const p = player(ctx), c = ctx.entity.config, press = Math.sign(axis(ctx, `p${p}-sail`));
       if (playing(phase)) {
-        if (pressedNow(ctx, `p${p}-sail`)) sail = Math.max(0, Math.min(SAIL_LEVELS.length - 1, sail + Math.sign(axis(ctx, `p${p}-sail`))));
+        if (press !== 0 && press !== held) sail = Math.max(0, Math.min(SAIL_LEVELS.length - 1, sail + press));
       } else sail = 0;
+      held = press;
       const steer = playing(phase) ? axis(ctx, `p${p}-steer`) : 0;
       const w = helmWrench(b.transform.orientation, b.linearVelocity_m_s, SAIL_LEVELS[sail]!, steer, num(c, "sailForce_N"), num(c, "rudderLift_N_s2_m2"));
       if (Math.hypot(w.force_N.x, w.force_N.y, w.force_N.z) + Math.hypot(w.torque_N_m.x, w.torque_N_m.y, w.torque_N_m.z) === 0) return;

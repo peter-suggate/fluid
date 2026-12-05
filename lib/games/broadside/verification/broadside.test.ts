@@ -16,7 +16,8 @@ import { interactionCatalog } from "../../../interaction/installed";
 import { interactionScene } from "../../../interaction/adapters/scene";
 import { bodyCutCommand } from "../../../interaction/runtime/capabilities";
 import { GAME_BUNDLES } from "../../registry";
-import { ARENA, BROADSIDE_SCENE_ID, broadside, broadsideBundle, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
+import { ViewportInputRouter } from "../../../features/interactive/input-router";
+import { ARENA, BROADSIDE_KEYS, BROADSIDE_SCENE_ID, broadside, broadsideBundle, cannonRuntime, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
 
 const turn = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
 /** The galleon's geometry, loaded from the published bake as the app's loader would (sampled-body-loader.ts). */
@@ -93,6 +94,46 @@ test("helm: the sail drives along the heading and heels the hull; the rudder nee
   // Starboard helm turns the bow to starboard (+z for a bow on +x): a negative yaw rate about +y.
   assert.ok(moving.torque_N_m.y < 0);
   assert.ok(Math.abs(fast.torque_N_m.y / moving.torque_N_m.y - 4) < 1e-9, "rudder lift grows as the square of the speed");
+});
+
+test("keys reach the ships: the router's samples hoist the sail a level per press and fire the guns", () => {
+  // The app's route: ViewportInputRouter addresses each sample to the behavior that declares the action, the host holds
+  // axis values (no edge) and passes a button's edge for one tick, and a runtime reads only its own behavior's samples.
+  const scene = createBroadsideScene(), document = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities).document;
+  const router = new ViewportInputRouter(interactionCatalog);
+  router.update({ generation: 1, documentRevision: 1, document, readiness: { state: "ready", reasons: [] }, running: true, context: "play", controlCandidates: [] } as never);
+  const jackdaw = document.entities.find(e => e.id === "jackdaw")!, at = (id: string) => ({ x: id === "jackdaw" ? -2.2 : 2.2, y: galleonRestY(), z: id === "jackdaw" ? -2.2 : 2.2 });
+  const bodies = ["jackdaw", "kestrel"].map((id, i) => ({ entityId: id, bodyId: i + 1, bodyGeneration: 1, transform: { position_m: at(id), orientation: galleonHeading(i * Math.PI) }, linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 } }));
+  const run = (factory: typeof helmRuntime, behaviorId: string) => {
+    const behavior = jackdaw.behaviors.find(b => b.id === behaviorId)!, instance = factory.create(jackdaw, behavior), out: any[] = [];
+    let held: any[] = [];
+    const tick = (fresh: any[]) => {
+      // The host's frame: what is held (edge dropped) plus this tick's fresh samples.
+      const actions = [...held.filter(h => !fresh.some(f => f.actionId === h.actionId && f.behaviorId === h.behaviorId && f.entityId === h.entityId)), ...fresh];
+      held = actions.filter(a => a.edge !== "released").map(a => ({ ...a, edge: undefined }));
+      const commands: any[] = [];
+      instance.tick("intent", { dt_s: 1 / 60, entity: jackdaw, behavior, input: { actions }, snapshot: { bodies }, events: [], enqueue: (c: any) => commands.push(c) } as never);
+      out.push(commands); return commands;
+    };
+    return { tick, out };
+  };
+  const helm = run(helmRuntime, "helm"), cannon = run(cannonRuntime, "cannon");
+  const press = (code: string, down: boolean) => { router.key(code, down); return router.sample().map((s, i) => ({ ...s, sequence: i + 1 })); };
+  const thrust = (commands: any[]) => { const c = commands.find(c => c.kind === "impulse"); return c ? Math.hypot(c.linear_N_s.x, c.linear_N_s.z) * 60 : 0; };
+  const both = (samples: any[]) => ({ helm: helm.tick(samples), cannon: cannon.tick(samples) });
+  assert.equal(thrust(both([]).helm), 0, "furled at the start");
+  let step = both(press(BROADSIDE_KEYS[1].hoist, true));
+  assert.ok(Math.abs(thrust(step.helm) - 100) < 1e-6, `W hoists to half sail: ${thrust(step.helm)} N`);
+  for (let i = 0; i < 5; i++) step = both([]);
+  assert.ok(Math.abs(thrust(step.helm) - 100) < 1e-6, "holding W stays at half sail");
+  both(press(BROADSIDE_KEYS[1].hoist, false));
+  step = both(press(BROADSIDE_KEYS[1].hoist, true));
+  assert.ok(Math.abs(thrust(step.helm) - 200) < 1e-6, `a second press sets full sail: ${thrust(step.helm)} N`);
+  assert.ok(Math.abs(thrust(both(press(BROADSIDE_KEYS[2].hoist, true)).helm) - 200) < 1e-6, "player 2's keys leave Jackdaw alone");
+  assert.equal(cannon.out.flat().length, 0, "no shot before fire");
+  const fired = both(press(BROADSIDE_KEYS[1].fire, true)).cannon;
+  assert.equal(fired.filter(c => c.kind === "host" && c.command === "shot").length, GALLEON.guns_z_m.length, "Space fires Jackdaw's broadside");
+  assert.equal(both([]).cannon.length, 0, "holding fire does not refire");
 });
 
 test("cannons: a broadside leaves the side facing the enemy; founder rules", () => {
