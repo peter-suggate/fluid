@@ -19,7 +19,7 @@ import { GAME_BUNDLES } from "../../registry";
 import { ViewportInputRouter } from "../../../features/interactive/input-router";
 import { clothCouplingTerms, sceneClothCoupled } from "../../../cloth/coupling";
 import { validateClothDocument } from "../../../cloth/topology";
-import { ARENA, BROADSIDE_KEYS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
+import { ARENA, BROADSIDE_KEYS, BROADSIDE_POOLS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
 
 const turn = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
 /** The galleon's geometry, loaded from the published bake as the app's loader would (sampled-body-loader.ts). */
@@ -33,6 +33,7 @@ test("Broadside installs as one bundle, and its arena plans, validates and hands
   assert.equal(broadsideBundle.scenes[0]!.id, BROADSIDE_SCENE_ID);
   const scene = createBroadsideScene();
   assert.deepEqual(validateScene(scene), []);
+  assert.deepEqual(scene.fluid.brickPools, BROADSIDE_POOLS, "the authored pools reach the fluid (no runtime growth)");
   const plan = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities);
   assert.deepEqual(plan.document.entities.map(e => e.id).sort(), ["jackdaw", "kestrel", "round"]);
   // The round's phase reaches each ship's helm and guns; the hulls' outcomes and hold meters reach the round.

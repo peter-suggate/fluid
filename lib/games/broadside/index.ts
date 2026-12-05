@@ -18,6 +18,10 @@ export * from "./sails";
 export { applyBroadsideLook, broadsidePresentation } from "./look";
 
 export const BROADSIDE_SCENE_ID = "broadside";
+/** Brick pools: the played round's measured peaks plus 25% (no runtime growth). Peaks (GPU, 2026-12-06, HEAD db79cb62 +
+ * walls, 3.5 m cove, 900 ticks of full sail, wheeling and a broadside every 4.5 s): f 390, c 24, k 100 (the two hulls'
+ * cut bricks), 23470 particles, no BULK16 record (b keeps 4 so a deep pool latches nothing). */
+export const BROADSIDE_POOLS = { f: 488, c: 30, b: 4, k: 125, particles: 29338 } as const;
 
 /** The intact galleon's rest height (its centre): released upright at its balance waterline (GALLEON.waterline_m). */
 export function galleonRestY(waterline_m: number = ARENA.waterline_m): number {
@@ -38,6 +42,7 @@ export function createBroadsideScene(): SceneDescription {
   // this shell) starts both ships wedged in it and pushes them out over the side walls.
   const edits = solidVoxelEditsForScene(scene);
   scene.container = { ...scene.container, fillFraction: ARENA.waterline_m / scene.container.height_m, top: "open", fluidWallMode: "free-slip" };
+  scene.fluid = { ...scene.fluid, brickPools: BROADSIDE_POOLS };
   scene.solidVoxels = [...solidVoxelShellForScene(scene), ...edits];
   scene.numerics.fixedDt_s = scene.numerics.maxDt_s = 1 / 60;
   scene.fluid = { ...scene.fluid, initialCondition: "tank-fill", density_kg_m3: 1000, dynamicViscosity_Pa_s: 0, surfaceTension_N_m: 0,

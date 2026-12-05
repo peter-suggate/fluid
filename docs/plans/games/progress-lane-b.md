@@ -10,9 +10,8 @@
 3. **The galleon in the GPU path:** `lib/core/sampled-body.ts` geometry into the rigid raster and the fluid boundary
    (the body-frame SDF: the `distance` field for the fluid, `surfaceDistance` for the raster). Then swap Broadside's box
    hull for the galleon.
-4. **Arena:** frame time at 60 fps, pools authored from the measured peak, captures to
-   `~/code/me/fluid-scratch/games/broadside/`.
-5. **Sails** on lane N's cloth attachments (committed in 9c08dcb2).
+4. **Arena:** pools authored, captures taken (2026-12-06). 60 fps is engine-bound (below).
+5. **Sails:** authored, unattached until a one-patch document costs a few ms a step (below).
 
 ## After the reboot (2026-12-05, from 18:35)
 
@@ -71,6 +70,85 @@
   - Hand-over note: `lane-b-arena-fineband.md`.
   - The frame remains over budget, with about 12 ms of the step from the two box hulls' body kernels (bodyCouple,
     bodyStamp, pmgBody, lcRetireLong) against 2.9 ms without bodies.
+
+## 2026-12-06: keys, the arena's walls, sails, finish
+
+- **Keys (1fa4b178).** Fire acts on the cannon behaviour; the sail steps one level per press.
+- **Raw-scene lid (36d783cd).** Opening the top now takes the empty scene's lid away (`solidVoxelShellForScene` after
+  the top change). This fixes `createBroadsideScene` on its own, **not the app**. The app's garden environment strips
+  every container-material fill ("the garden's terrain is the vessel", `scene-definition.ts`), so in the app
+  Broadside, like Dam, Canal and Duck Net, has no static solid and no Box3D static collider at all.
+- **Root cause of ships leaving the tank.** The fluid and the GPU rigid kernel bound the domain by the container
+  planes (`containerMirrorPlanes`; the kernel skips them only for free space). Box3D had no such walls, so its bodies
+  crossed planes the water could not.
+- **Fix: Box3D container walls, landed 11300c2a** (`world.ts`, helper `containerWallPlanes` in `rigid-assembly-contact.ts`).
+  - Interpretation, for the user: **container planes are the domain bound, outside the AGENTS.md cut contract.** No
+    edit opens them for the fluid, and the kernel already applies them. Box3D walls give parity, not a duplicate
+    collision mesh. The coordinator approved this and will raise it with the user.
+  - The planes come from the same source as the kernel's (`containerMirrorPlanes`): walls "none" and free space get
+    none, and any other walls kind throws.
+  - Static boxes 2 m thick, outside the planes only, tiled at no more than 40 m. Box3D loses contacts elsewhere once a
+    shape is about 100 m across (bisected: a ball's support was lost 25 cm early).
+  - Rebuilt when `updateSolids` sees a container change.
+  - Regressions in `container-walls.test.ts`:
+    - planes equal the kernel's for a garden scene and a plain one;
+    - a body driven at each side stops, and it rests on the floor;
+    - a body flush against a wall at t=0 is not pushed;
+    - a closed lid stops a rising body, and closing the top rebuilds the walls;
+    - "none" lets it pass;
+    - boxes cover their faces, and none overlaps the interior.
+  - Two tests rewritten to keep their intent:
+    - runtime crate hole: the dug support is a platform inside the container, and the crate falls more than a cell
+      into it;
+    - paddleboat basin cut: no compiled shape is left in the cut, and the ray meets the container plane at z 2.4
+      within 1e-6.
+  - Rounds on HEAD + walls, timing mode, rc 0, 0 GPU errors. Other lanes' runs overlapped, so timings are contended.
+
+    | Round | Before (lane G baseline) | With walls |
+    | --- | --- | --- |
+    | Dam `damThrow` | lost 25, leaks 1/4, step 11.79 ms | lost 50, leaks 3/4, step 11.63 ms; bags stay put |
+    | Canal 2 `canal2u` | won 250 at T 1396, step 11.71 ms | won 250 at T 1381, wheel 4/4 s, step 11.61 ms |
+    | Canal 3 `canal3d` (boat) | won 200 at T 2164, step 10.42 ms | won 200 at T 1410 (docked), step 9.54 ms |
+
+    The damThrow plan loses on both; it is not a winning plan.
+- **Sails, landed unattached in 270336c6.**
+  - First failure: "Cloth solid band 0.105 m must be at least sqrt(3) cells" on the 0.125 m lattice. Lane N fixed it in
+    db79cb62 (band = the larger of the two lower bounds).
+  - Second failure: `contact failed: solidBounds` at about tick 234. The courses' heads hang at 3.05 m, but the
+    domain was 2.5 m tall, and cloth must stay inside the container lattice its field covers.
+  - Fix: the arena is now 3.5 m tall (28 cells; the waterline is unchanged and the solver lattice was already padded
+    to 64). The sails test now pins every vertex inside the domain. The scene owner must sign off on the height.
+  - Played round with sails, HEAD db79cb62 + walls + sails, timing mode, 900 ticks, rc 0
+    (`fluid-scratch/games/broadside/land-sails3/`):
+    - step p50 28.3 ms against about 12.1 without sails; frame p50 51 ms against about 34;
+    - peaks f 390, c 24, particles 23,470, b 0, k 100;
+    - the ships stay in the cove, and the courses hang from the yards (t470.png).
+  - **Not live (coordinator, 2026-12-06).** Each one-patch document (240 vertices) costs about 8 ms a step, and lane
+    N's fused round, which was to cut that, is a no-go (38a5399a). `sails.ts` and its test land; `scene.cloth` stays
+    unset.
+    - The wiring line, in `createBroadsideScene`: `scene.cloth = broadsideSailDocuments(scene);`.
+    - Cost gate for wiring them: a one-patch document at a few ms a step, so the played round's step stays near 12 ms.
+- **Per-part finish: landed 28ae1c79** (subagent, side-session-notes `lane-b-finish.md`). Bodies shade with the
+  scenery's per-part finish, verified on HEAD 6d4fec29: GPU 13/13 (parity 20,126 of 20,126 pixels within 2/255; the
+  cut wall shows the palette), types clean, unit 2175/0.
+  - No new binding: it reads the rigid raster tables and the existing atlas binding 28.
+  - Lane G confirmed its retained-frame re-shade covers a still body's finish change: an atlas republish rebuilds the
+    bind group, and the body's own rect is redrawn every frame.
+  - Left open: `webgpu-rigid-raymarch.ts`, the fluid-only path, still draws a single body colour.
+- **4. Arena pools and frame.** `BROADSIDE_POOLS` = measured peaks + 25%: f 488, c 30, b 4, k 125, particles 29,338.
+  - Peaks, 3.5 m cove with walls: f 390, c 24, k 100 (the two hulls' cut bricks), about 23k particles, no BULK16
+    record.
+  - Final round on HEAD 28ae1c79 + pools: timing mode, 1200 ticks, rc 0, no pool failure, every peak under its cap.
+    Step p50 12.4 ms, frame p50 37.5 ms (contended).
+  - Captures: `fluid-scratch/games/broadside/arena-final/shots/` (t300, t700, t1150).
+  - 60 fps is not reached. The step floor and the draw (moving bodies re-render the whole set, per lane G) are
+    engine-wide and with the coordinator.
+  - The asset shim reads the snapshot's own `public/` (`galleon-cost/fetch-public-root.mts`, `PUBLIC_ROOT`), because
+    the scenes agent is rebuilding the cove assets in the working tree.
+- **Waiting on the scene owner (Codex),** via progress-scenes.md Requests: sign-off on the 3.5 m arena and the Canal 3
+  gameplay shift from the walls.
+- **Mistake, caught:** one unit run inherited `WEBGPU_NODE_MODULE` and ran GPU tests outside the runner. I stopped it;
+  `log show` found no Metal aborts. Unit runs now use `env -u WEBGPU_NODE_MODULE`.
 
 ## Galleon as a sampled-volume rigid shape (CPU side, 2026-12-05)
 
