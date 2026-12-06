@@ -427,3 +427,6 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   Without the imported meshes, render is 4.8 ms less. The projected app wall on HEAD is about 33 ms.
 - So the step is about a third of the frame. Render belongs to lane G and Codex (look, camera); lane B does not
   touch the renderer's shade inputs. Lane G's camera-distance curve is pending.
+- Camera-distance curve (lane G, ffaa3bed): render p50 at 11.25 / 9 / 7 / 5.5 m is 20.3 / 23.7 / 26.3 / 23.4 ms.
+  A tighter frame costs more, because more of the picture is water and hull pixels, so reframing can't bring render to
+  9 ms. That needs a lower cost per pixel (lane G's side). The step is 12.6-12.8 ms at every distance.
