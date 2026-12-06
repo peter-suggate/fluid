@@ -291,7 +291,11 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
   its GPU regression. The engine
   default stays at 8 (9 slots).
 - Game documents take 2 (S = 3) only if the saving, re-priced on top of the gate, is at least about 0.2 ms a
-  document-step.
+  document-step. The gate saved nothing (see the resume list), so it absorbs none of the redo saving. The saving
+  is 0.79 ms a document-step, so the net takes S = 3; the sails are lane B's to set.
+- The regression's stack conflicts in the first of its two steps. The engine's least shift resolves it, and with
+  2 rounds it runs out and reaches the fail-safe, with no held conflict, no penetration and no intersection.
+  The status is sticky over both steps; the redo count is the second step's.
 - Regression: `cloth-contact-gpu.test.ts`, "with fewer redo rounds a lasting conflict reaches the certified
   fail-safe". The conflict and fail-safe counters stay on in game diagnostics. Raise any fail-safe hit in a played
   round with the coordinator.
@@ -303,6 +307,10 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
 - A longer motion takes more rounds, or ends truncated, and the end-of-step verification re-detects missing pairs.
 - Level 1 from tick 30 to 300: 0 cap hits, 0 missing pairs, 0 uncovered vertices, 0 intersections. The peak envelope
   was 6.6 mm against a 40 mm cap.
+- The sticky status bit is from frame 1, the net's first step from its spawn pose (level 1, counters from frame 0,
+  40 frames). 6 vertices hit the cap, the peak envelope was 25.2 mm against 18.9 mm of predicted motion, and there were
+  132 truncated vertices, 0 missing pairs, 0 uncovered vertices and 0 intersections. 40 of 40 end-of-step
+  verifications were clean. No later frame hit the cap. Closed.
 
 ## Answers to the scenes agent
 
@@ -323,10 +331,22 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
 ## Resume list
 
 1. Cloth fixed cost for lane B's sails (a pair at 3 ms of step or less):
-   - land the exact gate (A/B for bit-identity and the regressions are queued);
-   - the PCG coupling product: a barrier-merged form (bit-identical by construction) is in A/B in
-     `fluid-scratch/games/duck-net/snap-ext`;
-   - the redo cut, re-priced on top of the gate;
+   - the exact gate is dropped: round kernels that read their indirect count and return at once, dispatched
+     directly when small (454 direct + 71 indirect launches against 220 + 305). It was bit-identical (max |dx| 0 over
+     the 120-step net probe) but saved nothing: detection 2.62 ms against 2.49 ms, back to back in exclusive timing.
+     The cost is the number of launches, not indirect validation. The patch is kept in
+     `fluid-scratch/games/duck-net/gate-and-redo-ogc-detector.patch`;
+   - the PCG coupling product, dropped. Net probe, exclusive timing, 160 PCG iterations a step:
+     - The barrier-merged form (the frames' sums before the staging barrier, two barriers fewer an iteration) was
+       bit-identical but saved nothing: PCG 3.60 ms against 3.67 ms. Sails step: 28.16 ms against 28.13 ms.
+     - The 3 coupled frames (the poles and the duck) all sit in the 4-frame register cache. Neither hoisting C_f^-1
+       into registers (3.93 ms) nor summing the subgroups' partials with one subgroupAdd (3.54 ms), nor both
+       (3.15 ms), beats the two base runs (3.21 and 3.67 ms) beyond noise.
+     - pcgSolve's Metal thread cap is 384 (offline compile), above its 256 lanes, so it does not spill.
+     - Without the coupling term PCG was 1.05 ms, so the term costs about 2.3 ms a step (about 14 us an iteration).
+       The inverse and the partials are not where that goes. Still unattributed.
+   - redo rounds: landed, S = 3 for the net (`contactRedoRounds: 2`). Detection went from 3.02 to 2.23 ms a step
+     (net probe, exclusive timing), 418 + 107 launches down to 310 + 77, bit-identical (max |dx| 0 over the probe);
    - then batching the two documents' launches.
 2. Lane B's tear: `cut` { path_m, radius_m, document? }, a swept sphere against the live pose, reported as
    observations.cloth.cut. Measure six cuts in a tick (one re-topology a document) against 16 ms. Parked until the

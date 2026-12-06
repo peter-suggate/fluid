@@ -232,6 +232,12 @@ export interface ClothSolverSettings {
    */
   readonly contactProjectionMetric?: 'off' | 'hvv';
   /**
+   * Least-shift redos of a step's mandatory contact round before the certified fail-safe (1-8; default 8, the
+   * engine's OGC_REDO_ROUNDS). Fewer rounds launch fewer redo slots every step; a step without a conflict is
+   * bit-identical, a conflicting one reaches the held fail-safe sooner (within tolerance, never a weaker certificate).
+   */
+  readonly contactRedoRounds?: number;
+  /**
    * Diagnosis only: 'mandatory' freezes each step's contact set after its mandatory round (no re-detection, levelled
    * or fallback round: the pair set and every vertex's entries hold for all its Newton iterations; ogc-detector.ts
    * contactFreeze). 'off' (default): unchanged.

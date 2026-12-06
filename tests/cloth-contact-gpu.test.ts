@@ -1127,6 +1127,40 @@ test("GPU predicted-motion DAT: crossing predictions are shifted back along thei
   });
 });
 
+/**
+ * Fewer least-shift redos (OgcContactConfig.redoRounds, the games' S = 3 redo slots): a step whose conflicts outlast
+ * them takes the certified fail-safe in the last slot, never heldConflict, and its predicted motion stays
+ * penetration-free; the engine default's run of the same step decides the same way wherever it needed no more.
+ */
+test("GPU predicted-motion DAT: with fewer redo rounds a lasting conflict reaches the certified fail-safe, without a held conflict or an intersection", { skip: !gpu }, async () => {
+  await withContactDevice(async device => {
+    const mesh = spacedStack(31), N = mesh.x.length, R = rng(32);
+    // Every layer drifts up to 10 mm a step in every direction across 4 mm gaps: predictions cross everywhere.
+    const vel = mesh.x.map(() => [(R() - 0.5) * 1.2, (R() - 0.5) * 1.2, (R() - 0.5) * 1.2] as V3);
+    const run = async (redoRounds?: number) => {
+      const config: OgcContactConfig = { ...baseConfig(N), r: 1e-3, rqBase: 1.5e-3, envelopeScale: 2.5, prediction: "inertial", rqMax: 4e-2, pairCapacity: 1024 * N, gridCapacity: 2048 * N, ...(redoRounds ? { redoRounds } : {}) };
+      const { det, oracle, W } = await detectPredicted(device, mesh, vel, config);
+      const c = await det.readCounters();
+      const { intersections } = await det.countIntersections();
+      det.destroy();
+      return { c, W, penetrates: motionPenetrates(oracle, oracle.x, oracle.x.map((x, v) => add(x, W[v]))), intersections };
+    };
+    const engine = await run(), games = await run(2);
+    // Status is sticky over detectPredicted's two steps (the redo count is the second step's): the engine's least
+    // shift resolves every conflict within its rounds, while two rounds run out and end in the fail-safe, never short of it.
+    for (const [name, r] of [["engine", engine], ["redoRounds 2", games]] as const) {
+      const status = OgcContactDetector.describeStatus(r.c.status);
+      assert.equal(r.c.status & OGC_STATUS.heldConflict, 0, `${name}: held conflict (${status})`);
+      assert.equal(r.c.status & ~(OGC_STATUS.envelopeCap | OGC_STATUS.failSafe), 0, `${name}: status ${status}`);
+      assert.equal(r.penetrates, false, `${name}: the predicted motion is penetration-free`);
+      assert.equal(r.intersections, 0, `${name}: intersections`);
+      assert.ok(r.c.conflicts > 0, `${name}: the stack conflicts`);
+    }
+    assert.equal(engine.c.status & OGC_STATUS.failSafe, 0, "the engine's least shift resolves the conflicts");
+    assert.ok(games.c.status & OGC_STATUS.failSafe, "the conflicts outlast two least-shift rounds and reach the fail-safe");
+  });
+});
+
 test("GPU carried state: the per-vertex reference, rho_v and held flags a step hands the next restore exactly, so a replayed step equals the original", { skip: !gpu }, async () => {
   await withContactDevice(async device => {
     const mesh = spacedStack(23), N = mesh.x.length;

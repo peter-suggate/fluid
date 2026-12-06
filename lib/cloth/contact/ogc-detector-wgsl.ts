@@ -51,7 +51,7 @@ import { candidateCacheCommon, candidateCachePass, candidateCacheDeclaration, CA
  */
 import { OGC_HV_CACHE_WGSL, OGC_LEAN, OGC_LEAN_LEVEL, OGC_NO_SELF, OGC_SOLID_PENALTY, OGC_COMMON_WGSL, OGC_COUNTERS_WGSL, OGC_POSE_WORD, OGC_POSE_WORDS, OGC_PROJECT_RECORD, OGC_SOLID_WGSL, ogcVertexBlockWGSL } from "./ogc-wgsl";
 
-export const OGC_PARAM_WORDS = 88;
+export const OGC_PARAM_WORDS = 89;
 /**
  * The redos of a step's mandatory round (OGC_REDO_WGSL). A conflicting pair moves its cloth's
  * predictions only as far as it needs (least shift, resolvePlane): towards X (scale s_v), or with
@@ -69,6 +69,7 @@ export const OGC_PARAM_WORDS = 88;
  */
 const LEAN_THR_JS = typeof process !== "undefined" && process.env?.CLOTH_LEAN_THR ? Number(process.env.CLOTH_LEAN_THR).toFixed(2) : "2.5";
 const ABL_NO_EE = typeof process !== 'undefined' && process.env?.CLOTH_NO_EE === '1', ABL_NO_VT = typeof process !== 'undefined' && process.env?.CLOTH_NO_VT === '1';
+/** The engine's least-shift redo rounds before the fail-safe (OgcContactConfig.redoRounds overrides it per document). */
 export const OGC_REDO_ROUNDS = 8;
 export const OGC_REDO_MANDATORY = 32;
 /** Per vertex at scaleOff, the least shift's words: the next redo's scale (atomicMin) and this round's. */
@@ -106,6 +107,7 @@ struct OgcParams {
   recCountOff: u32, newton: u32, levelWord: u32, levelOn: u32,
   targetOff: u32, rqTop: f32, SF: u32, bodyFacetBase: u32,
   SFB: u32, facetCap: u32, mandatoryRedoCap: u32, failSafeMemory: u32,
+  redoRounds: u32,
 }
 `;
 
@@ -120,7 +122,7 @@ export const OGC_PARAM = {
   bodyBase: 58, bodyOff: 59, SB: 60, wgPrep: 61, bodyReach: 62, facetBase: 63,
   edgeBase: 64, SE: 65, bodyEdgeBase: 66, SEB: 67, solidDevOff: 68, bodyDevOff: 69, scaleOff: 70, originOff: 71,
   fixedWord: 72, segWord: 73, recWord: 74, recCap: 75, recCountOff: 76, newton: 77, levelWord: 78, levelOn: 79, targetOff: 80, rqTop: 81,
-  SF: 82, bodyFacetBase: 83, SFB: 84, facetCap: 85, mandatoryRedoCap: 86, failSafeMemory: 87,
+  SF: 82, bodyFacetBase: 83, SFB: 84, facetCap: 85, mandatoryRedoCap: 86, failSafeMemory: 87, redoRounds: 88,
 } as const;
 
 const DECL: Record<number, string> = {
@@ -212,10 +214,14 @@ fn anchored(i: u32) -> vec3<f32> { return xdet[i].xyz + predOf(i); }
  * After the mandatory round both poses are the end pose and nothing turns.
  */
 
-const REDO_CAP_FN = /* wgsl */`
-fn redoCap() -> u32 { return select(${OGC_REDO_ROUNDS + 1}u, select(${OGC_REDO_MANDATORY}u, P.mandatoryRedoCap, P.mandatoryRedoCap != 0u), P.bodyBase != 0u); }
+// The least-shift redos before the fail-safe (OgcContactConfig.redoRounds; 0 is the engine's OGC_REDO_ROUNDS).
+const REDO_ROUNDS_FN = /* wgsl */`
+fn redoRounds() -> u32 { return select(${OGC_REDO_ROUNDS}u, P.redoRounds, P.redoRounds != 0u); }
+`;
+const REDO_CAP_FN = REDO_ROUNDS_FN + /* wgsl */`
+fn redoCap() -> u32 { return select(redoRounds() + 1u, select(${OGC_REDO_MANDATORY}u, P.mandatoryRedoCap, P.mandatoryRedoCap != 0u), P.bodyBase != 0u); }
 // The fail-safe: every prediction held (and, with a moving solid, its impact zones carried).
-fn failSafeRound() -> bool { return atomicLoad(&counters[OGC_FORCE_HELD]) > ${OGC_REDO_ROUNDS}u || (atomicLoad(&counters[OGC_ROUNDS]) == 0u && atomicLoad(&counters[OGC_HELD_NOW]) != 0u); }
+fn failSafeRound() -> bool { return atomicLoad(&counters[OGC_FORCE_HELD]) > redoRounds() || (atomicLoad(&counters[OGC_ROUNDS]) == 0u && atomicLoad(&counters[OGC_HELD_NOW]) != 0u); }
 `;
 const BODY_ACCESS_FNS = /* wgsl */`
 fn withSolid(i: u32) -> bool { return (atomicLoad(&work[P.heldOff + i]) & 64u) != 0u; }
@@ -533,7 +539,7 @@ fn termsOf(h: OgcSolidHeader, sb: OgcSolidBound, rc: f32, margin: f32) -> OgcTer
  * Threads N .. N + SB - 1 pose the solid's surface samples: x_det at the detection pose
  * and the exact prediction to the end pose.
  */
-export const OGC_PREP_WGSL = header([0, 2, 3, 4, 5, 8, 9, 13, 14, 15, 17], [14]) + LEVEL_FNS + SHIFT_CONSTS + SOLID_ACCESS + OGC_SOLID_WGSL + CUT_FNS + /* wgsl */`
+export const OGC_PREP_WGSL = header([0, 2, 3, 4, 5, 8, 9, 13, 14, 15, 17], [14]) + REDO_ROUNDS_FN + LEVEL_FNS + SHIFT_CONSTS + SOLID_ACCESS + OGC_SOLID_WGSL + CUT_FNS + /* wgsl */`
 var<workgroup> wgMaxEnv: atomic<u32>;
 var<workgroup> wgMaxPred: atomic<u32>;
 var<workgroup> wgCube: array<f32, 64>;
@@ -653,7 +659,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
   // A redone round repeats its round's detection with its conflicts' predictions shifted (least
   // shift) or, in the fail-safe, every prediction held; only the first measures.
   let fresh = mandatory && redone == 0u;
-  let failSafe = redone > ${OGC_REDO_ROUNDS}u || (mandatory && atomicLoad(&counters[OGC_HELD_NOW]) != 0u);
+  let failSafe = redone > redoRounds() || (mandatory && atomicLoad(&counters[OGC_HELD_NOW]) != 0u);
   if (v == 0u) { atomicStore(&counters[OGC_PAIR_SLOTS], 0u); atomicStore(&counters[OGC_CONFLICTS], 0u); }
   wgCube[li] = 0.0;
   if (v >= P.N && v < P.N + P.SB) {
@@ -1145,7 +1151,7 @@ fn main() {
  * After a detection round: a round with conflicting pairs (predictions that cross, or no
  * plane at X while a vertex is predicted to move) is redone at once, before any truncation:
  * with its conflicts' predictions shifted (least shift, resolvePlane) while that makes
- * progress, up to OGC_REDO_ROUNDS times; then the fail-safe (reported as failSafe): every
+ * progress, up to redoRounds() times (OGC_REDO_ROUNDS unless the document authors fewer); then the fail-safe (reported as failSafe): every
  * prediction held, which without a moving solid is Planar-DAT and never conflicts; with one,
  * its impact zones carried, redone while they grow, up to redoCap().
  */
@@ -1173,16 +1179,16 @@ fn main() {
   var redone = atomicLoad(&counters[OGC_FORCE_HELD]);
   let mandatoryRound = atomicLoad(&counters[OGC_ROUNDS]) == 0u;
   // A step started as the fail-safe (fail-safe memory) continues as one: impact zones, or a held conflict.
-  if (mandatoryRound && redone == 0u && atomicLoad(&counters[OGC_HELD_NOW]) != 0u) { redone = ${OGC_REDO_ROUNDS + 1}u; }
+  if (mandatoryRound && redone == 0u && atomicLoad(&counters[OGC_HELD_NOW]) != 0u) { redone = redoRounds() + 1u; }
   var next = 0u;
-  if (redone < ${OGC_REDO_ROUNDS}u && progress != 0u) { next = redone + 1u; }
-  else if (redone <= ${OGC_REDO_ROUNDS}u) { next = ${OGC_REDO_ROUNDS + 1}u; }
+  if (redone < redoRounds() && progress != 0u) { next = redone + 1u; }
+  else if (redone <= redoRounds()) { next = redoRounds() + 1u; }
   else if (P.bodyBase != 0u && progress != 0u && redone < redoCap()) { next = redone + 1u; }
   if (next != 0u) {
     atomicStore(&counters[OGC_FORCE_HELD], next);
-    if (next > ${OGC_REDO_ROUNDS}u) { atomicOr(&counters[OGC_STATUS_WORD], OGC_ST_FAIL_SAFE); }
+    if (next > redoRounds()) { atomicOr(&counters[OGC_STATUS_WORD], OGC_ST_FAIL_SAFE); }
     // Least shift ended in the fail-safe: the next steps start there (their least shift would end there too).
-    if (mandatoryRound && next == ${OGC_REDO_ROUNDS + 1}u && redone <= ${OGC_REDO_ROUNDS}u) {
+    if (mandatoryRound && next == redoRounds() + 1u && redone <= redoRounds()) {
       ${OGC_LEAN_LEVEL >= 3 ? "" : "atomicStore(&counters[OGC_HELD_START], P.failSafeMemory);"} atomicAdd(&counters[OGC_F_FAILSAFE_ENTRIES], 1u);
     }
     atomicAdd(&counters[OGC_F_REDOS], 1u);

@@ -245,6 +245,8 @@ export async function createClothSceneContact(device: GPUDevice, model: ClothSol
     ...(newton ? { planeRecordCapacity: (document.solver?.contactPlaneRecordsPerVertex ?? C.planeRecordsPerVertex) * N } : {}),
     // The trial projection's metric: the document's (default 'off', the exact Euclidean projection).
     ...(newton && document.solver?.contactProjectionMetric ? { projectionMetric: document.solver.contactProjectionMetric } : {}),
+    // The least-shift redos before the fail-safe: the document's (default the engine's OGC_REDO_ROUNDS).
+    ...(document.solver?.contactRedoRounds !== undefined ? { redoRounds: document.solver.contactRedoRounds } : {}),
     // Diagnosis only: the frozen contact set and the projection without travel bounds (the document's; default off, on).
     ...(document.solver?.contactFreeze ? { contactFreeze: document.solver.contactFreeze } : {}),
     ...(document.solver?.contactTravelBound ? { travelBound: document.solver.contactTravelBound } : {}),

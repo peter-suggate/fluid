@@ -44,5 +44,7 @@ export function netClothDocument(o: NetClothOptions): ClothDocument {
   }
   return { schemaVersion: "2.0.0", id: o.id ?? "net", geometry: { kind: "inline", data }, materials: [NETTING],
     // Nylon netting on wet stone: its friction on the creek's banks and bed (the scene's box fills).
-    solver: { integrator: "bdf2", newton: { ...NET_NEWTON }, solidFriction: 0.4 }, attachments };
+    // Two least-shift redos before the certified fail-safe (contactRedoRounds; the engine takes 8): a step without a
+    // conflict is bit-identical, and 6 fewer empty redo slots save about 0.8 ms of detection a step (2026-12-07).
+    solver: { integrator: "bdf2", newton: { ...NET_NEWTON }, solidFriction: 0.4, contactRedoRounds: 2 }, attachments };
 }

@@ -126,6 +126,14 @@ export interface OgcContactConfig {
    * round those redos would end in, without them. Every (k+1)th step tries least shift again.
    */
   failSafeMemory?: number;
+  /**
+   * Least-shift redos of a step's mandatory round before the certified fail-safe (1 to OGC_REDO_ROUNDS; default
+   * OGC_REDO_ROUNDS): the round takes redoRounds + 1 redo slots without a moving solid, the last of them the fail-safe,
+   * so no slot ends a conflict short of it as heldConflict. A step without a conflict is bit-identical at every
+   * count (its redo slots run empty); a conflicting one reaches the same certificate, only sooner, so its positions
+   * agree within the solve's tolerance, not bit for bit.
+   */
+  redoRounds?: number;
   macroCacheCapacity?: number;
   macroSpecialize?: boolean;
   /** Reuse face IDs across Newton redetections while all current endpoints remain contained. */
@@ -527,6 +535,7 @@ export class OgcContactDetector {
     const mk = (label: string, bytes: number, u = usage) => device.createBuffer({ label: `ogc ${label}`, size: Math.max(16, Math.ceil(bytes / 16) * 16), usage: u });
     this.params = mk("params", 4 * OGC_PARAM_WORDS, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     this.topo = mk("topology", 4 * topology.words.length);
+    if (config.redoRounds !== undefined && (!Number.isSafeInteger(config.redoRounds) || config.redoRounds < 1 || config.redoRounds > OGC_REDO_ROUNDS)) throw new Error(`OGC: redo rounds must be an integer from 1 to ${OGC_REDO_ROUNDS}`);
     if(config.failSafeMemory !== undefined && (!Number.isSafeInteger(config.failSafeMemory) || config.failSafeMemory < 0 || config.failSafeMemory > 1024)) throw new Error('OGC: fail-safe memory must be an integer from 0 to 1024 steps');
     if(config.mandatoryRedoCap !== undefined && (!Number.isSafeInteger(config.mandatoryRedoCap) || config.mandatoryRedoCap < OGC_REDO_MANDATORY || config.mandatoryRedoCap > 256)) throw new Error('Mandatory rescue budget must be an integer from32 to256');
     const sampleCap = config.solidSampleCapacity ?? 0;
@@ -658,6 +667,7 @@ export class OgcContactDetector {
     const w = this.paramWords, f = new Float32Array(w.buffer), P = OGC_PARAM;
     w[P.mandatoryRedoCap] = config.mandatoryRedoCap ?? OGC_REDO_MANDATORY;
     w[P.failSafeMemory] = config.failSafeMemory ?? 0;
+    w[P.redoRounds] = config.redoRounds ?? 0;
     w[P.N] = N; w[P.T] = T; w[P.E] = E; w[P.H] = H;
     w[P.gridCap] = config.gridCapacity; w[P.contactCap] = config.contactCapacity; w[P.roundCap] = config.roundCap;
     w[P.exceedThreshold] = Math.max(1, Math.ceil(gammaE * N));
@@ -1170,7 +1180,7 @@ export class OgcContactDetector {
     // impact zones too (redoCap, as the kernel counts it). A later round predicts 0 about the
     // iterate, the moving solid at rest at its end pose (a_v = 0 exactly): only its levelled form
     // can conflict, and its one redo (unlevelled) cannot; a conflict there fails as heldConflict.
-    const slots = this.leanStart ? 0 : !mandatory ? 1 : OGC_LEAN_LEVEL >= 6 ? LEAN_REDOS : this.bodyField ? (this.config.mandatoryRedoCap ?? OGC_REDO_MANDATORY) : OGC_REDO_ROUNDS + 1;
+    const slots = this.leanStart ? 0 : !mandatory ? 1 : OGC_LEAN_LEVEL >= 6 ? LEAN_REDOS : this.bodyField ? (this.config.mandatoryRedoCap ?? OGC_REDO_MANDATORY) : (this.config.redoRounds ?? OGC_REDO_ROUNDS) + 1;
     for (let k = 0; k < slots; k++) {
       if (split && k % 16 === 0) pass = split(pass);
       this.run(pass, "redo", 1);

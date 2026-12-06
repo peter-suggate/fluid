@@ -171,6 +171,8 @@ export function validateClothDocument(document: ClothDocument): string[] {
     if (solver.solidFriction !== undefined && !(solver.solidFriction >= 0 && Number.isFinite(solver.solidFriction))) errors.push("Cloth solid friction must be a finite non-negative number");
     if (solver.contactPlaneRecordsPerVertex !== undefined && !(Number.isInteger(solver.contactPlaneRecordsPerVertex) && solver.contactPlaneRecordsPerVertex >= 1))
       errors.push("Cloth contact plane records per vertex must be a positive integer");
+    if (solver.contactRedoRounds !== undefined && !(Number.isInteger(solver.contactRedoRounds) && solver.contactRedoRounds >= 1 && solver.contactRedoRounds <= 8))
+      errors.push(`Cloth contact redo rounds must be an integer from 1 to 8, got ${String(solver.contactRedoRounds)}`);
     if (solver.contactProjectionMetric !== undefined && solver.contactProjectionMetric !== "off" && solver.contactProjectionMetric !== "hvv")
       errors.push(`Unknown cloth contact projection metric ${String(solver.contactProjectionMetric)}`);
     if (solver.contactFreeze !== undefined && solver.contactFreeze !== "off" && solver.contactFreeze !== "mandatory")
