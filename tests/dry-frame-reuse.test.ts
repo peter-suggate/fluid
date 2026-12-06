@@ -18,7 +18,7 @@ test("exact dry frame reuse invalidates every consumed revision and resource",()
 test("unknown eligibility withdraws retained imagery; only completed encode publishes",()=>{
  const cache=new ExactDryFrameReuse(),base=key();cache.publish(base);assert.equal(cache.matches(undefined),false);assert.equal(cache.matches(base),false);
  cache.publish(base);assert.equal(cache.matches({...base,derivedContentRevision:base.derivedContentRevision+1}),false,"same hierarchy generation with a new feedback write invalidates");
- assert.equal(cache.matches(base),true);assert.deepEqual(cache.statistics,{reusedFrames:1,renderedFrames:2,retained:true});
+ assert.equal(cache.matches(base),true);assert.deepEqual(cache.statistics,{reusedFrames:1,heldFrames:0,renderedFrames:2,retained:true});
 });
 
 test("production tuning fast paths invalidate exact frames for band, LOD, filters and reuse changes",async()=>{
@@ -74,10 +74,10 @@ test("a roster nothing can move keeps a still dry frame; its drawn state keys it
  set(undefined,[]);assert.equal(receiver.dryFrameControlRevision,3,"a movable roster withdraws");
 });
 
-test("a frame drawn while the mesh receipt was pending is reused only once a receipt copied at or before it confirms it",()=>{
+test("a frame drawn while the mesh receipt was pending is reused once a receipt copied at or before it confirms it",()=>{
  const base=key(),pending={...base,meshReceipt:DRY_FRAME_PENDING_MESH_RECEIPT};
  // An edit lands at presentation 10; the frame at 11 is drawn before the receipt copied at 10 arrives.
- const cache=new ExactDryFrameReuse();assert.equal(cache.matches(pending),false,"a pending key never matches");
+ const cache=new ExactDryFrameReuse();assert.equal(cache.matches(pending),false,"nothing retained");
  cache.publish(pending,11);
  assert.equal(cache.matches(base),false,"unconfirmed: the frame may show a build still running");
  cache.publish(pending,11);cache.confirmPendingMesh("complete:5",12);
@@ -92,4 +92,40 @@ test("a frame drawn while the mesh receipt was pending is reused only once a rec
  assert.equal(cache.matches(base),true,"a confirmed key is not rewritten by a later receipt");
  cache.publish(pending,11);cache.invalidate();cache.confirmPendingMesh("complete:5",10);
  assert.equal(cache.matches(base),false,"invalidation drops the pending frame");
+});
+
+test("a pending-mesh frame stands for the next equal frame once per host change",()=>{
+ const base=key(),pending={...base,meshReceipt:DRY_FRAME_PENDING_MESH_RECEIPT},idle=true;
+ const cache=new ExactDryFrameReuse();
+ // The edit's frame is drawn with the mesh pending; the frame after it is held over.
+ cache.publish(pending,10);
+ assert.equal(cache.matches({...pending,sceneMaintenanceActivity:7},idle),false,"a host change is drawn");
+ assert.equal(cache.matches({...pending},idle),true,"the next equal frame is held over");
+ // A build that outlasted the frame: equal frames after the held one are drawn, never every other one.
+ assert.equal(cache.matches({...pending},idle),false,"held once");
+ cache.publish({...pending},12);
+ assert.equal(cache.matches({...pending},idle),false,"a redrawn equal key is not held again");
+ // Its receipt confirms the latest drawn frame, which is then reused as usual.
+ cache.confirmPendingMesh("complete:5",12);
+ assert.equal(cache.matches(base,idle),true);
+ // The next edit's frame may be held over again.
+ const next={...pending,sceneMaintenanceActivity:7};cache.publish(next,13);
+ assert.equal(cache.matches({...next},idle),true,"a new host change earns its own hold");
+ assert.deepEqual(cache.statistics,{reusedFrames:1,heldFrames:2,renderedFrames:3,retained:true});
+ cache.publish(next,13);cache.invalidate();
+ assert.equal(cache.matches({...next},idle),false,"invalidation drops the pending frame");
+});
+
+test("a frame is held over only when the latest receipt found the mesh builder idle",()=>{
+ const base=key(),pending={...base,meshReceipt:DRY_FRAME_PENDING_MESH_RECEIPT};
+ const cache=new ExactDryFrameReuse();
+ // A whole build already running before the kept frame spans frames: each equal frame draws its next batch.
+ cache.publish(pending,10);
+ assert.equal(cache.matches({...pending}),false,"a build in flight is not held over");
+ assert.equal(cache.matches({...pending},false),false,"nor on the next equal frame");
+ cache.publish({...pending},11);
+ assert.equal(cache.matches({...pending},true),true,"once the builder reads idle, the host's change may be held");
+ cache.confirmPendingMesh("complete:5",11);
+ assert.equal(cache.matches(base),true,"a confirmed key matches whatever the builder reads");
+ assert.deepEqual(cache.statistics,{reusedFrames:1,heldFrames:1,renderedFrames:2,retained:true});
 });

@@ -48,18 +48,43 @@ export function canReuseDryFrame(state:DryFrameReuseEligibility):boolean {
 }
 /** The mesh receipt of a key published before any receipt described the mesh the frame drew. */
 export const DRY_FRAME_PENDING_MESH_RECEIPT="pending";
+function sameKey(a:DryFrameReuseKey,b:DryFrameReuseKey):boolean {
+  return (Object.keys(a) as (keyof DryFrameReuseKey)[]).every(field=>Object.is(a[field],b[field]));
+}
 export class ExactDryFrameReuse {
   private previous?:DryFrameReuseKey;
   /** The mesh presentation a pending-mesh key's frame drew, until a receipt confirms it. */
   private pendingPresentation?:number;
+  /** The pending-mesh key a frame was last held over for (see `matches`). */
+  private heldOver?:DryFrameReuseKey;
   private hits=0;
+  private heldFrames=0;
   private rendered=0;
-  invalidate():void {this.previous=undefined;this.pendingPresentation=undefined;}
-  matches(key:DryFrameReuseKey|undefined):boolean {
+  invalidate():void {this.previous=undefined;this.pendingPresentation=undefined;this.heldOver=undefined;}
+  /**
+   * A confirmed key matches a key equal in every field. A pending-mesh frame
+   * stands once for the next frame with an equal key: nothing the host
+   * publishes changed, and a reused frame encodes no mesh passes, so what the
+   * GPU could still change, a build that outlasted the frame, waits for the
+   * frame after. A build that finished in the kept frame, the usual edit, is
+   * what its receipt later confirms, and the held frame was exact. One that
+   * did not finish draws its next batch a frame late, once per host change:
+   * equal keys after that are drawn until a receipt confirms one.
+   *
+   * `builderIdle`: the latest receipt found the mesh builder idle, so the
+   * only build in flight is one the host's last change started, the edit's.
+   * A frame is held over only then: a build already running a frame before
+   * the kept one, such as a scene's whole build, spans frames, and holding
+   * would only postpone its batches.
+   */
+  matches(key:DryFrameReuseKey|undefined,builderIdle=false):boolean {
     if(!key){this.invalidate();return false;}
     const previous=this.previous;
-    if(!previous||this.pendingPresentation!==undefined||key.meshReceipt===DRY_FRAME_PENDING_MESH_RECEIPT)return false;
-    if(!(Object.keys(key) as (keyof DryFrameReuseKey)[]).every(field=>Object.is(key[field],previous[field])))return false;
+    if(!previous||!sameKey(key,previous))return false;
+    if(this.pendingPresentation!==undefined||key.meshReceipt===DRY_FRAME_PENDING_MESH_RECEIPT){
+      if(!builderIdle||this.pendingPresentation===undefined||(this.heldOver&&sameKey(previous,this.heldOver)))return false;
+      this.heldOver=previous;this.heldFrames++;return true;
+    }
     this.hits++;return true;
   }
   /**
@@ -81,5 +106,5 @@ export class ExactDryFrameReuse {
     if(!this.previous||this.pendingPresentation===undefined||copied>this.pendingPresentation)return;
     this.previous={...this.previous,meshReceipt};this.pendingPresentation=undefined;
   }
-  get statistics(){return {reusedFrames:this.hits,renderedFrames:this.rendered,retained:this.previous!==undefined};}
+  get statistics(){return {reusedFrames:this.hits,heldFrames:this.heldFrames,renderedFrames:this.rendered,retained:this.previous!==undefined};}
 }

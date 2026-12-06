@@ -2154,6 +2154,7 @@ export class SparseVoxelDrySceneRenderer {
     this.surfaceMeshBuildPresentations = 0;
     // The first build that follows is a whole build and sizes the arena again.
     this.surfaceMeshGrowable = true;
+    this.surfaceMeshBuilderIdle = false;
     if (this.surfaceMeshStatus) this.surfaceMeshStatus = { ...this.surfaceMeshStatus, state: "pending", drawn: false, buildPhase: "extracting" };
   }
 
@@ -2211,6 +2212,8 @@ export class SparseVoxelDrySceneRenderer {
   private surfaceMeshShadowReceipt = "";
   /** The presentation whose state the receipt behind the current status copied. */
   private surfaceMeshStatusPresentation = -1;
+  /** The latest receipt found no build running. */
+  private surfaceMeshBuilderIdle = false;
 
   private applySurfaceMeshReceipt(words: Uint32Array, arenaBytes: number, epoch: number, presentation: number): void {
     // A map can complete after a structural reset. Its counters belong to the
@@ -2222,6 +2225,7 @@ export class SparseVoxelDrySceneRenderer {
     const previous = this.surfaceMeshStatus;
     this.surfaceMeshStatus = receipt.status;
     this.surfaceMeshStatusPresentation = presentation;
+    this.surfaceMeshBuilderIdle = !receipt.building;
     // Voxels finalized after this receipt was copied start a build it cannot show.
     if (receipt.status.state === "ready" && presentation < this.surfaceMeshActivityPresentation) {
       this.surfaceMeshStatus = { ...receipt.status, state: "pending", buildPhase: "extracting" };
@@ -2293,20 +2297,28 @@ export class SparseVoxelDrySceneRenderer {
     pass.end();
   }
 
+  /**
+   * Map the receipt a preceding submitted frame copied. Polled at the start of
+   * every encode, before the dry frame decides on reuse, so a reused frame
+   * still collects the receipt that can confirm it.
+   */
+  private pollSurfaceMeshReceipt(): void {
+    const readback = this.surfaceMeshReadback;
+    if (readback?.state !== "copied") return;
+    const arenaBytes = this.surfaceMeshReceiptArenaBytes;
+    const epoch = this.surfaceMeshReceiptEpoch;
+    const presentation = this.surfaceMeshReceiptPresentation;
+    const words = this.surfaceMeshReceiptWords;
+    // Destruction resolves the read empty; device loss cancels the diagnostic.
+    void readback.read(bytes => { words.set(new Uint32Array(bytes)); return true; })
+      .then(read => { if (read) this.applySurfaceMeshReceipt(words, arenaBytes, epoch, presentation); }, () => {});
+  }
+
   private encodeSurfaceMesh(encoder: GPUCommandEncoder, views: SparseVoxelGBufferViews,
     usePrepass: boolean, group: number, tracePhase?: RenderFrameSeam<"svo">): void {
     this.ensureSurfaceMeshWork();
-    // Poll only a copy encoded in the preceding submitted frame.
+    this.pollSurfaceMeshReceipt();
     const readback = this.surfaceMeshReadback!;
-    if (readback.state === "copied") {
-      const arenaBytes = this.surfaceMeshReceiptArenaBytes;
-      const epoch = this.surfaceMeshReceiptEpoch;
-      const presentation = this.surfaceMeshReceiptPresentation;
-      const words = this.surfaceMeshReceiptWords;
-      // Destruction resolves the read empty; device loss cancels the diagnostic.
-      void readback.read(bytes => { words.set(new Uint32Array(bytes)); return true; })
-        .then(read => { if (read) this.applySurfaceMeshReceipt(words, arenaBytes, epoch, presentation); }, () => {});
-    }
     const pipelines = this.surfaceMeshPipelines!;
     const state = this.surfaceMeshState!;
     const W = SVO_SURFACE_MESH_STATE;
@@ -7048,6 +7060,7 @@ export class SparseVoxelDrySceneRenderer {
     const derivedRequired = this.lightingOptions.coneTracingMode === "cones"
       || this.lightingOptions.globalIlluminationEnabled === true
       || this.lightingOptions.voxelSpecularReflectionsEnabled === true;
+    if (this.experiments.surfaceMesh) this.pollSurfaceMeshReceipt();
     const reuseState = {
       enabled: this.renderTuning.rasterStillViewReuse,
       viewValid: this.visibilityViewValid,
@@ -7093,7 +7106,7 @@ export class SparseVoxelDrySceneRenderer {
       }
       this.sculptWallMesh.encode(encoder, this.sculptSubstrate?.bakePlan, this.sculptWallSourceKey, this.bindGroup, this.sculptWallBuild);
     }
-    if (this.dryFrameReuse.matches(dryFrameKey)) {
+    if (this.dryFrameReuse.matches(dryFrameKey, this.surfaceMeshBuilderIdle)) {
       this.previousBodyRect = undefined; this.previousBodyShade = undefined;
       if (this.encodeResult?.sampledTargetView !== targetView) this.encodeResult = { encoded: true, sampledTargetView: targetView };
       return this.encodeResult;
