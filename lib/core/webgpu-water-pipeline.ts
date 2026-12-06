@@ -2998,8 +2998,18 @@ fn compositeRearWater(textureUV:vec2f,dryColor:vec3f)->vec3f{
 // the scene's own scenery graph, so it parallaxes, occludes and takes light like the rest
 // of the world. Only the lens falloff remains, which belongs to the camera.
 fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(color,1);}let c=color*(1.0-.08*dot(ndc*.55,ndc*.55));return vec4f(unifiedDisplayGradeBalanced(c,waterDisplayExposure(),waterDisplayToneCurve(),waterDisplayWhiteBalance()),1);}
+// Whitewater (water-aeration.ts): the optical depth of the FLIP samples' fluctuation energy, accumulated by the
+// particle overlay's Motion pass over this frame's dry depth, in alpha; zero everywhere when aeration is off. Foam is
+// a cloud of bubbles that scatters what reaches it from every side, so it is lit as a diffuse layer facing the sky:
+// the water's key over pi and the sky's radiance, at the albedo of dense foam. However thick it gets, some of the
+// surface below shows through. Where the depth is zero the colour is returned as it came.
+@group(0) @binding(28) var aerationDepth:texture_2d<f32>;
+const WATER_AERATION_ALBEDO:f32=0.8;
+const WATER_AERATION_COVER:f32=0.8;
+fn aerated(color:vec3f,ndc:vec2f)->vec3f{let depth=textureSampleLevel(aerationDepth,linearSampler,vec2f(.5+.5*ndc.x,.5-.5*ndc.y),0).a;if(!(depth>0.0)){return color;}let lit=WATER_AERATION_ALBEDO*(waterKeyColor()*max(waterKeyDirection().y,0.0)/3.14159265+waterEnvironmentRadiance(vec3f(0,1,0)));return mix(color,lit,WATER_AERATION_COVER*(1.0-exp(-depth)));}
+fn finishAerated(color:vec3f,ndc:vec2f)->vec4f{return finish(aerated(color,ndc),ndc);}
 @fragment fn dryCompositeMain(input:VOut)->@location(0) vec4f{
-  return finish(textureLoad(sceneTexture,vec2i(input.position.xy),0).rgb,input.uv*2.0-1.0);
+  return finishAerated(textureLoad(sceneTexture,vec2i(input.position.xy),0).rgb,input.uv*2.0-1.0);
 }
 @fragment fn fragmentMain(input:VOut)->@location(0) vec4f{
   // Full-screen interpolated UV has Y=1 at the top of the render target,
@@ -3013,7 +3023,7 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
   let scene=textureLoad(sceneTexture,pixelCoord,0);
   if(wireframeOnly>.5){return finish(scene.rgb,ndc);}
   var front=textureLoad(frontPosition,pixelCoord,0);
-  if(front.a<.5){return finish(scene.rgb,ndc);}
+  if(front.a<.5){return finishAerated(scene.rgb,ndc);}
   front=vec4f(front.xyz/front.a,front.a);
   udrInit();
   var frontDepth=dot(front.xyz-ro,rd);
@@ -3039,12 +3049,12 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
   // The dry scene already holds this pixel when its depth lies in front of the water by more than the contact refine can
   // move frontDepth (refineContactSurface stays within 1.35 cells of it): both returns below then give finish(scene.rgb,ndc),
   // so skip the rigid march that only decides between them.
-  if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth-1.4*cellSize){return finish(scene.rgb,ndc);}
+  if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth-1.4*cellSize){return finishAerated(scene.rgb,ndc);}
   // The body along the camera ray matters only within the contact band of the
   // water front, so it is traced no further than that.
   var rigidFront=RigidHit(1e20,vec3f(0,1,0));if(u.gridInfo.w>.5){rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}
-  if(u.gridInfo.w>.5&&rigidFront.t<1e19&&abs(rigidFront.t-frontDepth)<=contactBand){let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){front=vec4f(contact.point,1);frontDepth=dot(contact.point-ro,rd);n=contact.normal;}if(rigidFront.t<=frontDepth+max(3e-4,.03*cellSize)){return finish(scene.rgb,ndc);}}
-  if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth){return finish(scene.rgb,ndc);}
+  if(u.gridInfo.w>.5&&rigidFront.t<1e19&&abs(rigidFront.t-frontDepth)<=contactBand){let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){front=vec4f(contact.point,1);frontDepth=dot(contact.point-ro,rd);n=contact.normal;}if(rigidFront.t<=frontDepth+max(3e-4,.03*cellSize)){return finishAerated(scene.rgb,ndc);}}
+  if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth){return finishAerated(scene.rgb,ndc);}
   if(dot(n,rd)>0.0){n=-n;}let etaIn=1.0/waterIndexOfRefraction();var inside=refract(rd,n,etaIn);if(length(inside)<1e-5){inside=reflect(rd,n);}
   let exit=waterRayExit(backPosition,backNormal,textureUV,front.xyz,inside,cellSize);
   let exitUV=exit.uv;let back=vec4f(exit.point,1);
@@ -3109,7 +3119,7 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
   // high-contrast painted ribbon. A half-cell film retains the ordinary water
   // answer and naturally merges into bulk rendering.
   if(thinBoundaryFilm){water=mix(transmittedScene,water,smoothstep(.015,.25,filmDensity));}
-  return finish(water,ndc);
+  return finishAerated(water,ndc);
 }
 `;
 
@@ -3346,6 +3356,18 @@ export class RasterWaterPipeline {
   private surfacePeelBindGroup?: GPUBindGroup;
   private compositeBindGroup?: GPUBindGroup;
   private compositeBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
+  private fallbackAeration?: GPUTexture;
+  private aerationView?: GPUTextureView;
+  private aerationEncoder?: (encoder: GPUCommandEncoder) => GPUTextureView | undefined;
+  /** Whitewater (water-aeration.ts): called once a frame after the dry scene is drawn and before the shaded composite,
+   * it encodes the optical depth the composite lights and returns its view; undefined (or no encoder) binds none. */
+  setAerationEncoder(encode: ((encoder: GPUCommandEncoder) => GPUTextureView | undefined) | undefined) { this.aerationEncoder = encode; }
+  private bindAeration(view: GPUTextureView | undefined) {
+    if (view === this.aerationView) return;
+    this.aerationView = view;
+    this.compositeBindGroups = new WeakMap();
+    this.worldCompositeBindGroups = new WeakMap();
+  }
   private worldCompositeBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   private wireframeSceneBindGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   private rigidSceneLayout?: GPUBindGroupLayout;
@@ -3621,6 +3643,7 @@ export class RasterWaterPipeline {
     // no-op. 15 and 16 are the scene's own optics and caustic receiver; 17 is
     // the mixed topology whose detail table addresses a packed liquid field.
     this.fallbackRigidSurfaceCuts ??= new RigidCutRenderAtlas(this.device);
+    this.fallbackAeration ??= this.device.createTexture({ label: "Water aeration fallback (none)", size: [1, 1], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING });
     this.compositeLayout = this.device.createBindGroupLayout({ label: "Water composite bindings", entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
       ...[1,3,5,11,13,14].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" as const } })),
@@ -3637,7 +3660,9 @@ export class RasterWaterPipeline {
       { binding: 20, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
       // The brick presentation's word, store, directory and phi pool, in place of the vertex texture at 8.
       { binding: 24, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
-      ...[25,26,27].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" as const } }))
+      ...[25,26,27].map((binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" as const } })),
+      // Whitewater optical depth (water-aeration.ts); a cleared 1x1 texture while there is none.
+      { binding: 28, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } }
     ] });
     // Binding 3 is the caustic receiver the optics library declares and this
     // pass never reads. It stays in the layout because the library is included
@@ -4513,7 +4538,8 @@ export class RasterWaterPipeline {
       { binding: 20, resource: this.mixedFrame ?? { buffer: this.uniformBuffer, size: 48 } },
       { binding: 24, resource: { buffer: this.brickFieldBuffer } }, { binding: 25, resource: brick ? { buffer: brick.store } : unbound },
       { binding: 26, resource: brick ? { buffer: brick.dir } : unbound }, { binding: 27, resource: brick ? { buffer: brick.pool } : unbound },
-      { binding: 21, resource: (world ? this.frontWorldReflections! : this.frontReflections).createView({dimension:"2d-array"}) }, { binding: 22, resource: (world ? this.rearWorldReflections! : this.rearReflections).createView({dimension:"2d-array"}) }
+      { binding: 21, resource: (world ? this.frontWorldReflections! : this.frontReflections).createView({dimension:"2d-array"}) }, { binding: 22, resource: (world ? this.rearWorldReflections! : this.rearReflections).createView({dimension:"2d-array"}) },
+      { binding: 28, resource: this.aerationView ?? this.fallbackAeration!.createView() }
     ] });
     cache.set(sceneView, bindGroup);
     return bindGroup;
@@ -4779,6 +4805,8 @@ export class RasterWaterPipeline {
       const targets=worldReflections?[this.frontWorldReflections!,this.rearWorldReflections!]:[this.frontReflections!,this.rearReflections!];
       const clear=encoder.beginRenderPass({label:"Inactive world transmission clear",colorAttachments:targets.map(texture=>({view:texture.createView({dimension:"2d",baseArrayLayer:1,arrayLayerCount:1}),clearValue:{r:0,g:0,b:0,a:0},loadOp:"clear",storeOp:"store"}))});clear.end();
     }
+    // Whitewater is shaded water's: the wireframe and Simple views draw none.
+    this.bindAeration(surfaceRenderMode === "shaded" && !this.disabledStages.has("optical-composite") ? this.aerationEncoder?.(encoder) : undefined);
     const compositeBindGroup = this.compositeBindGroupFor(sparseSceneResult ? sparseSceneResult.sampledTargetView : this.sceneTextureView!, worldReflections);
     if (!compositeBindGroup) return false;
     const outputView="createView" in output?output.createView():output;
@@ -4827,6 +4855,7 @@ export class RasterWaterPipeline {
     this.interpolationFactor?.destroy();
     this.sampleOrigin?.destroy();
     this.fallbackRigidSurfaceCuts?.destroy();
+    this.fallbackAeration?.destroy(); this.fallbackAeration = undefined; this.aerationView = undefined;
     this.lensCamera?.destroy();
     this.frontWorldReflections?.destroy(); this.rearWorldReflections?.destroy();
     this.particleWater?.destroy(); this.particleWater = undefined;

@@ -656,7 +656,8 @@ export class ParticleOverlay {
       this.motion = this.device.createTexture({
         label: "Fluid particle overlay motion sum",
         size: [width, height], format: PARTICLE_MOTION_FORMAT,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        // Copyable, so a probe can read where whitewater lies (the aeration A/B's footprint).
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
       });
       this.motionView = this.motion.createView();
       this.compositeGroup = this.device.createBindGroup({
@@ -677,12 +678,34 @@ export class ParticleOverlay {
     sceneDepth: GPUTextureView | undefined,
     frame: ParticleOverlayFrame,
   ): boolean {
+    return this.encodeInto(encoder, target, sceneDepth, frame) !== undefined;
+  }
+
+  /**
+   * The Motion view's accumulation alone, for the water to light (water-aeration.ts): rgb the tint weighted by
+   * optical depth, a that depth, in a viewport-sized target this overlay owns. Nothing is drawn over the frame.
+   * Undefined when there is nothing to accumulate.
+   */
+  encodeAccumulation(
+    encoder: GPUCommandEncoder,
+    sceneDepth: GPUTextureView | undefined,
+    frame: Omit<ParticleOverlayFrame, "view" | "spray" | "water" | "waterFront">,
+  ): GPUTextureView | undefined {
+    return this.encodeInto(encoder, undefined, sceneDepth, { ...frame, view: "motion" });
+  }
+
+  private encodeInto(
+    encoder: GPUCommandEncoder,
+    target: GPUTextureView | undefined,
+    sceneDepth: GPUTextureView | undefined,
+    frame: ParticleOverlayFrame,
+  ): GPUTextureView | undefined {
     const source = this.source;
-    if (!this.ready || !source || source.capacity === 0) return false;
+    if (!this.ready || !source || source.capacity === 0) return undefined;
     const spray = frame.view === "fine" ? frame.spray : undefined;
-    if (frame.view === "fine" && !spray) return false;
+    if (frame.view === "fine" && !spray) return undefined;
     // The Water view's particles are drawn by the water itself (webgpu-particle-water-interface).
-    if (frame.view === "water") return false;
+    if (frame.view === "water") return undefined;
     const { camera } = frame;
     const width = Math.max(1, Math.round(frame.viewportWidth));
     const height = Math.max(1, Math.round(frame.viewportHeight));
@@ -707,14 +730,14 @@ export class ParticleOverlay {
     if (source.liveCount) {
       encoder.copyBufferToBuffer(source.liveCount.buffer, source.liveCount.byteOffset, this.indirect!, 4, 4);
     }
-    const pass = encoder.beginRenderPass(motion ? {
-      label: "Fluid particle overlay motion",
-      colorAttachments: [{
-        view: this.motionViewFor(width, height), clearValue: [0, 0, 0, 0], loadOp: "clear", storeOp: "store",
-      }],
+    if (!motion && !target) return undefined;
+    const motionView = motion ? this.motionViewFor(width, height) : undefined;
+    const pass = encoder.beginRenderPass(motionView ? {
+      label: target ? "Fluid particle overlay motion" : "Water aeration accumulation",
+      colorAttachments: [{ view: motionView, clearValue: [0, 0, 0, 0], loadOp: "clear", storeOp: "store" }],
     } : {
       label: "Fluid particle overlay",
-      colorAttachments: [{ view: target, loadOp: "load", storeOp: "store" }],
+      colorAttachments: [{ view: target!, loadOp: "load", storeOp: "store" }],
       depthStencilAttachment: {
         view: this.depthViewFor(width, height),
         depthClearValue: 0, depthLoadOp: "clear", depthStoreOp: "discard",
@@ -725,7 +748,7 @@ export class ParticleOverlay {
     if (source.liveCount) pass.drawIndirect(this.indirect!, 0);
     else pass.draw(4, source.capacity);
     pass.end();
-    if (motion) {
+    if (motionView && target) {
       const composite = encoder.beginRenderPass({
         label: "Fluid particle overlay motion composite",
         colorAttachments: [{ view: target, loadOp: "load", storeOp: "store" }],
@@ -735,7 +758,7 @@ export class ParticleOverlay {
       composite.draw(3);
       composite.end();
     }
-    return true;
+    return motionView ?? target;
   }
 
   destroy(): void {

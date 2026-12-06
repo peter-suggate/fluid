@@ -944,8 +944,66 @@ Recommendation:
 3. Not recommended: a sub-grid aeration model that whitens a coherent sheet by fall distance (jet break-up length,
    Ervine and Falvey 1987). The sim has no evidence for that white, so it amounts to paint.
 
-Not built, waiting on the coordinator's go. Size: one splat-target hookup into the composite and a lit shading term,
-then a regression for the composite's unchanged output where energy is zero.
+Recommendation 1 was approved and is built (next section).
+
+## Whitewater recommendation 1: lit aeration in the water composite (built, 2026-12-07)
+
+What changed (render only; the simulation never reads it):
+- `lib/core/water-aeration.ts`: the switch. On by default where a solver publishes `motionEnergy` (the brick engine
+  does). `NB_WATER_AERATION=0` in a Node process, or `setWaterAeration(false)`, turns it off.
+- `webgpu-particle-overlay.ts`: `encodeAccumulation` runs the Motion view's own accumulation pass alone: the same
+  energy, onset, surface fade and order-independent optical-depth sum, with no draw over the frame. The motion-sum
+  texture is now copyable, so a probe can read the footprint.
+- `webgpu-renderer.ts`: a second `ParticleOverlay` (optional pipeline `water-aeration`) does that accumulation. The
+  water calls it once a frame, after the dry scene is drawn and before the composite, over this frame's dry depth.
+- `webgpu-water-pipeline.ts`: composite binding 28 holds the optical depth, or a cleared 1x1 texture when there is
+  none. `aerated()` mixes in foam lit as a diffuse layer facing the sky, at albedo 0.8: the water's key times cos over
+  pi, plus the sky radiance. It covers `0.8 (1 - e^-depth)` of the pixel, before the display grade. It applies on
+  every shaded composite return and on the dry composite (spray over scenery). The wireframe and Simple views take
+  none. The unlit debug Motion overlay stays as a layer.
+
+Exactness. Where the depth is zero, `aerated()` returns its input unchanged.
+- `tests/water-aeration.test.ts`: the production `finish` and `aerated` WGSL on the GPU. With a zero texture, every
+  pixel is bit-identical to `finish` alone (graded and HDR). With a foam block, every pixel whose bilinear footprint
+  holds no foam texel is bit-identical, and the foam pixels match the analytic lit mix to 2e-4. A structural test
+  checks that all five shaded returns and the dry composite are aerated and the wireframe return is not.
+- Scene level (`AERATION_AB=1` in `game-play.mts`): the same state is drawn with aeration off, on, then off again,
+  with no step between. The second off redraw differs from the first in 0 px at every shot tick. The on/off change:
+
+| Shot | px changed | Inside footprint (+1 px) | Outside |
+|---|---|---|---|
+| Duck Net 1 t120 | 0 | - | 0 (no energy over the onset) |
+| Duck Net 1 t239 | 16,604 | 16,604 | 0 |
+| Dam Keeper t300 | 4,476 | 4,474 | 2 |
+| Dam Keeper t599 | 47,002 | 46,943 | 59 |
+
+  The 61 outside pixels are all 2-3 px from the footprint and differ by 1 LSB. That is the presentation's directional
+  FXAA (`webgpu-renderer.ts` `antialiasMain`), which reads neighbours after the composite. The composite itself
+  changes nothing outside the footprint.
+
+Timing (g-head13 = HEAD 2774c5f1 plus this change, serial, each run after an idle GPU, none contended). Render GPU is
+the wait after the render's submit.
+
+| Scene | Render GPU p50 (p90), aeration off | On | Frame p50 off / on |
+|---|---|---|---|
+| Duck Net 1 (240 ticks) | 29.43 (33.25) | 28.94 (32.40) | 52.02 / 51.71 |
+| Dam Keeper (600 ticks, plan dam) | 13.71 (18.43) | 13.94 (18.30) | 33.69 / 33.78 |
+
+The "on" runs are the requested one timed run each. The "off" runs are a same-snapshot baseline, added because HEAD
+moved since the g-head12 pricing. Cost: about +0.2 ms on Dam. On Duck Net it is within run-to-run noise.
+
+Look (`fluid-scratch/games/aer/`): `dam-t599b-diff-crop.png`, `duck-t239-diff-crop.png` and
+`aer/dbg/dam-t300-diff-crop.png` (off | on). Dam's inlet jet and impact, and the leak flow at t599, carry soft white
+foam. Duck Net's plunge water at t239 (lower right, from the camera) whitens. Each footprint is a smooth disc three
+sphere radii wide, so sparse energetic samples read as separate puffs, not a continuous froth. That is the Motion
+model's footprint as it was. Changing it would be look work, not exactness work.
+
+Two observations outside this change, not investigated:
+- Duck Net 1's render GPU wait is about 29 ms at HEAD 2774c5f1, with aeration off as well, against 16.5 ms on
+  g-head12. The candidate is the net's two contact redo rounds (cc249eeb): cloth GPU work the render waits behind.
+  Unverified.
+- At HEAD 2774c5f1, Duck Net's ducks render with the basket's wicker texture (`aer/dbg/t120-c.png`). This is the same
+  with aeration off.
 
 ## Dam Keeper scripted throws (parked)
 

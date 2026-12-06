@@ -56,6 +56,7 @@ import {
   type SvoPixelTraceLayer,
 } from "../svo/features/diagnostics/svo-pixel-trace";
 import { DecorationOverlay } from "./webgpu-decoration-overlay";
+import { waterAeration } from "./water-aeration";
 import { ParticleOverlay } from "./webgpu-particle-overlay";
 import { DEFAULT_PARTICLE_SURFACE_SETTINGS, ParticleSurface, type ParticleSurfaceSettings } from "./webgpu-particle-surface";
 import { VISUALIZATION_CATALOG } from "./visualization-catalog";
@@ -339,7 +340,7 @@ export interface GridOverlayConfig {
   lensPhase?: number;
 }
 
-export type OptionalRendererPipeline = "grid-overlay" | "svo-dry-scene" | "decoration-overlay" | "particle-overlay" | "particle-surface" | "svo-stage-overlay" | "cloth-surface";
+export type OptionalRendererPipeline = "grid-overlay" | "svo-dry-scene" | "decoration-overlay" | "particle-overlay" | "particle-surface" | "svo-stage-overlay" | "cloth-surface" | "water-aeration";
 
 /**
  * Live pixel-trace diagnostic state.
@@ -941,6 +942,8 @@ export class FluidLabRenderer {
   /** Registered by the running method; core never names an overlay module. */
   private decorationOverlayPipeline?: DecorationOverlay;
   private particleOverlayPipeline?: ParticleOverlay;
+  /** Whitewater's accumulation for the water composite (water-aeration.ts): the Motion view's own pass, apart from the overlay's. */
+  private aerationOverlay?: ParticleOverlay;
   private particleSurfacePipeline?: ParticleSurface;
   private svoStageOverlay?: SparseVoxelRenderStageOverlay;
   /** Latest decoded trace, and a revision the UI polls instead of a callback. */
@@ -1402,6 +1405,14 @@ export class FluidLabRenderer {
         this.particleOverlayPipeline = pipeline;
         pipeline.setSource(this.gpuFluid?.particleSource);
       },
+      (pipeline) => pipeline.destroy(),
+    );
+    // Not a presentation request: shaded water lights whitewater wherever the solver publishes its measure.
+    if (waterAeration() && this.gpuFluid?.particleSource?.motionEnergy) this.ensureOptionalPipeline(
+      "water-aeration", this.aerationOverlay,
+      (device) => new ParticleOverlay(device, this.format!),
+      (pipeline) => pipeline.initialize(),
+      (pipeline) => { this.aerationOverlay = pipeline; },
       (pipeline) => pipeline.destroy(),
     );
     if (wants.has("particle-surface")) this.ensureOptionalPipeline(
@@ -3404,6 +3415,27 @@ export class FluidLabRenderer {
       this.opticsSource = {scene,environment:environmentId,sparse:sparsePresentationRequired,
         revision:this.renderSceneRevision,terrainStamp:this.renderSceneTerrainContentStamp,pipeline:this.waterPipeline};
     }
+    // Whitewater: the Motion accumulation over this frame's dry depth, encoded by the water once the dry scene is
+    // drawn, for its composite to light (water-aeration.ts).
+    const aerationSource = waterAeration() ? this.gpuFluid?.particleSource : undefined;
+    const aerationOverlay = aerationSource?.motionEnergy ? this.aerationOverlay : undefined;
+    aerationOverlay?.setSource(aerationSource);
+    this.waterPipeline.setAerationEncoder(aerationOverlay ? (aerationEncoder) => aerationOverlay.encodeAccumulation(
+      aerationEncoder, sparsePresentationRequired ? this.pixelTraceSceneDepthView() : undefined, {
+        camera: {
+          position_m: [basis.position.x, basis.position.y, basis.position.z],
+          forward: [basis.forward.x, basis.forward.y, basis.forward.z],
+          right: [basis.right.x, basis.right.y, basis.right.z],
+          up: [basis.up.x, basis.up.y, basis.up.z],
+          tanHalfFov: cameraTanHalfFov(camera),
+          aspect: viewportAspect(this.presentationTexture!.width, this.presentationTexture!.height),
+        },
+        viewportWidth: this.presentationTexture!.width,
+        viewportHeight: this.presentationTexture!.height,
+        container_m: [scene.container.width_m, scene.container.height_m, scene.container.depth_m],
+        depthNear_m: SVO_DRY_SCENE_REVERSED_Z_NEAR_M,
+        gravity_m_s2: [scene.fluid.gravity_m_s2.x, scene.fluid.gravity_m_s2.y, scene.fluid.gravity_m_s2.z],
+      }) : undefined);
     // Everything encoded so far — world maintenance, rigid copies, coverage —
     // is the source band; the water/SVO pipelines cross their own boundaries.
     const rasterResult = this.waterPipeline.encode(
@@ -3752,6 +3784,7 @@ export class FluidLabRenderer {
     try { this.waterPipeline?.destroy(); } catch { /* Best-effort cleanup after device loss. */ }
     try { this.gridOverlayPipeline?.destroy(); } catch { /* Best-effort cleanup after device loss. */ }
     try { this.particleOverlayPipeline?.destroy(); } catch { /* Best-effort cleanup after device loss. */ }
+    try { this.aerationOverlay?.destroy(); } catch { /* Best-effort cleanup after device loss. */ }
     try { this.particleSurfacePipeline?.destroy(); } catch { /* Best-effort cleanup after device loss. */ }
     try { this.svoDryScenePipeline?.destroy(); } catch { /* Best-effort cleanup after device loss. */ }
     try { this.clothSurfaceRenderer?.destroy(); } catch { /* Best-effort cleanup after device loss. */ }
