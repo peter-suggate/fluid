@@ -10,8 +10,8 @@
  *   so a full sail heels it; the rudder turns it with a lift that grows with the square of the speed through the water.
  * - `broadside.cannon`: a broadside from the side facing the enemy. Each gun's shot flies through the `body-cut` host
  *   capability, which opens a local cut where it lands on a hull.
- * - `broadside.hull`: the hold's water (a `fluid-volume` probe) on the HUD, and the round's outcome when the deck goes
- *   under or the hull capsizes.
+ * - `broadside.hull`: the hold's water (a `fluid-volume` probe) on the HUD, and the round's outcome when the ship
+ *   founders (deck under), capsizes, or is waterlogged (half-full hold, deck within `waterlogged_m` of the sea, for 1 s).
  *
  * Keys are plugin configuration (BROADSIDE_KEYS): two players on one keyboard, every action game-scoped, and each ship
  * obeys its own player's actions.
@@ -43,30 +43,47 @@ export const BROADSIDE_KEYS = {
 export type BroadsidePlayer = keyof typeof BROADSIDE_KEYS;
 
 /**
- * The galleon, body-local (the body frame of SampledBodyGeometry: the intact centre of mass at the origin), z along
- * the keel (+z the bow), y up, +x to port. At a tenth of the asset's size it is 3.6 m from stern to bow, 1 m in the
- * beam and its main deck stands 0.38 m above the centre. Sails, rigging and the pennant are cloth's, not the body's.
- * Oak at 261 kg/m^3 with the keel's ballast (eight times as dense below asset height -2.5 m) weighs 911 kg and floats
- * at its authored waterline (asset y = 0, 0.0377 m above the centre): the envelope below body y = 0.0374 m holds
- * exactly that mass of sea (GALLEON.waterline_m, asserted against the geometry by verification/broadside.test.ts).
- * Its hold (the envelope less the oak, 0.84 m^3) floods to more than the ship's reserve, so a holed ship founders.
+ * The laden galleon's centre of mass in the scaled asset frame (SampledBodyGeometry.offset_m for GALLEON.spec): the
+ * body frame's origin. Every body-frame figure below is an asset-frame figure less this, so a change to the ship's
+ * mass moves them with it (verification/broadside.test.ts asserts it against the geometry).
+ */
+const LADEN_COM_m = { x: -0.0005, y: -0.1433, z: -0.1833 } as const;
+// The centreline stays the body's x = 0: the centre of mass lies within 0.5 mm of it (the mesh is not quite symmetric).
+const fromAsset = (v: Vec3): Vec3 => ({ x: v.x, y: v.y - LADEN_COM_m.y, z: v.z - LADEN_COM_m.z });
+
+/**
+ * The galleon, body-local (the body frame of SampledBodyGeometry: the laden centre of mass at the origin), z along the
+ * keel (+z the bow), y up, +x to port. At a tenth of the asset's size it is 3.6 m from stern to bow, 1 m in the beam,
+ * and its main deck stands at asset y 0.342. Sails, rigging and the pennant are cloth's, not the body's.
+ * - Mass: oak at 261 kg/m^3, and the bilge below asset height -2.5 m (scaled -0.25 m, the lowest 0.248 m^3 of solid)
+ *   carries the ship's stores: pig-iron and stone ballast and shot, stowed where real ballast sits, at a mean
+ *   4458 kg/m^3 (17.08 times the oak). Together 1500 kg, about 590 kg of it the stores beyond the oak they replace.
+ * - The laden ship rides 0.19 m below the authored waterline (asset y = 0): the envelope below body y 0.3323 (asset
+ *   0.189) holds exactly its mass of sea (GALLEON.waterline_m, asserted against the geometry). Freeboard to the main
+ *   deck is 0.153 m.
+ * - The hull's walls are 0.15 m thick (shell_m): thinner than 1.2 fluid cells at Broadside's h = 12.5 cm they leak.
+ *   Their oak displaces 1.45 m^3 below the deck line, so the stores are what let a flooded ship go under. Fully
+ *   flooded, the ship's solid holds it with its deck 0.24 m under the sea, so a holed ship founders.
+ *   (progress-lane-b.md, 2026-12-06: the user chose laden ships with a waterlogged loss rule.)
  */
 export const GALLEON = {
   spec: { asset: "sailing-galleon", scale: 0.1, exclude: ["sail", "rope", "Tar-black pennant"], shell_m: 0.15,
-    ballast: { below_m: -2.5, factor: 8 } } satisfies SampledBodySpec as SampledBodySpec,
+    ballast: { below_m: -2.5, factor: 17.08 } } satisfies SampledBodySpec as SampledBodySpec,
   density_kg_m3: 261,
+  /** The laden centre of mass, scaled asset frame (the body frame's origin). */
+  centerOfMass_m: LADEN_COM_m,
   /** The balance waterline, body y (the sea's surface on the upright intact ship). */
-  waterline_m: 0.0374,
+  waterline_m: 0.3323,
   /** The hull's box, body frame (keel to main deck, stern to bow; the masts and bowsprit stand clear of it). */
-  hull_m: { min: { x: -0.5, y: -0.38, z: -1.6 }, max: { x: 0.5, y: 0.4, z: 2.0 } },
-  deck_y_m: 0.38,
+  hull_m: { min: fromAsset({ x: -0.5, y: -0.418, z: -1.779 }), max: fromAsset({ x: 0.5, y: 0.362, z: 1.821 }) },
+  deck_y_m: fromAsset({ x: 0, y: 0.342, z: 0 }).y,
   /** Where the sails' pull acts: the centre of effort, above the main mast. */
-  sailEffort_m: { x: 0, y: 1.6, z: 0.2 },
+  sailEffort_m: fromAsset({ x: 0, y: 1.562, z: 0.021 }),
   /** The rudder's lever arm: the sternpost. */
-  stern_z_m: -1.6,
+  stern_z_m: fromAsset({ x: 0, y: 0, z: -1.779 }).z,
   /** Guns along each rail: body z, at `gunHeight_m` over the centre, `gunReach_m` out from the keel. */
-  guns_z_m: [-0.2, 0.4, 1.0],
-  gunHeight_m: 0.5,
+  guns_z_m: [-0.379, 0.221, 0.821].map(z => fromAsset({ x: 0, y: 0, z }).z),
+  gunHeight_m: fromAsset({ x: 0, y: 0.462, z: 0 }).y,
   gunReach_m: 0.55,
   /** Proxy boxes per side of Box3D's blocks (SampledBodyGeometry.proxyBoxes), in envelope cells. */
   proxyBlock: 8,
@@ -78,7 +95,7 @@ export function galleonHeading(heading: number): Quaternion {
 }
 /** The lower hold, body frame: the probe the hull's meter measures (inside the envelope, clear of the oak walls). */
 export function galleonHold(): SolidBoxCut {
-  return { center_m: { x: 0, y: 0.025, z: 0 }, halfExtents_m: { x: 0.25, y: 0.175, z: 1.2 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
+  return { center_m: fromAsset({ x: 0, y: -0.013, z: -0.179 }), halfExtents_m: { x: 0.25, y: 0.175, z: 1.2 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
 }
 /** Box3D's proxy (the geometry must be loaded: lib/core/sampled-body-loader.ts, `sampledBodies` below). */
 export function galleonColliders(): NonNullable<BodyRecipe["colliders"]> {
@@ -92,10 +109,10 @@ const rules: Record<string, SettingRule> = {
   player: { choices: ["1", "2"] }, name: { maxLength: 40 }, enemy: { maxLength: 80 },
   sailForce_N: { min: 0, max: 1e5 }, rudderLift_N_s2_m2: { min: 0, max: 1e5 },
   muzzle_m_s: { min: 1, max: 60 }, elevation_deg: { min: -10, max: 45 }, reload_s: { min: .2, max: 30 }, shotRadius_m: { min: .05, max: 1 },
-  waterline_m: { min: -100, max: 100 }, capsize_deg: { min: 10, max: 120 },
+  waterline_m: { min: -100, max: 100 }, capsize_deg: { min: 10, max: 120 }, waterlogged_m: { min: 0, max: 1 },
 };
 const schema = gameSchema({ player: "1", name: "Jackdaw", enemy: "kestrel", sailForce_N: 200, rudderLift_N_s2_m2: 130,
-  muzzle_m_s: 14, elevation_deg: -6, reload_s: 4, shotRadius_m: .2, waterline_m: 1, capsize_deg: 75 }, rules);
+  muzzle_m_s: 14, elevation_deg: -6, reload_s: 4, shotRadius_m: .2, waterline_m: 1, capsize_deg: 75, waterlogged_m: .12 }, rules);
 const player = (ctx: BehaviorTickContext): BroadsidePlayer => (str(ctx.entity.config, "player") === "2" ? 2 : 1);
 const playing = (phase: { value: string }) => phase.value === "play";
 
@@ -234,16 +251,32 @@ export const cannonRuntime: PhysicsBehaviorFactory = {
   },
 };
 
+/** The main deck's height over the sea, at the deck's centre (a heel or a pitch lowers it only by their cosine). */
+export function deckFreeboard(pose: { position_m: Vec3; orientation: Quaternion }, waterline_m: number): number {
+  return add(pose.position_m, scale(rotate(pose.orientation, { x: 0, y: 1, z: 0 }), GALLEON.deck_y_m)).y - waterline_m;
+}
 /** The main deck is under when it is 0.2 m below the sea (a quarter of the hull's depth); capsized past capsize_deg. */
 export function foundered(pose: { position_m: Vec3; orientation: Quaternion }, waterline_m: number, capsize_deg: number): boolean {
-  const up = rotate(pose.orientation, { x: 0, y: 1, z: 0 }), deck = add(pose.position_m, scale(up, GALLEON.deck_y_m));
-  return deck.y < waterline_m - hullSize().y / 4 || up.y < Math.cos(capsize_deg * Math.PI / 180);
+  const up = rotate(pose.orientation, { x: 0, y: 1, z: 0 });
+  return deckFreeboard(pose, waterline_m) < -hullSize().y / 4 || up.y < Math.cos(capsize_deg * Math.PI / 180);
+}
+/** Waterlogged: a hold at least half full of sea and the deck within `waterlogged_m` of it. The intact laden ship
+ * rides 0.153 m clear with a dry hold, so its bobbing never meets both; a flooded ship that hangs between this and
+ * foundering still ends the round once it has stayed so for WATERLOGGED_S. */
+export function waterlogged(pose: { position_m: Vec3; orientation: Quaternion }, waterline_m: number, waterlogged_m: number, holdFraction: number): boolean {
+  return holdFraction >= 0.5 && deckFreeboard(pose, waterline_m) < waterlogged_m;
+}
+export const WATERLOGGED_S = 1;
+/** The round's message for a lost ship, and who wins it. */
+export function lossMessage(name: string, loss: "founders" | "capsizes" | "waterlogged", player: BroadsidePlayer): string {
+  const what = loss === "waterlogged" ? "is waterlogged and strikes her colours" : loss;
+  return `${name} ${what}. Player ${player === 1 ? 2 : 1} wins the broadside!`;
 }
 
 export const hullRuntime: PhysicsBehaviorFactory = {
   type: HULL_BEHAVIOR,
   create: () => {
-    let wait = 0, reported = -1, sunk = false;
+    let wait = 0, reported = -1, sunk = false, holdFraction = 0, logged = 0;
     const holdBox = galleonHold(), hold = holdBox.halfExtents_m, capacity_L = Math.round(8 * hold.x * hold.y * hold.z * 1000);
     return { tick: (phase, ctx) => {
       const b = body(ctx); if (!b) return;
@@ -262,14 +295,16 @@ export const hullRuntime: PhysicsBehaviorFactory = {
       }
       const measured = (ctx.observations?.[FLUID_VOLUME_CAPABILITY] as Record<string, JsonValue> | undefined)?.hold;
       if (typeof measured === "number") {
+        holdFraction = measured * 1000 / capacity_L;
         const litres = Math.min(capacity_L, Math.round(measured * 1000 / 50) * 50);
         if (litres !== reported) { reported = litres; ctx.emit("objective", { id: ctx.entity.id, label: `${name} hold`, value: litres, target: capacity_L, unit: "L", done: false }); }
       }
-      if (!sunk && foundered(b.transform, num(c, "waterline_m"), num(c, "capsize_deg"))) {
-        sunk = true;
-        const winner = Number(str(c, "player")) === 1 ? 2 : 1;
-        ctx.emit("outcome", { result: "won", message: `${name} founders. Player ${winner} wins the broadside!` });
-      }
+      if (sunk) return;
+      const sea = num(c, "waterline_m"), up = rotate(b.transform.orientation, { x: 0, y: 1, z: 0 });
+      logged = waterlogged(b.transform, sea, num(c, "waterlogged_m"), holdFraction) ? logged + ctx.dt_s : 0;
+      const loss = foundered(b.transform, sea, num(c, "capsize_deg")) ? (up.y < Math.cos(num(c, "capsize_deg") * Math.PI / 180) ? "capsizes" : "founders")
+        : logged >= WATERLOGGED_S ? "waterlogged" : undefined;
+      if (loss) { sunk = true; ctx.emit("outcome", { result: "won", message: lossMessage(name, loss, player(ctx)) }); }
     }, dispose() {} };
   },
 };

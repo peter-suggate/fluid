@@ -18,10 +18,11 @@ export * from "./sails";
 export { applyBroadsideLook, broadsidePresentation } from "./look";
 
 export const BROADSIDE_SCENE_ID = "broadside";
-/** Brick pools: the played round's measured peaks plus 25% (no runtime growth). Peaks (GPU, 2026-12-06, HEAD db79cb62 +
- * walls, 3.5 m cove, 900 ticks of full sail, wheeling and a broadside every 4.5 s): f 390, c 24, k 100 (the two hulls'
- * cut bricks), 23470 particles, no BULK16 record (b keeps 4 so a deep pool latches nothing). */
-export const BROADSIDE_POOLS = { f: 488, c: 30, b: 4, k: 125, particles: 29338 } as const;
+/** Brick pools: the played round's measured peaks plus 25% (no runtime growth). Peaks (GPU, 2026-12-06, the laden
+ * 1500 kg galleons riding 0.19 m deeper, 3.5 m cove, 1800 ticks of full sail, wheeling and a broadside every 4.5 s):
+ * f 390, c 24, k 98, 30 765 particles (the deeper hulls' fine band; 23 470 unladen), no BULK16 record (b keeps 4 so a
+ * deep pool latches nothing). */
+export const BROADSIDE_POOLS = { f: 488, c: 30, b: 4, k: 125, particles: 38_460 } as const;
 
 /** The intact galleon's rest height (its centre): released upright at its balance waterline (GALLEON.waterline_m). */
 export function galleonRestY(waterline_m: number = ARENA.waterline_m): number {

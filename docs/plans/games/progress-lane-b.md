@@ -13,6 +13,58 @@
 4. **Arena:** pools authored, captures taken (2026-12-06). 60 fps is engine-bound (below).
 5. **Sails:** authored, unattached until a one-patch document costs a few ms a step (below).
 
+## 2026-12-06 evening: can a holed galleon founder?
+
+- Probe (`galleon-flood.test.ts` on snapshot `fluid-scratch/games/broadside/sink/repo16`, holed run 600 steps, check
+  mode, contended). Shell = the inward wall every hull wall gets; density re-derived so each floats at its authored
+  waterline.
+
+  | shell | intact (rest 0.9626) | holed after 10 s |
+  | --- | --- | --- |
+  | 0.15 m (current) | 0.96-0.97, dry | floods fully in about 9 s, settles at 0.73 (fully flooded prediction 0.76) |
+  | 0.10 m | sinks to the floor by 2 s: leaks | floor |
+  | 0.075 m | sinks to the floor by 1 s: leaks | floor |
+
+- Walls under one fluid cell leak at h = 12.5 cm, so the shell stays at 0.15 m (1.2 h). At 0.15 m the oak alone
+  displaces more than the ship weighs below the founder line (solid below body y 0.58 is about 1.45 m^3 against
+  911 kg), so a fully flooded galleon wallows with its deck about 11 cm above the sea and does not sink.
+- Options sent to the coordinator: (1) laden ships, about 1500 kg with dense stores, riding 17 cm deeper (a look
+  change, Codex sign-off); (2) a "waterlogged" loss rule (deck within about 0.12 m of the sea, or capsized);
+  (3) finer resolution at the ships (engine work). Lane B recommends (2).
+- **Decided by the user (via the coordinator, 2026-12-06): laden ships and a waterlogged rule, both.**
+  - Laden: the bilge below asset height -2.5 m (the lowest 0.248 m^3 of solid) carries the stores (pig-iron and stone
+    ballast, shot) at a mean 4458 kg/m^3: `GALLEON.spec.ballast.factor` 8 → 17.08 on 261 kg/m^3 oak. It is mass in
+    the body (the geometry's mass, inertia and Box3D proxies), not a force. 911 → 1500 kg; the stores add about
+    590 kg over the oak they replace.
+  - The centre of mass drops 0.1055 m, so every body-frame figure in `GALLEON` is now an asset-frame figure less
+    `GALLEON.centerOfMass_m` (the test asserts that against the geometry).
+  - Intact: the balance waterline is body y 0.3323 (asset 0.189), 0.19 m below the authored one; freeboard 0.153 m.
+    Fully flooded (computed): the solid holds the ship with its deck 0.24 m under, so it founders.
+  - Loss rule: founders (deck 0.2 m under), capsizes (past `capsize_deg`), or waterlogged (hold at least half full
+    and deck within `waterlogged_m` = 0.12 m of the sea, for 1 s). The hold condition keeps an intact ship bobbing in
+    its 0.153 m of freeboard from tripping it.
+  - The probe tank's water is now the arena's 1.25 m, so a flooded laden ship goes under clear of the floor.
+  - Look check requested from Codex in progress-scenes.md (riding depth).
+  - **Measured (GPU, check mode, contended; snapshot `fluid-scratch/games/broadside/sink/repo17`):**
+    - Probe, 1.25 m tank: the intact laden galleon settles at y 0.896 against the balance 0.918 (2.1 cm low, the
+      half-cell bias), **freeboard 0.131 m**. Holed: the deck reaches the sea at 3.5 s and crosses the founder line
+      (0.195 m under) at **7.0-7.2 s**; it hangs 0.21-0.24 m under (computed 0.24). `galleon-flood.test.ts` 3/3.
+    - Arena, 1800 ticks each, both galleons intact throughout (neither plan's shots flooded a hold):
+      - sailing and wheeling, no shots: **minimum freeboard 0.117 m**, heel at most 4.1 deg, hold meter at most 50 L;
+      - the same with a broadside every 4.5 s: **minimum freeboard 0.075 m** (wakes and splashes), hold at most 50 L.
+    - So freeboard alone cannot separate an intact ship from a waterlogged one: an intact ship dips below 0.12 m.
+      The hold can: at most 50 L of 420 intact (the meter rounds to 50 L, so the raw reading was under 75 L), against
+      the rule's 210 L, a margin of at least 135 L. The rule therefore keys on flooded volume (hold half full) and
+      uses the 0.12 m deck band only to say the flooded ship is down by the head, held 1 s.
+    - Mass kept at 1500 kg: at 1450 kg (freeboard about 0.17 m computed) a fully flooded ship would hang about
+      0.19 m under, short of the founder line, so it would only ever end by the waterlogged rule.
+    - Pools re-authored: the deeper hulls' fine band raised the particle peak to 30 765 (23 470 unladen). The first
+      played round latched FAIL PARTICLES at its start against the old 29 338. `BROADSIDE_POOLS.particles` is now
+      38 460; f 390, c 24, k 98 are inside the old caps.
+    - Step p50 12.6-12.7 ms with the laden ships (contended).
+    - Open: neither scripted plan lands a shot on the other ship (they sail apart), so the arena has not yet shown a
+      shot-to-founder round end to end. The probe covers the physics and the unit tests cover the rule.
+
 ## After the reboot (2026-12-05, from 18:35)
 
 - **1. Control: valid.** Paddleboats, 60 steps, brick engine, `fluid-gpu-run.sh timing`

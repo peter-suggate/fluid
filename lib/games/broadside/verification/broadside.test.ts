@@ -11,7 +11,7 @@ import { validateScene } from "../../../core/model";
 import { decodeMeshVolume } from "../../../core/imported-assets/mesh-volume";
 import { registerSampledBodyGeometry, SampledBodyGeometry } from "../../../core/sampled-body";
 import { initialBodyEnvelopeDistance } from "../../../core/initial-liquid-lattice";
-import { quaternionInverseRotate } from "../../../core/rigid-body";
+import { quaternionInverseRotate, quaternionRotate } from "../../../core/rigid-body";
 import { interactionCatalog } from "../../../interaction/installed";
 import { interactionScene } from "../../../interaction/adapters/scene";
 import { bodyCutCommand } from "../../../interaction/runtime/capabilities";
@@ -19,7 +19,7 @@ import { GAME_BUNDLES } from "../../registry";
 import { ViewportInputRouter } from "../../../features/interactive/input-router";
 import { clothCouplingTerms, sceneClothCoupled } from "../../../cloth/coupling";
 import { validateClothDocument } from "../../../cloth/topology";
-import { ARENA, BROADSIDE_KEYS, BROADSIDE_POOLS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, foundered, GALLEON, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
+import { ARENA, BROADSIDE_KEYS, BROADSIDE_POOLS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, deckFreeboard, foundered, GALLEON, lossMessage, waterlogged, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
 
 const turn = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
 /** The galleon's geometry, loaded from the published bake as the app's loader would (sampled-body-loader.ts). */
@@ -50,8 +50,9 @@ test("Broadside installs as one bundle, and its arena plans, validates and hands
   }
   // The galleon's envelope displaces the t = 0 sea: its hold starts dry (a point in the lower hold, world frame).
   const envelope = initialBodyEnvelopeDistance(physics)!, jackdaw = hulls.find(h => h.id === "interactive:jackdaw")!;
-  const holdPoint = { x: jackdaw.position_m.x + 0.2, y: jackdaw.position_m.y - 0.1, z: jackdaw.position_m.z };
-  assert.ok(galleon().distance({ x: 0, y: -0.1, z: 0.2 }) > 0, "the probe point is hold, not oak");
+  const hold = galleonHold().center_m, at = quaternionRotate(jackdaw.orientation, hold);
+  const holdPoint = { x: jackdaw.position_m.x + at.x, y: jackdaw.position_m.y + at.y, z: jackdaw.position_m.z + at.z };
+  assert.ok(galleon().distance(hold) > 0 && hold.y < GALLEON.waterline_m, "the probe point is hold below the sea, not oak");
   assert.ok(envelope(holdPoint) < 0);
   assert.ok(envelope({ x: 0, y: 1, z: 0 }) > 0);
   // The legend names both players' keys; at most four keys each.
@@ -59,17 +60,21 @@ test("Broadside installs as one bundle, and its arena plans, validates and hands
   assert.match(String(round.config.controls), /^#Player 1 · Jackdaw \| A\/D: Steer .* \| #Player 2 · Kestrel \| /);
 });
 
-test("the galleon floats at its authored waterline and its proxy weighs what the geometry weighs", () => {
+test("the laden galleon floats at its balance waterline and its proxy weighs what the geometry weighs", () => {
   const g = galleon(), mass = g.massProperties(GALLEON.density_kg_m3).mass_kg;
-  // The balance waterline: the envelope below it holds the ship's mass of sea, to a millimetre; it is the authored one
-  // (asset y = 0) to a millimetre too.
+  // Laden with its bilge stores it weighs 1500 kg (the user's 1450-1550 kg window, 2026-12-06), and the body frame's
+  // origin, from which every GALLEON figure is measured, is that laden centre of mass.
+  assert.ok(Math.abs(mass - 1500) < 1, `laden mass ${mass}`);
+  for (const a of ["x", "y", "z"] as const) assert.ok(Math.abs(g.offset_m[a] - GALLEON.centerOfMass_m[a]) < 5e-4, `centre of mass ${a}: ${g.offset_m[a]} vs ${GALLEON.centerOfMass_m[a]}`);
+  // The balance waterline: the envelope below it holds the ship's mass of sea, to a millimetre. The stores sink it
+  // 0.19 m below the authored waterline (asset y = 0), leaving 0.153 m of freeboard to the main deck.
   const below = (y: number) => 1000 * g.envelopeVolumeBelow(y);
   assert.ok(below(GALLEON.waterline_m - 1e-3) < mass && below(GALLEON.waterline_m + 1e-3) > mass, `mass ${mass}, sea below ${below(GALLEON.waterline_m)}`);
-  assert.ok(Math.abs(GALLEON.waterline_m + g.offset_m.y) < 1e-3, `authored waterline ${-g.offset_m.y}`);
+  assert.ok(Math.abs(GALLEON.waterline_m + g.offset_m.y - 0.189) < 1e-3, `laden waterline at asset y ${GALLEON.waterline_m + g.offset_m.y}`);
+  assert.ok(Math.abs(GALLEON.deck_y_m - GALLEON.waterline_m - 0.153) < 1e-3, `freeboard ${GALLEON.deck_y_m - GALLEON.waterline_m}`);
   assert.equal(galleonRestY(1.25), 1.25 - GALLEON.waterline_m);
-  // (Flooding alone cannot sink it: the collision body's oak, its 0.15 m shell included, displaces 1.75 t against the
-  // ship's 0.91 t. A holed galleon settles and lists; it founders by capsizing or by its deck going under.
-  // docs/plans/games/progress-lane-b.md has the probe's numbers.)
+  // (Flooded, the collision body's oak, its 0.15 m shell included, still displaces 1.45 m^3 below the deck line; the
+  // stores are what carry a fully flooded ship's deck 0.24 m under. docs/plans/games/progress-lane-b.md has the probe.)
   const recipe = helmRuntime.body!({ id: "s", kind: "broadside.ship", name: "s", version: 1, config: {}, behaviors: [], transform: { position_m: { x: 0, y: 0, z: 0 }, orientation: turn(0) } });
   assert.deepEqual(recipe.cuts, []);
   assert.deepEqual(recipe.sampledVolume, GALLEON.spec);
@@ -205,7 +210,17 @@ test("cannons: a broadside leaves the side facing the enemy; founder rules", () 
   const rest = { position_m: { x: 0, y: galleonRestY(), z: 0 }, orientation: galleonHeading(0) };
   assert.equal(foundered(rest, ARENA.waterline_m, 75), false);
   assert.equal(foundered({ ...rest, position_m: { ...rest.position_m, y: ARENA.waterline_m - 1 } }, ARENA.waterline_m, 75), true, "deck under");
-  assert.equal(foundered({ ...rest, position_m: { ...rest.position_m, y: galleonRestY() - .3 } }, ARENA.waterline_m, 75), false, "low in the water, deck still clear");
+  assert.equal(foundered({ ...rest, position_m: { ...rest.position_m, y: galleonRestY() - .3 } }, ARENA.waterline_m, 75), false, "deck awash, not yet under");
+  // Waterlogged: the deck within 0.12 m of the sea with a hold at least half full. The intact laden ship rides 0.153 m
+  // clear with a dry hold; a flooded one hanging at the edge of foundering is waterlogged.
+  assert.ok(Math.abs(deckFreeboard(rest, ARENA.waterline_m) - .153) < 1e-3);
+  const low = { ...rest, position_m: { ...rest.position_m, y: galleonRestY() - .05 } };
+  assert.equal(waterlogged(rest, ARENA.waterline_m, .12, 0), false, "intact");
+  assert.equal(waterlogged(rest, ARENA.waterline_m, .12, 1), false, "a full hold but the deck well clear");
+  assert.equal(waterlogged(low, ARENA.waterline_m, .12, .1), false, "bobbing 5 cm low with a dry hold");
+  assert.equal(waterlogged(low, ARENA.waterline_m, .12, .6), true, "low and flooding");
+  assert.equal(lossMessage("Kestrel", "waterlogged", 2), "Kestrel is waterlogged and strikes her colours. Player 1 wins the broadside!");
+  assert.equal(lossMessage("Jackdaw", "founders", 1), "Jackdaw founders. Player 2 wins the broadside!");
   assert.equal(foundered({ ...rest, orientation: { x: Math.sin(.7), y: 0, z: 0, w: Math.cos(.7) } }, ARENA.waterline_m, 75), true, "capsized past 75 degrees");
   assert.throws(() => bodyCutCommand("shot", { origin_m: { x: 0, y: 0, z: 0 }, velocity_m_s: { x: 1, y: 0, z: 0 }, radius_m: 5, flight_s: 1 }), /radius_m/);
   assert.throws(() => bodyCutCommand("blast", {}), /unknown command/);
@@ -226,8 +241,8 @@ test("body-cut: a shot opens a body-local cut in the galleon it lands on, keeps 
     const pose = { position_m: jackdaw!.native.getPosition(), orientation: jackdaw!.native.getRotation() };
     const target = kestrel!.native.getPosition();
     // A flat shot from Jackdaw's side, abreast of Kestrel (the ships start staggered), lands on Kestrel's facing side
-    // between the sea and the rail (it drops 0.28 m on the way).
-    const flat = broadside(pose, { x: 0, y: 0, z: 0 }, target, 14, 0)[1]!, gun = { ...flat, origin_m: { ...flat.origin_m, x: target.x, y: ARENA.waterline_m + .45 } };
+    // between the sea and the deck, in the laden ship's 0.153 m of freeboard (it drops 0.28 m on the way).
+    const flat = broadside(pose, { x: 0, y: 0, z: 0 }, target, 14, 0)[1]!, gun = { ...flat, origin_m: { ...flat.origin_m, x: target.x, y: ARENA.waterline_m + .36 } };
     const hit = world.shoot({ command: "shot", ...gun, radius_m: .2, flight_s: 3, surface_y_m: ARENA.waterline_m, exclude: "jackdaw" });
     assert.equal(hit.hull, "kestrel", JSON.stringify({ hit, gun, target }));
     const cuts = kestrel!.description.cuts!;
@@ -274,9 +289,16 @@ test("arena shell: the open top takes the lid away, so the native world neither 
       world.step(1 / 60);
       reach = Math.max(reach, jackdaw.getPosition().x);
     }
-    assert.ok(jackdaw.getPosition().y < start - .5, `the galleon reaches the floor (y ${jackdaw.getPosition().y.toFixed(3)} from ${start.toFixed(3)})`);
-    // Jackdaw's bow is its body +z, turned onto world +x: the colliders' forward reach puts its stem against the wall.
-    const bow = Math.max(...ships[0]!.recipe.colliders!.map(c => c.offset_m.z + .5 * c.dimensions_m.z)), stem = reach + bow;
+    assert.ok(jackdaw.getPosition().y < start - .4, `the galleon reaches the floor (y ${jackdaw.getPosition().y.toFixed(3)} from ${start.toFixed(3)})`);
+    // Jackdaw's bow is its body +z, turned onto world +x: its colliders' furthest corner at the pose it is held in (driven
+    // into the wall, it pitches a little) is its stem against the wall.
+    const p = jackdaw.getPosition(), q = jackdaw.getRotation();
+    let stem = -Infinity;
+    for (const c of ships[0]!.recipe.colliders!) for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+      const w = quaternionRotate(q, { x: c.offset_m.x + sx * c.dimensions_m.x / 2, y: c.offset_m.y + sy * c.dimensions_m.y / 2, z: c.offset_m.z + sz * c.dimensions_m.z / 2 });
+      stem = Math.max(stem, p.x + w.x);
+    }
+    assert.ok(reach - p.x < .02, `held at the wall (reached ${reach.toFixed(3)}, now ${p.x.toFixed(3)})`);
     assert.ok(stem <= .5 * ARENA.width_m + .02 && stem > .5 * ARENA.width_m - .15, `the wall stops it: stem at x ${stem.toFixed(3)} (wall 6)`);
   } finally { world.destroy(); }
 });

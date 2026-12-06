@@ -4,8 +4,9 @@ import { studioStageSceneryGraph } from "../../../core/studio-stage-scene";
 import type { SolidBoxCut } from "../../../core/solid-cuts";
 import { GALLEON } from "../ship";
 
-/** The probe tank's still water depth. */
-export const GALLEON_PROBE_WATER_M = 1.0;
+/** The probe tank's still water depth: the arena's sea (ARENA.waterline_m), so a flooded laden galleon goes under
+ * clear of the floor as it does in the cove. */
+export const GALLEON_PROBE_WATER_M = 1.25;
 /** The galleon's centre, released upright at its balance waterline (GALLEON.waterline_m) over the still water. */
 export function galleonProbeRestY(): number { return GALLEON_PROBE_WATER_M - GALLEON.waterline_m; }
 /** A 0.3 m cube through the port (+x) side below the waterline, amidships: opens the wall from 0.28 m below the
@@ -15,7 +16,7 @@ export function galleonProbeHole(): SolidBoxCut {
 }
 
 /**
- * One galleon in a 3 x 1.75 x 6 m tank of 1 m still water at Broadside's h = 12.5 cm, on the brick engine: the
+ * One galleon in a 3 x 1.75 x 6 m tank of 1.25 m still water at Broadside's h = 12.5 cm, on the brick engine: the
  * sampled-volume body exactly as Broadside's ships reach the fluid (GALLEON's spec and density, no proxy: the fluid
  * reads the geometry). Released at its balance waterline with a dry hold (initialBodyEnvelopeDistance); nothing is
  * scripted. Holed, the breach is a body-local cut the fluid opens like a shot's.
@@ -49,6 +50,6 @@ export function createGalleonProbeScene(holed: boolean): SceneDescription {
 }
 
 /** Authored from the probe's measured peaks with at least 25% margin (galleon-flood.test.ts logs them and fails past
- * 80%): 2026-12-05, intact 120 / holed 300 steps at h 12.5 cm peaked at f 81, c 12, b 0, k 49, particles 10 423.
- * Pools never grow at runtime, and an overflow latches FAIL_POOL. */
-export const GALLEON_PROBE_POOLS = { f: 128, c: 16, b: 4, k: 64, particles: 16_384 };
+ * 80%): 2026-12-06, laden galleon in 1.25 m of water, intact 120 / holed 600 steps at h 12.5 cm peaked at f 84, c 12,
+ * b 0, k 50, particles 15 720. Pools never grow at runtime, and an overflow latches FAIL_POOL. */
+export const GALLEON_PROBE_POOLS = { f: 128, c: 16, b: 4, k: 64, particles: 20_480 };

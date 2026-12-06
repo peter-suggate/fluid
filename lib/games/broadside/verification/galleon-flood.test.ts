@@ -1,9 +1,9 @@
 /**
  * Broadside physics probe for the galleon (lane B): the sampled-volume body on the brick engine at Broadside's
- * h = 12.5 cm. CPU: the scene validates and starts with a dry hold. GPU (WEBGPU_NODE_MODULE): the intact galleon floats
- * at its balance waterline; the holed one takes the sea in through its breach, settles
- * lower and rolls more freely. Its hold is one compartment across the beam, so the floodwater lies level and there is no
- * steady list toward the breach — only the free surface's lost stiffness.
+ * h = 12.5 cm. CPU: the scene validates and starts with a dry hold. GPU (WEBGPU_NODE_MODULE): the intact laden galleon
+ * floats at its balance waterline; the holed one takes the sea in through its breach, rolls more freely and founders.
+ * Its hold is one compartment across the beam, so the floodwater lies level and there is no steady list toward the
+ * breach, only the free surface's lost stiffness.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -37,7 +37,7 @@ test("galleon probe: the scenes validate, the body weighs the geometry, its hold
   assert.equal(galleonProbeRestY(), GALLEON_PROBE_WATER_M - GALLEON.waterline_m);
 });
 
-interface Sample { t: number; y: number; roll: number; pitch: number; vy: number }
+interface Sample { t: number; y: number; roll: number; pitch: number; vy: number; freeboard: number }
 interface Peaks { f: number; c: number; b: number; k: number; particles: number }
 
 async function float(holed: boolean, steps: number): Promise<{ samples: Sample[]; peaks: Peaks }> {
@@ -69,7 +69,7 @@ async function float(holed: boolean, steps: number): Promise<{ samples: Sample[]
           const [qw, qx, qy, qz] = [f[8]!, f[9]!, f[10]!, f[11]!];
           // Roll about the keel (body z: toward +x, the breach's side, positive) and pitch about x, from the body's up.
           const up = { x: 2 * (qx * qy - qw * qz), y: 1 - 2 * (qx * qx + qz * qz), z: 2 * (qy * qz + qw * qx) };
-          samples.push({ t: k / 60, y: f[1]!, roll: Math.atan2(up.x, up.y), pitch: Math.atan2(up.z, up.y), vy: f[13]! });
+          samples.push({ t: k / 60, y: f[1]!, roll: Math.atan2(up.x, up.y), pitch: Math.atan2(up.z, up.y), vy: f[13]!, freeboard: f[1]! + up.y * GALLEON.deck_y_m - GALLEON_PROBE_WATER_M });
         }
       }
       const e = s.brickEngine;
@@ -82,7 +82,7 @@ async function float(holed: boolean, steps: number): Promise<{ samples: Sample[]
   return { samples, peaks: peaks! };
 }
 
-const fmt = (s: Sample) => `t ${s.t.toFixed(2)} y ${s.y.toFixed(4)} roll ${(s.roll * 180 / Math.PI).toFixed(2)} pitch ${(s.pitch * 180 / Math.PI).toFixed(2)} vy ${s.vy.toFixed(3)}`;
+const fmt = (s: Sample) => `t ${s.t.toFixed(2)} y ${s.y.toFixed(4)} roll ${(s.roll * 180 / Math.PI).toFixed(2)} pitch ${(s.pitch * 180 / Math.PI).toFixed(2)} vy ${s.vy.toFixed(3)} deck ${s.freeboard.toFixed(3)}`;
 const within = (peaks: Peaks) => {
   // The authored pools keep at least a quarter of headroom over every measured peak.
   for (const key of ["f", "c", "b", "k", "particles"] as const)
@@ -102,14 +102,21 @@ test("galleon probe (GPU): the intact galleon floats at its balance waterline", 
   const settled = samples.slice(-5), mean = settled.reduce((a, s) => a + s.y, 0) / settled.length;
   assert.ok(Math.abs(mean - restY) < .03, `intact galleon settles at ${mean}, its balance waterline says ${restY}`);
   for (const s of settled) assert.ok(Math.abs(s.roll) < 3 * Math.PI / 180 && Math.abs(s.pitch) < 3 * Math.PI / 180, `upright: ${fmt(s)}`);
+  // Its deck stays clear of the waterlogged band (0.12 m) even with the half-cell bias (0.132 m on 2026-12-06), and its
+  // hold is dry, so the loss rule never sees an intact ship.
+  for (const s of settled) assert.ok(s.freeboard > .12, `freeboard: ${fmt(s)}`);
 });
 
-test("galleon probe (GPU): the holed galleon takes the sea in through its breach, settles lower and rolls more freely", GPU, async () => {
-  const restY = galleonProbeRestY(), { samples, peaks } = await float(true, 300);
+test("galleon probe (GPU): the holed laden galleon takes the sea in through its breach and founders", GPU, async () => {
+  const restY = galleonProbeRestY(), { samples, peaks } = await float(true, Number(process.env.HOLED_STEPS ?? 600));
   for (const s of samples) console.log(`holed  ${fmt(s)}`);
   within(peaks);
   const last = samples.at(-1)!, deepest = Math.min(...samples.map(s => s.y));
   assert.ok(deepest < restY - .05, `the flooding galleon settles below its intact rest (${deepest} vs ${restY})`);
+  // Laden, it founders: its deck goes more than a quarter of the hull's depth under (the loss rule's line, 0.195 m;
+  // 2026-12-06 it crossed at 7.2 s and hung 0.21-0.24 m under, the fully flooded prediction 0.24).
+  const under = -(GALLEON.hull_m.max.y - GALLEON.hull_m.min.y) / 4, lowest = Math.min(...samples.map(s => s.freeboard));
+  assert.ok(lowest < under, `the flooded galleon founders: deck ${lowest.toFixed(3)} against ${under.toFixed(3)}`);
   // One compartment across the beam: the floodwater lies level, so no steady list, but its free surface takes stiffness
   // from the roll. The intact hull stays within 1.3 degrees here (2026-12-05 run); the flooded one swings past 2.
   const roll = Math.max(...samples.map(s => Math.abs(s.roll)));
