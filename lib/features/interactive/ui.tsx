@@ -40,7 +40,8 @@ import { Button, NumberInput, Select, Switch } from "../../../components/ui";
 import { pickInteractiveEntity, previewBounds, previewNormalAt, previewOutline, rayHorizontalPlane, rotateVector, rotationDegrees, rotationFromDegrees, snapPosition, type Ray, type SurfaceHit } from "./geometry";
 import { interactionPane, interactionPanesVersion, subscribeInteractionPanes, type InteractionPane } from "./pane";
 import { interactiveEntityActions } from "./ring";
-import { GameHud, gameHudSource, type GameHudKeys } from "./game-hud";
+import { GameHud, gameHudSource, type GameHudKeys, type GameHudModes } from "./game-hud";
+import { sceneModesFor } from "../../core/scenes";
 import { CURSOR_REPRESENTATION, gameCursor } from "../../games/kit/controls";
 
 /**
@@ -268,6 +269,12 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
   const box = useShellBox(layer);
   const camera = session.ui((state) => state.camera);
   const viewportMode = session.ui((state) => state.viewportMode);
+  const presetId = session.scene((state) => state.presetId);
+  // The open scene's modes (a game's levels), which the game HUD's cards switch between.
+  const modes = useMemo<GameHudModes | undefined>(() => {
+    const scene = sceneModesFor(presetId);
+    return scene && { current: presetId, modes: scene.modes, open: (modeId) => simulation.loadPreset(modeId, session.id) };
+  }, [presetId, session.id]);
   const state = useStore(pane.store, (current) => current);
   useForwardedNotices(pane);
   const { view, draft, selectedEntityId } = state;
@@ -632,7 +639,7 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       </g>}
     </svg>}
     {view.context === "play" && !game && <ControlStrip pane={pane} view={view} locked={locked} onLock={() => canvas()?.requestPointerLock()} onRelease={() => void releaseControl()} />}
-    <GameHud pane={pane} view={view} keys={hudKeys} />
+    <GameHud pane={pane} view={view} keys={hudKeys} modes={modes} />
     {cursor && <div ref={cursorHint} className={`game-cursor-hint is-${cursor.state}`} data-testid="game-cursor-hint">{cursor.label}</div>}
     {(view.context === "play" || view.running) && view.target && <Prompts pane={pane} view={view} />}
     {selected && selectedAnchor && !draft && view.context !== "play" && <Inspector key={selected.id} pane={pane} entity={selected} view={view} anchor={selectedAnchor} />}

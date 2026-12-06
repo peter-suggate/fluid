@@ -2684,6 +2684,10 @@ button.rail-cost-name:not(:disabled):hover, button.rail-cost-name[aria-expanded=
 .game-hud-status b { color: inherit; font: var(--text-tag); }
 .game-hud-eyebrow { color: var(--muted); font: var(--text-tag); letter-spacing: var(--track-wide); text-transform: uppercase; }
 .game-hud-card button kbd { margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: var(--radius-s); font: var(--text-micro); opacity: 0.75; }
+.game-hud-modes { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+.game-hud-card .game-hud-modes button { min-width: 0; padding: 4px 10px; color: var(--muted); font: var(--text-micro); }
+.game-hud-card .game-hud-modes button[aria-pressed="true"] { border-color: var(--accent-line); color: var(--accent); cursor: default; }
+.game-hud-card .game-hud-modes button kbd { margin: 0 5px 0 0; }
 .game-hud-card button.game-hud-leave { min-width: 0; padding: 2px 6px; border: none; background: none; color: var(--muted); font: var(--text-micro); text-decoration: underline; }
 /* What a click would do under the pointer (game.cursor): placed beside it every frame by the layer. */
 /* While a game owns the screen (its intro, play, pause and result), the editor's chrome steps aside; "Edit the scene"

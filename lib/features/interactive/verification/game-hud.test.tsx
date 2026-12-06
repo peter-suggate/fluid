@@ -8,7 +8,8 @@ import { interactionCatalog } from "../../../interaction/installed";
 import type { InteractionView, JsonValue } from "../../../interaction/contracts";
 import { GAME_HUD_REPRESENTATION, scoreFed } from "../../../games/kit/hud";
 import { gameScenes } from "../../../games/registry";
-import { GameHud, bestScoreKey, gameHudSource, readBest, recordBest } from "../game-hud";
+import { sceneModesFor } from "../../../core/scenes";
+import { GameHud, bestScoreKey, gameHudSource, readBest, recordBest, type GameHudKeys, type GameHudModes } from "../game-hud";
 import type { InteractionPane } from "../pane";
 
 const pane = { catalog: interactionCatalog } as unknown as InteractionPane;
@@ -24,7 +25,8 @@ function viewOf(prefix: string, overrides: Partial<InteractionView> = {}, hud?: 
   return { ...base, ...overrides,
     ...(hud === undefined ? {} : { publications: [{ entityId: source.entity.id, behaviorId: source.behavior.id, port: "hud", representation: GAME_HUD_REPRESENTATION, value: hud }] }) };
 }
-const draw = (view: InteractionView) => renderToStaticMarkup(createElement(GameHud, { pane, view }));
+const draw = (view: InteractionView, modes?: GameHudModes, keys?: { current: GameHudKeys | undefined }) =>
+  renderToStaticMarkup(createElement(GameHud, { pane, view, modes, keys }));
 
 test('a best score is a finished round above the last best, above zero, kept per scene and HUD entity', () => {
   const kept = new Map<string, string>();
@@ -95,4 +97,30 @@ test('the pause card offers Resume, Restart and Leave over a backdrop', () => {
   assert.match(paused, /Restart <kbd>R<\/kbd>/);
   assert.match(paused, /Leave the game to edit the scene/);
   assert.match(paused, /class="game-hud-backdrop"/);
+});
+
+test('a scene with modes lists them on every card, the open one marked; a number key on a card opens another', () => {
+  const opened: string[] = [];
+  const modes: GameHudModes = { current: 'canal-digger-1', modes: sceneModesFor('canal-digger-1')!.modes, open: id => { opened.push(id); } };
+  const keys: { current: GameHudKeys | undefined } = { current: undefined };
+  const intro = draw(viewOf('canal-digger'), modes, keys);
+  assert.match(intro, /role="group" aria-label="Game mode" data-testid="game-hud-modes"/);
+  assert.match(intro, /aria-pressed="true" data-testid="game-hud-mode-canal-digger-1"><kbd>1<\/kbd>First furrow/);
+  assert.match(intro, /aria-pressed="false" data-testid="game-hud-mode-canal-digger-2"><kbd>2<\/kbd>Wheel and walls/);
+  assert.match(intro, /data-testid="game-hud-mode-canal-digger-3"><kbd>3<\/kbd>Boat run/);
+  assert.equal(keys.current!('Digit1', false), false, 'the open mode is no key of the HUD');
+  assert.equal(keys.current!('Digit9', false), false, 'nor is a mode the scene lacks');
+  assert.equal(keys.current!('Digit3', true), true);
+  assert.deepEqual(opened, [], 'a held key opens nothing');
+  assert.equal(keys.current!('Numpad2', false), true);
+  assert.deepEqual(opened, ['canal-digger-2']);
+  const paused = draw(viewOf('canal-digger', { running: false }, { status: 'play', score: 5, objectives: [], canAdvance: false } as JsonValue), modes, keys);
+  assert.match(paused, /data-game-screen="paused"[\s\S]*data-testid="game-hud-modes"/);
+  assert.equal(keys.current!('Digit3', false), true);
+  assert.deepEqual(opened, ['canal-digger-2', 'canal-digger-3']);
+  const lost = draw(viewOf('canal-digger', { running: true }, { status: 'lost', score: 5, objectives: [], canAdvance: false } as JsonValue), modes, keys);
+  assert.match(lost, /data-testid="game-hud-result"[\s\S]*data-testid="game-hud-modes"/);
+  assert.equal(keys.current!('Digit2', false), true, 'a result card claims a mode key');
+  assert.deepEqual(opened, ['canal-digger-2', 'canal-digger-3'], 'but ignores it for its first second');
+  assert.doesNotMatch(draw(viewOf('dam-keeper')), /game-hud-modes/, 'a scene without modes lists none');
 });

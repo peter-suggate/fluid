@@ -7,14 +7,15 @@
  * objective's progress and any "game.status" lines) over a legend strip at the bottom; at the end, the message with
  * Again (and Next, when a next level is authored). Esc pauses into a card with Resume and Restart. Again and Next are
  * the round's game-scoped actions, pressed through the input router like any other action. Again and Restart revert
- * the scene and then play it straight away, without its intro card.
+ * the scene and then play it straight away, without its intro card. A scene with modes (a game's levels, SceneModes)
+ * lists them on every card, so a level is one click (or its number key) from any card, never a trip to the library.
  *
  * While the HUD is up the game owns the screen: the editor's chrome is hidden (`.game-hud-screen` in globals.css) and
  * a card's backdrop keeps clicks off the scene. "Edit the scene" on the intro and pause cards hands the screen back.
  * A round that is playing pauses when the window loses focus. A scored game keeps its best score in this browser.
  *
  * The keyboard follows the games' conventions (docs/plans/games/controls.md): Enter or Space plays, resumes or goes
- * on, R restarts from a card, Esc pauses (and resumes). A result card ignores keys for its first second, so a fire
+ * on, R restarts from a card, Esc pauses (and resumes), and 1-9 on a card open that mode. A result card ignores keys for its first second, so a fire
  * key still held from the last shot cannot skip it. The layer asks `keys` first and claims what it handles.
  * Nothing here names a game.
  */
@@ -26,6 +27,7 @@ import { useSession } from "../../core/session/session-context";
 import { ActivityIndicator } from "../../../components/ActivityIndicator";
 import { usePaneActivity } from "../../../components/pane-activity";
 import type { InteractionPane } from "./pane";
+import type { SceneMode } from "../../core/scene-modes";
 
 /** The behavior whose "game.hud" output this pane draws, if the scene is a game. */
 export function gameHudSource(pane: InteractionPane, view: InteractionView) {
@@ -34,6 +36,13 @@ export function gameHudSource(pane: InteractionPane, view: InteractionView) {
     if (plugin?.outputs?.some(port => port.representation === GAME_HUD_REPRESENTATION)) return { entity, behavior, plugin };
   }
   return undefined;
+}
+
+/** The modes of the scene the HUD is drawn in (a game's levels; SceneModes), the open one, and how to open another. */
+export interface GameHudModes {
+  readonly current: string;
+  readonly modes: readonly SceneMode[];
+  readonly open: (modeId: string) => void;
 }
 
 /** The layer's keyboard hook: handle a key for the HUD, returning whether it was the HUD's. */
@@ -101,6 +110,25 @@ export function Legend({ controls, className }: { controls: readonly GameControl
 /** The app's keys on a card: a row of their own under the game's. */
 const ROW_BREAK: GameControl = { keys: "", label: "", heading: true };
 
+/** The scene's modes on a card: numbered (their keys), the open one marked; choosing another opens it. */
+function ModePicker({ modes }: { modes: GameHudModes }) {
+  return <div className="game-hud-modes" role="group" aria-label="Game mode" data-testid="game-hud-modes">
+    {modes.modes.map((mode, i) => {
+      const current = mode.id === modes.current;
+      return <button key={mode.id} type="button" aria-pressed={current} data-testid={`game-hud-mode-${mode.id}`}
+        onClick={() => { if (!current) modes.open(mode.id); }}>
+        {i < 9 && <kbd>{i + 1}</kbd>}{mode.name}
+      </button>;
+    })}
+  </div>;
+}
+/** A card's number key as the mode it opens, if it names another mode. */
+const modeForKey = (modes: GameHudModes | undefined, code: string) => {
+  const digit = /^(?:Digit|Numpad)([1-9])$/.exec(code)?.[1];
+  const mode = digit ? modes?.modes[Number(digit) - 1] : undefined;
+  return mode && mode.id !== modes!.current ? mode : undefined;
+};
+
 /** What the scene is waiting on before it can be played: the pane's activity, else the host's reason. */
 function GameLoading({ readiness }: { readiness: InteractionView["readiness"] }) {
   const activity = usePaneActivity(useSession());
@@ -109,7 +137,7 @@ function GameLoading({ readiness }: { readiness: InteractionView["readiness"] })
   return <p className={`game-hud-wait${failed ? " is-failed" : ""}`} role="status">{readiness.reasons[0] ?? "Getting the scene ready…"}</p>;
 }
 
-export function GameHud({ pane, view, keys }: { pane: InteractionPane; view: InteractionView; keys?: MutableRefObject<GameHudKeys | undefined> }) {
+export function GameHud({ pane, view, keys, modes }: { pane: InteractionPane; view: InteractionView; keys?: MutableRefObject<GameHudKeys | undefined>; modes?: GameHudModes }) {
   const source = gameHudSource(pane, view);
   const sceneId = useSession().scene((scene) => scene.presetId);
   const release = useRef<(() => void) | undefined>(undefined);
@@ -182,16 +210,24 @@ export function GameHud({ pane, view, keys }: { pane: InteractionPane; view: Int
 
   if (keys) keys.current = !source ? undefined : (code, repeat) => {
     const confirm = code === "Enter" || code === "NumpadEnter" || code === "Space";
+    const mode = modeForKey(modes, code);
     if (left) return false;
-    if (intro) { if (!confirm) return false; if (!repeat) play(); return true; }
+    if (intro) {
+      if (!mode && !confirm) return false;
+      if (!repeat) { if (mode) modes!.open(mode.id); else play(); }
+      return true;
+    }
     if (paused) {
-      if (!confirm && code !== "Escape" && code !== "KeyR") return false;
-      if (!repeat) { if (code === "KeyR") void restart(); else play(); }
+      if (!mode && !confirm && code !== "Escape" && code !== "KeyR") return false;
+      if (!repeat) { if (mode) modes!.open(mode.id); else if (code === "KeyR") void restart(); else play(); }
       return true;
     }
     if (ended && view.running) {
-      if (!confirm && code !== "KeyR") return false;
-      if (!repeat && performance.now() - (resultAt.current ?? 0) >= RESULT_KEY_DELAY_MS) press(code !== "KeyR" && state!.canAdvance ? "next" : "restart");
+      if (!confirm && code !== "KeyR" && !mode) return false;
+      if (!repeat && performance.now() - (resultAt.current ?? 0) >= RESULT_KEY_DELAY_MS) {
+        if (mode) modes!.open(mode.id);
+        else press(code !== "KeyR" && state!.canAdvance ? "next" : "restart");
+      }
       return true;
     }
     if (view.running && code === "Escape") { if (!repeat) pause(); return true; }
@@ -210,6 +246,7 @@ export function GameHud({ pane, view, keys }: { pane: InteractionPane; view: Int
       <div className="game-hud-backdrop" aria-hidden />
       <div className="game-hud-card" role="dialog" aria-label={card.title} data-testid={paused ? "game-hud-paused" : "game-hud-card"}>
         {paused ? <><small className="game-hud-eyebrow">{card.title}</small><h2>Paused</h2></> : <h2>{card.title}</h2>}
+        {modes && <ModePicker modes={modes} />}
         {!paused && card.intro && <p>{card.intro}</p>}
         {legend("game-hud-legend")}
         {!paused && best?.value !== undefined && <p className="game-hud-best" data-testid="game-hud-best">Best: {best.value} points</p>}
@@ -258,6 +295,7 @@ export function GameHud({ pane, view, keys }: { pane: InteractionPane; view: Int
           <button type="button" className={state.canAdvance ? "" : "game-hud-play"} data-testid="game-hud-restart" onClick={() => press("restart")}>Again <kbd>{state.canAdvance ? "R" : "Enter"}</kbd></button>
           {state.canAdvance && <button type="button" className="game-hud-play" data-testid="game-hud-next" onClick={() => press("next")}>Next level <kbd>Enter</kbd></button>}
         </div>
+        {modes && <ModePicker modes={modes} />}
       </div>
     </>}
   </div>;

@@ -17,7 +17,7 @@ import {
   starterSceneCards,
   type SceneSection,
 } from "../lib/core/scene-cards";
-import type { SceneCard } from "../lib/core/scene-definition";
+import { sceneCardIsCurrent, type SceneCard } from "../lib/core/scene-definition";
 import {
   browserSceneAutosaveDatabase, readStoredSceneAutosave, sceneResume, withStoredSceneAutosave,
 } from "../lib/core/scene-autosave";
@@ -438,7 +438,7 @@ function RecentRow({ cards, activeId, open }: { cards: readonly SceneCard[]; act
             key={card.id}
             className="card recent-card"
             data-source={card.source}
-            data-active={card.id === activeId || undefined}
+            data-active={sceneCardIsCurrent(card, activeId) || undefined}
             data-testid={`recent-${card.id}`}
             onClick={() => open(card)}
           >
@@ -518,12 +518,12 @@ export function SceneLibrary() {
   const tile = (card: SceneCard): ReactNode => {
     const entry = savedByCardId.get(card.id);
     return entry === undefined
-      ? <SceneCardButton key={card.id} card={card} active={card.id === presetId} open={open} />
+      ? <SceneCardButton key={card.id} card={card} active={sceneCardIsCurrent(card, presetId)} open={open} />
       : <SavedSceneCard
           key={card.id}
           card={card}
           entry={entry}
-          active={card.id === presetId}
+          active={sceneCardIsCurrent(card, presetId)}
           open={open}
           edit={edit}
           setEdit={setEdit}

@@ -5,6 +5,7 @@ import { defaultCamera } from "./model";
 import type { EnvironmentId } from "./environments";
 import { environmentIds } from "./environments";
 import type { MethodProfile } from "./method-contract";
+import type { SceneModes } from "./scene-modes";
 import type { WidgetPlacementOverrides } from "../framework/widgets";
 import { sceneWithEnvironment } from "./scenery-presets";
 import { studioStageFits } from "./studio-stage-scene";
@@ -189,6 +190,8 @@ export interface SceneDefinition {
    */
   readonly preview?: () => SceneDescription;
   readonly variants?: Readonly<Record<string, SceneVariant>>;
+  /** The scene this definition is one mode of, and its other modes; see {@link SceneModes}. */
+  readonly modes?: SceneModes;
   /**
    * Asynchronous inputs `build` reads synchronously, such as a checksummed
    * source asset fetched over the network.
@@ -261,6 +264,14 @@ export function defineScene(definition: SceneDefinition): SceneDefinition {
   for (const [key, variant] of Object.entries(definition.variants ?? {})) {
     if (variant.id !== key) throw new Error(`Scene ${id} variant key ${key} differs from variant id ${variant.id}`);
     if (!variant.description.trim()) throw new Error(`Scene ${id} variant ${key} needs a description`);
+  }
+  if (definition.modes) {
+    const { modes } = definition;
+    if (!modes.id.trim() || !modes.name.trim() || !modes.blurb.trim()) throw new Error(`Scene ${id}: its modes need a scene id, name and blurb`);
+    if (modes.modes.length < 2) throw new Error(`Scene ${modes.id} needs at least two modes`);
+    if (new Set(modes.modes.map((mode) => mode.id)).size !== modes.modes.length) throw new Error(`Scene ${modes.id} lists a mode twice`);
+    if (modes.modes.some((mode) => !mode.name.trim())) throw new Error(`Scene ${modes.id}: every mode needs a name`);
+    if (!modes.modes.some((mode) => mode.id === id)) throw new Error(`Scene ${modes.id} does not list its mode ${id}`);
   }
   return deepFreeze(definition);
 }
@@ -551,6 +562,27 @@ export interface SceneCard {
   readonly prepared?: () => boolean;
   readonly attribution?: SceneAttribution;
   readonly status?: string;
+  /** A scene with modes: the mode ids it stands for, so it is the current card in any of them. */
+  readonly modeIds?: readonly string[];
+}
+
+/** Whether a card is the open scene: its own id, or one of its modes. */
+export function sceneCardIsCurrent(card: Pick<SceneCard, "id" | "modeIds">, presetId: string | undefined): boolean {
+  return presetId !== undefined && (card.id === presetId || card.modeIds?.includes(presetId) === true);
+}
+
+/**
+ * The library's cards for a catalog, in catalog order: one per scene, so the
+ * modes of a scene are one card (named for the scene, opening its first mode).
+ */
+export function sceneLibraryCards(definitions: readonly SceneDefinition[]): SceneCard[] {
+  return definitions.flatMap((definition): SceneCard[] => {
+    const { modes } = definition;
+    if (!modes) return [sceneCardForDefinition(definition)];
+    if (modes.modes[0]!.id !== definition.id) return [];
+    const ids = modes.modes.map((mode) => mode.id);
+    return [{ ...sceneCardForDefinition(definition), id: modes.id, name: modes.name, blurb: modes.blurb, modeIds: ids }];
+  });
 }
 
 export function sceneCardForDefinition(definition: SceneDefinition): SceneCard {

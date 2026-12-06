@@ -81,15 +81,16 @@ import { clothAnalyticCamera, clothAnalyticSceneDescription } from "../cloth/sce
 import {
   defineScene,
   presentationModeForScene,
-  sceneCardForDefinition,
   sceneDefinitionPrepared,
   sceneDocument,
+  sceneLibraryCards,
   type SceneCard,
   type SceneDefinition,
   type SceneLattice,
   type ScenePresentationMode,
   type SceneVariant,
 } from "./scene-definition";
+import { sceneModeErrors, type SceneModes } from "./scene-modes";
 
 const BRIDSON_2002_NAMES: Record<string, string> = {
   "bridson-2002-curtain": "Bridson 2002 \u00b7 Fig 1 curtain and ball",
@@ -2817,6 +2818,11 @@ export const SCENE_CATALOG: readonly SceneDefinition[] = Object.freeze([
   // Installed game bundles' scenes (lib/games/registry.ts), validated like every other definition.
   ...gameScenes.map(definition => defineScene(definition)),
 ]);
+{
+  // A scene's modes (a game's levels) must agree with the definitions that carry them; see SceneModes.
+  const errors = sceneModeErrors(SCENE_CATALOG);
+  if (errors.length) throw new Error(errors.join("; "));
+}
 
 /**
  * Lookup for an id the caller knows is authored here: an unknown id throws.
@@ -2842,9 +2848,14 @@ export function findSceneDefinition(id: string): SceneDefinition | undefined {
   return SCENE_CATALOG.find((definition) => definition.id === id);
 }
 
-/** Library cards for the authored catalog, in catalog order. */
+/** Library cards for the authored catalog, in catalog order: one per scene, a scene's modes included in its card. */
 export const sceneCatalogCards: readonly SceneCard[] =
-  Object.freeze(SCENE_CATALOG.map(sceneCardForDefinition));
+  Object.freeze(sceneLibraryCards(SCENE_CATALOG));
+
+/** The modes of the scene a document was opened from (a game's levels), when it has several. */
+export function sceneModesFor(presetId: string): SceneModes | undefined {
+  return findSceneDefinition(presetId)?.modes;
+}
 
 /**
  * The preset projection.

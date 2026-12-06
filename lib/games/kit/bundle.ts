@@ -14,7 +14,8 @@ export interface GameBundle {
   readonly entities: readonly EntityKindPlugin[];
   readonly behaviors: readonly BehaviorPlugin[];
   readonly runtimes: readonly PhysicsBehaviorFactory[];
-  /** Shelved under "Games" unless a definition names its own shelf. */
+  /** Shelved under "Games" unless a definition names its own shelf. A game with several levels authors them as one
+   * scene's modes (sceneWithModes, lib/core/scene-modes.ts), so the library shows the game as one card. */
   readonly scenes: readonly SceneDefinition[];
 }
 

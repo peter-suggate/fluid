@@ -18,6 +18,7 @@ shared pieces. `lib/games/kit/verification/controls.test.ts` checks every game s
 | Esc | Pause (Resume, Restart and Leave on the card); Esc again resumes | App |
 | Enter / Space on a card | Play, resume, or go to the next level | App |
 | R on a card | Restart | App |
+| 1–9 on a card | Open that level (a game with several levels) | App |
 
 - Games never bind the app's keys. `APP_KEYS` lists them: Q, E, R, Esc and Tab.
 - In a two-player game, each player's keys sit under one hand. Player 1 uses WASD and Space. Player 2 uses the arrows
@@ -39,6 +40,9 @@ While a game's HUD is up (its intro, play, pause and result), the game owns the 
   progress bar as the transport card) and its button reads Loading….
 - **Again** on the result card, and **Restart** on the pause card, revert the scene and play it straight away. The
   intro card does not show again. Next level opens the next scene at its own intro card.
+- A game with several levels is one scene with modes (`SceneModes`, `lib/core/scene-modes.ts`): the library shows one
+  card for it, opening level 1, and every card (intro, pause, result) lists the levels, the open one marked. Choosing
+  another, or pressing its number, opens it at its own intro card. Each level keeps its own scene id.
 - A round that is playing pauses when the window loses focus or the tab is hidden.
 - A game keeps score only when something in its document feeds the HUD source's `score` port. A duel decided by its
   outcome, such as Broadside, draws no points.
@@ -46,7 +50,7 @@ While a game's HUD is up (its intro, play, pause and result), the game owns the 
   "New best!" or the best so far.
 
 `lib/features/interactive/game-hud.tsx` draws all of this for any game. `lib/features/interactive/verification/game-hud.test.tsx`
-checks the cards, the backdrop, the loading state, the score rule and best scores.
+checks the cards, the backdrop, the loading state, the score rule, best scores and the level picker.
 
 ## The legend
 

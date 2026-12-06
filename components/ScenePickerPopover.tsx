@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cachedSceneCardGlyph, sceneCardGlyph, sceneCardPreview } from "../lib/core/scene-cards";
-import type { SceneCard } from "../lib/core/scene-definition";
+import { sceneCardIsCurrent, type SceneCard } from "../lib/core/scene-definition";
 import { browserSceneLibraryStorage } from "../lib/core/scene-library";
 import {
   readSceneRecents,
@@ -287,7 +287,7 @@ export function ScenePickerPopover({
                     card={card}
                     at={at}
                     active={at === active}
-                    current={card.id === currentId}
+                    current={sceneCardIsCurrent(card, currentId)}
                     query={query}
                     // Recent is the one shelf whose cards came from everywhere
                     // else, so it is the one place the shelf still has to be
