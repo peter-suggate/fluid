@@ -158,8 +158,7 @@ test("keys reach the ships: the router's samples hoist the sail a level per pres
 
 test("sails: each galleon's two courses are one cloth patch held by its own yards and sheets, clear of its masts", () => {
   const scene = createBroadsideScene(), g = galleon();
-  assert.equal(scene.cloth, undefined, "not attached until a document costs a few ms a step (index.ts)");
-  scene.cloth = broadsideSailDocuments(scene);
+  assert.deepEqual(scene.cloth, broadsideSailDocuments(scene), "the scene carries both galleons' sails (index.ts)");
   assert.ok(sceneClothCoupled(scene), "the sails run coupled to the world");
   assert.deepEqual(scene.cloth!.map(d => d.id), ["jackdaw-sails", "kestrel-sails"]);
   const { columns, rows } = SAIL_GRID, perSail = columns * rows;

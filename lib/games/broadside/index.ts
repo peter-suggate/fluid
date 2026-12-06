@@ -10,6 +10,7 @@ import type { SceneDescription } from "../../core/model";
 import { solidVoxelEditsForScene, solidVoxelShellForScene } from "../../core/scene-lattice";
 import { ARENA } from "./arena";
 import { applyBroadsideLook, broadsidePresentation } from "./look";
+import { broadsideSailDocuments } from "./sails";
 import { BROADSIDE_KEYS, GALLEON, cannonBehavior, cannonRuntime, galleonHeading, helmBehavior, helmRuntime, hullBehavior, hullRuntime, shipKind } from "./ship";
 
 export * from "./ship";
@@ -65,10 +66,10 @@ export function createBroadsideScene(): SceneDescription {
     durationS: 0, target: 0, win: "score", won: "Victory!", lost: "",
   });
   scene.interaction = gameDocument([round, ...ships], ports);
-  // The sails are not attached yet: each galleon's courses are one cloth document (sails.ts) costing about 8 ms a step
-  // today (2026-12-06: the played round's step p50 28.3 ms against 12.1 without them; lane N's fused round, a no-go in
-  // 38a5399a, was to cut it). Once a one-patch document costs a few ms, wire them with this one line:
-  //   scene.cloth = broadsideSailDocuments(scene);
+  // Each galleon's two courses are one cloth document (sails.ts), held by its yards and sheets. The pair runs as one
+  // batch and stops Newton within the f32 floor: about 5.6 ms of step (lane N 7a915fa3; the user accepted Broadside at
+  // about 27 fps with sails, 2026-12-07). They meet the other galleon through its C1 contact field (3cbad6c6).
+  scene.cloth = broadsideSailDocuments(scene);
   return scene;
 }
 

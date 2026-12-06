@@ -462,3 +462,26 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
     within 0.3 mm of the capped step, at a median of 3/2 Newton iterations.
   - The C1 field applies on HEAD but waits on coordinator rulings. Its patch brings a three-cut hull test into
     broadside.test.ts: shots over the rail keep the anchors, and the other ship's sails contact the cut hull.
+
+## 2026-12-07: sails attached (batching e749626a + C1 field 3cbad6c6 on HEAD)
+
+- `createBroadsideScene` sets `scene.cloth = broadsideSailDocuments(scene)`. Lane N's three-cut hull test passes
+  (`broadside.test.ts`: shots over Kestrel's rail keep every anchor, and Jackdaw's sails contact the cut hull).
+  Broadside tests 13/0, full unit run 2258 pass / 0 fail, types clean.
+- Whole frame in the app loop, measured once: lane G's harness (`game-play.mts`, `PIPELINE=1`), plan broadside,
+  900 ticks, timing mode, idle GPU before and after. Snapshots `fluid-scratch/games/broadside/sails-attach` (with
+  sails) and `sails-off` (3cbad6c6), the same harness and plan:
+
+  | | frame period p50 (p90) | advance p50 | particle peak | GPU memory peak (process tree) |
+  |---|---|---|---|---|
+  | no sails | 34.96 (37.79) ms | 33.06 ms | 30 767 | 3.13 GB |
+  | sails | **40.15 (43.35) ms**, 24.9 fps | 38.14 ms | 30 767 | 4.39 GB |
+
+  - The sails add 5.2 ms, as lane N priced (5.6 ms with the floor stop). The frame is 3 ms over the accepted ~37 ms
+    because the base frame on this 900-tick plan is 35.0 ms, not the 30.6 ms of lane N's run. The late part of the
+    round costs more: step 35 ms at tick 119, 39 ms at ticks 719-839.
+  - Pools are unchanged by the sails (the same peaks, inside the caps). No GPU errors, no FAIL. Both ships' courses
+    show in the final frame.
+  - GPU memory peak rises by 1.26 GB with the sails. That is much more than the 4.9 MB C1 field, so it is probably
+    the field's build at load or cloth scratch. Reported to lane N, not investigated here.
+  - Reported to the coordinator rather than cutting physics.
