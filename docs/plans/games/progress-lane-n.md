@@ -434,6 +434,62 @@ Condition 4: the reconciliation is (a) to (c) above.
   - Frame-contact stalls swing between 5 and 26 per 1000 steps.
   - Rulings needed: whether the hvv sphere halt blocks landing, and k·t². Then a full 162-gate rerun.
 
+**Coordinator rulings (2026-12-07), and what landed.**
+1. Floor stop opt-in: agreed. The default switches only after the full gate rerun.
+2. C1 field: landed in 3cbad6c6 at a 20 mm cell for the galleon (0.8 s build, raw |∇d| p10 0.88; the shortfall is in
+   gaps and creases finer than 20 mm).
+   - It's a strict improvement: every non-descent stall gone (8 to 0), exact against FD, faster (net cloth span
+     −0.62 ms), less memory (galleon 17.5 to 4.9 MB).
+   - **Open:** the 4 contact stalls left are entry-into-contact, which is the margin's job.
+   - **Follow-up:** move the field build off the load path (bake it with the asset, or build it in a worker before
+     the sails attach), then switch the galleon to 10 mm. Cuts stay analytic on top, so a baked field stays correct
+     after edits.
+   - Checks: unit 2905 / 0 fail. GPU check 15/15: cloth-batch-gpu (with the sampled duck sweeping a sail),
+     cloth-contact-field-gpu, cloth-external and the floor stop. Lane B has been told it's on HEAD with batching.
+3. OGC margin: doesn't land. The rotating-sphere gate halting at tick 46 with the margin compiled in but unused
+   shows that the certified OGC path breaks on a 1-ulp rounding change: a pre-existing robustness bug in the
+   guarantee, which outranks the margin.
+   - **Next:** find the comparison that flips, fix it exactly (a bound rounded conservatively, not a widened
+     tolerance), then re-test the margin on top.
+4. k·t² versus k: the margin must use literally the expression active OGC pairs already use in the same Newton
+   Hessian. If that's k·t², it's what was approved. This is being checked.
+5. The net's iteration cost: re-priced with C1 on HEAD (below).
+
+**The net re-priced with C1 (ruling 5).** One exclusive run, A B A B. A is 7a915fa3 (before C1), B is it plus C1
+(the landed 3cbad6c6). Script: `fluid-scratch/games/duck-net/net-c1-price.sh`; output: `net-c1-price.out`.
+
+Duck Net level 3 played round (net player, 960 x 540, pipelined, 300 ticks):
+
+| Run | Step p50 | Step p90 | Frame p50 | CPU p90 |
+| --- | ---: | ---: | ---: | ---: |
+| A1 | 48.09 ms | 55.73 | 53.07 | 7.38 (contended) |
+| B1 | 45.32 ms | 50.45 | 50.35 | 6.15 |
+| A2 | 43.86 ms | 48.19 | 46.97 | 2.13 |
+| B2 | 42.55 ms | 46.72 | 45.58 | 2.06 |
+
+- The clean pair (A2, B2): step −1.3 ms, frame −1.4 ms (21.3 to 21.9 fps). The first pair says −2.8 ms, but its A
+  run was CPU-contended.
+
+Net probe, cloth stage timing (serialised, so it's for shares between stages, not wall time), 90 steps, median span:
+
+| Run | Span | Detect | Assemble | PCG | Line search | PCG iterations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 / A2 | 9.57 / 9.18 | 2.49 / 2.16 | 0.85 / 0.72 | 3.34 / 3.28 | 0.46 / 0.39 | 160 |
+| B1 / B2 | 9.04 / 9.11 | 2.23 / 2.16 | 0.79 / 0.66 | 3.08 / 3.08 | 0.39 / 0.39 | 160 |
+
+- What the iterations cost: the net still runs every step to its caps, 4 Newton x 40 PCG = 160 PCG iterations,
+  with C1 as without. PCG is about 3.1 ms of the step's cloth work, and assembly plus line search about 1 ms more.
+- C1 cheapens each iteration (one tricubic read against a trilinear read plus a 6-tap gradient), but it doesn't
+  remove iterations. The probe's billows test fails in all four runs, as known at 90 steps (the shortened run).
+- Why the count doesn't drop: at these caps the net reaches the floor on 0 of 136 steps, so the floor stop saves
+  nothing, and the net keeps 'tolerance'. In the C1 agent's runs, reaching the floor took 30 Newton x 400 PCG and
+  got 119 of 136 steps.
+- What does bound the count: the 4 entry-into-contact stalls (the margin's case, now behind the OGC robustness fix),
+  the 5 trust-region rejections near the f32 floor, and the coupling term (about 2.3 ms of the 3.1 ms of PCG, see the
+  resume list).
+- Next lever: after the OGC fix and the margin, measure how many Newton iterations the net actually needs to reach
+  the floor, then set its caps from that measured peak rather than 4 x 40.
+
 ## Answers to the scenes agent
 
 - Request 2 (voxel-collision prefix): supported.
