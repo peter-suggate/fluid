@@ -321,6 +321,19 @@ fn sampledSurfaceOccludes(o:vec3f,d:vec3f,bodyIndex:u32,tMin:f32,tMax:f32)->bool
  if(span.a>=tMin&&span.c<tMax){return true;}
  let t=sampledRasterRefine(v,o,d,span);return t>tMin&&t<tMax;
 }
+/**
+ * Whether the segment o+d*t, lo<=t<=hi, may touch an occupied brick: every brick in the padded box of its end points is
+ * read from the index (at most 64; a larger box answers true). False proves that sampledSurfaceHit's distance, for any
+ * maxT, is not in [lo,hi]: the march reports a hit only at a point whose distance is <= 0, an empty brick reads +band
+ * and the cuts only raise the distance, so the reported point lies in an occupied brick.
+ */
+fn sampledRasterSegmentMayHit(o:vec3f,d:vec3f,bodyIndex:u32,lo:f32,hi:f32)->bool{
+ let v=sampledRasterVolume(bodyIndex);let s=1.0/(8.0*v.cell);let a=(o+d*lo-v.origin)*s;let b=(o+d*hi-v.origin)*s;
+ let low=clamp(vec3i(floor(min(a,b)-vec3f(1e-3))),vec3i(0),v.dims-vec3i(1));let high=clamp(vec3i(floor(max(a,b)+vec3f(1e-3))),vec3i(0),v.dims-vec3i(1));
+ let n=high-low+vec3i(1);if(n.x*n.y*n.z>64){return true;}
+ for(var z=low.z;z<=high.z;z++){for(var y=low.y;y<=high.y;y++){for(var x=low.x;x<=high.x;x++){if(sampledRasterBrick(v,vec3i(x,y,z)).x>=0.0){return true;}}}}
+ return false;
+}
 fn rigidSurfaceCutCount(bodyIndex:u32)->u32{return u32(textureLoad(rigidSurfaceCuts,vec2i(i32(bodyIndex),0),0).y);}
 // A sphere is the rounded plate with no core (the rectangle shrinks to its
 // centre), so a sphere with local cuts takes the same exact patches and cut

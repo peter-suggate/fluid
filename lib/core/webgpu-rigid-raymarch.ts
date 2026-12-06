@@ -75,6 +75,17 @@ fn bodyRigidHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->RigidHit{return b
 fn pickNearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidPick{var best=RigidPick(min(tMax,1e20),vec3f(0,1,0),0u);var found=false;for(var i=0u;i<${GPU_RIGID_BODY_CAPACITY}u;i+=1u){if(i>=u32(round(u.options.z))){break;}let hit=bodyRigidHitBefore(ro,rd,bodies[i],i,best.t);if(hit.t<best.t){best=RigidPick(hit.t,hit.n,i);found=true;}}if(!found){return RigidPick(1e20,vec3f(0,1,0),0u);}return best;}
 fn pickNearestRigid(ro:vec3f,rd:vec3f)->RigidPick{return pickNearestRigidBefore(ro,rd,1e20);}
 fn nearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidHit{let pick=pickNearestRigidBefore(ro,rd,tMax);return RigidHit(pick.t,pick.n);}
+/**
+ * False proves that nearestRigidBefore(ro,rd,tMax).t, for any tMax, does not lie in [lo,hi]: no body's own hit does.
+ * A sampled volume answers from its brick index alone (sampledRasterSegmentMayHit), so a ray whose window crosses no
+ * occupied brick skips the march; every other shape is closed form and is tested exactly. True means "march".
+ */
+fn rigidHitMayLieWithin(ro:vec3f,rd:vec3f,lo:f32,hi:f32)->bool{
+  for(var i=0u;i<${GPU_RIGID_BODY_CAPACITY}u;i+=1u){if(i>=u32(round(u.options.z))){break;}let body=bodies[i];if(body.colorSelected.w<0.0){continue;}
+    if(i32(round(body.halfSizeShape.w))==${SAMPLED_VOLUME_RENDER_TAG}){if(sampledRasterSegmentMayHit(qinv(body.orientation,ro-body.positionRadius.xyz),qinv(body.orientation,rd),i,max(lo,0.0),hi)){return true;}}
+    else{let t=bodyRigidHitBefore(ro,rd,body,i,1e20).t;if(t>=lo&&t<=hi){return true;}}}
+  return false;
+}
 fn nearestRigid(ro:vec3f,rd:vec3f)->RigidHit{return nearestRigidBefore(ro,rd,1e20);}
 `; }
 export const rigidBodyRaymarchShaderLibrary = rigidBodyRaymarchWGSL();

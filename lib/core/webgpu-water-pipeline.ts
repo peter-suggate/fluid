@@ -3051,8 +3051,11 @@ fn finishAerated(color:vec3f,ndc:vec2f)->vec4f{return finish(aerated(color,ndc),
   // so skip the rigid march that only decides between them.
   if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth-1.4*cellSize){return finishAerated(scene.rgb,ndc);}
   // The body along the camera ray matters only within the contact band of the
-  // water front, so it is traced no further than that.
-  var rigidFront=RigidHit(1e20,vec3f(0,1,0));if(u.gridInfo.w>.5){rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}
+  // water front, so it is traced no further than that. Its hit is used only when
+  // it lies in that band, so a band that no body can hit (rigidHitMayLieWithin,
+  // padded past the band test's rounding) skips the march with the same answer.
+  var rigidFront=RigidHit(1e20,vec3f(0,1,0));let bandPad=1e-3*contactBand+4e-7*abs(frontDepth);
+  if(u.gridInfo.w>.5&&rigidHitMayLieWithin(ro,rd,frontDepth-contactBand-bandPad,frontDepth+contactBand+bandPad)){rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}
   if(u.gridInfo.w>.5&&rigidFront.t<1e19&&abs(rigidFront.t-frontDepth)<=contactBand){let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){front=vec4f(contact.point,1);frontDepth=dot(contact.point-ro,rd);n=contact.normal;}if(rigidFront.t<=frontDepth+max(3e-4,.03*cellSize)){return finishAerated(scene.rgb,ndc);}}
   if(resolvedDrySceneDepth(scene.a)+depthEpsilon<frontDepth){return finishAerated(scene.rgb,ndc);}
   if(dot(n,rd)>0.0){n=-n;}let etaIn=1.0/waterIndexOfRefraction();var inside=refract(rd,n,etaIn);if(length(inside)<1e-5){inside=reflect(rd,n);}

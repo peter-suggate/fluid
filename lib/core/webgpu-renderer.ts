@@ -131,6 +131,7 @@ import {
   RENDER_FRAME_STAGE_PLUGINS,
   type RenderFrameStageId,
 } from "./render-frame-stages";
+import { splitSubmitEncoder } from "./split-submit-encoder";
 import type { ResourcePluginDefinition } from "./resource-readiness";
 import {
   gpuCompilationManagerFor,
@@ -909,6 +910,12 @@ export class FluidLabRenderer {
   private upscaleBindGroup?: GPUBindGroup;
   private filteredPresentation?: { texture: GPUTexture; view: GPUTextureView; bindings: GPUBindGroup };
   private waterPipeline?: RasterWaterPipeline;
+  /**
+   * Seams after which the frame's commands so far are submitted, so the GPU starts them while the CPU still records
+   * and encodes the rest. The queue runs the same commands in the same order either way. Empty submits the frame
+   * whole. A traced frame is always submitted whole.
+   */
+  frameSubmitSeams: ReadonlySet<RenderFrameStageId> = new Set<RenderFrameStageId>(["surface-extraction", "surface-mesh-draw", "deferred-lighting"]);
   private svoDryScenePipeline?: SparseVoxelDrySceneRenderer;
   private clothSurfaceRenderer?: ClothSurfaceRenderer;
   private clothPresentationKey = "";
@@ -3276,7 +3283,8 @@ export class FluidLabRenderer {
         presentationContext,
       )
       : undefined;
-    const rawEncoder = this.device.createCommandEncoder({ label: "Fluid Lab frame" });
+    const frameSubmits = presentationTrace || !this.frameSubmitSeams.size ? undefined : splitSubmitEncoder(this.device, "Fluid Lab frame");
+    const rawEncoder = frameSubmits?.encoder ?? this.device.createCommandEncoder({ label: "Fluid Lab frame" });
     const encoder = presentationTrace?.instrument(rawEncoder) ?? rawEncoder;
     // Every path names its own stages now. The six-phase partition that used to
     // stand in for the non-SVO frame named stages *by position*, so a frame
@@ -3293,6 +3301,7 @@ export class FluidLabRenderer {
     const closeStage = (stage: RenderFrameStageId) => {
       const phase = RENDER_FRAME_STAGE_PLUGINS[stage].phase;
       presentationTrace?.completePhase(phase);
+      if (frameSubmits && this.frameSubmitSeams.has(stage)) frameSubmits.submitSoFar();
     };
     // Incremental voxelization: the only work in the frame that changes the
     // structure everything below marches. Withholding it freezes the world at
