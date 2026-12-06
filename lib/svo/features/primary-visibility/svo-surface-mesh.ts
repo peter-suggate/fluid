@@ -323,10 +323,11 @@ export const SVO_SURFACE_MESH_STACK_WORDS = SVO_SURFACE_MESH_CLASS_STACK_CAPACIT
 /** Words of the work buffer before the per-leaf table: the dirty box records and the class free stacks. */
 export const SVO_SURFACE_MESH_WORK_TABLE_OFFSET_WORDS = SVO_SURFACE_MESH_WORK_STACK_OFFSET_WORDS
   + SVO_SURFACE_MESH_CLASS_COUNT * SVO_SURFACE_MESH_STACK_WORDS;
-/** Work buffer size for `leafCapacity` slots: boxes, free stacks, range table, scratch, worklist. */
+/** Work buffer size for `leafCapacity` slots: boxes, free stacks, range table, scratch, worklist, job mask. */
 export function surfaceMeshWorkBytes(leafCapacity: number): number {
   const slots = Math.max(1, Math.floor(leafCapacity));
-  return (SVO_SURFACE_MESH_WORK_TABLE_OFFSET_WORDS + slots * (SVO_SURFACE_MESH_TABLE_WORDS + SVO_SURFACE_MESH_SCRATCH_WORDS + 1)) * 4;
+  return (SVO_SURFACE_MESH_WORK_TABLE_OFFSET_WORDS + slots * (SVO_SURFACE_MESH_TABLE_WORDS + SVO_SURFACE_MESH_SCRATCH_WORDS + 1)
+    + SVO_SURFACE_MESH_JOB_MASK_WORDS) * 4;
 }
 
 /**
@@ -347,6 +348,14 @@ export const SVO_SURFACE_MESH_BUILD_BRICKS_DRAWN_MAXIMUM = 2048;
  * scene that trace outweighs the extraction, so the build races to finish.
  */
 export const SVO_SURFACE_MESH_BUILD_BRICKS_UNDRAWN_MAXIMUM = 16384;
+/**
+ * Words of the job mask after the worklist: a bit for each (brick, job) pair
+ * of a batch, set by the count phase where the job produced a face, so the
+ * emit phase extracts those alone. A dirty brick's faces lie in a few of its
+ * 512 dual cells. Sized for the largest batch of 8-cell dual marching cubes
+ * bricks; a job past it is always extracted.
+ */
+export const SVO_SURFACE_MESH_JOB_MASK_WORDS = SVO_SURFACE_MESH_BUILD_BRICKS_UNDRAWN_MAXIMUM * surfaceMeshJobsPerBrick(8, true) / 32;
 
 /**
  * Bricks to extract in the presentation after `pendingPresentations`
@@ -554,6 +563,7 @@ const MESH_CLAIM_WORD:u32=8u;
 const MESH_CLAIM_TOUCHING:u32=1u;
 const MESH_CLAIM_DIRTY:u32=2u;
 const MESH_NO_ENTRY:u32=0xffffffffu;
+const MESH_JOB_MASK_WORDS:u32=${SVO_SURFACE_MESH_JOB_MASK_WORDS}u;
 
 fn meshQuadFace(word:u32)->u32{return word&7u;}
 fn meshQuadLevel(word:u32)->u32{return (word>>3u)&7u;}
@@ -582,6 +592,20 @@ fn meshTableAt(leaf:u32)->u32{return MESH_TABLE_OFFSET+leaf*${SVO_SURFACE_MESH_T
 fn meshEntrySlot(entry:u32)->u32{return entry%max(meshLeafCapacity(),1u);}
 fn meshScratchAt(slot:u32)->u32{return MESH_TABLE_OFFSET+meshLeafCapacity()*${SVO_SURFACE_MESH_TABLE_WORDS}u+slot*${SVO_SURFACE_MESH_SCRATCH_WORDS}u;}
 fn meshListAt(slot:u32)->u32{return MESH_TABLE_OFFSET+meshLeafCapacity()*${SVO_SURFACE_MESH_TABLE_WORDS + SVO_SURFACE_MESH_SCRATCH_WORDS}u+slot;}
+fn meshJobMaskAt(job:u32)->u32{return MESH_TABLE_OFFSET+meshLeafCapacity()*${SVO_SURFACE_MESH_TABLE_WORDS + SVO_SURFACE_MESH_SCRATCH_WORDS + 1}u+job/32u;}
+// The count phase marks each job of the batch that produced a face; the emit
+// phase extracts only marked jobs and clears their marks. An unmarked job is
+// one the count saw produce nothing, and the two phases traverse the same
+// voxels. A mark a batch leaves when it never reaches emit, as on overflow,
+// only costs a later batch that job's extraction. A job past the mask is
+// always extracted.
+fn meshJobMark(job:u32){if(job/32u<MESH_JOB_MASK_WORDS){atomicOr(&meshWork[meshJobMaskAt(job)],1u<<(job%32u));}}
+fn meshJobTake(job:u32)->bool{
+  if(job/32u>=MESH_JOB_MASK_WORDS){return true;}
+  let at=meshJobMaskAt(job);let bit=1u<<(job%32u);
+  if((atomicLoad(&meshWork[at])&bit)==0u){return false;}
+  atomicAnd(&meshWork[at],~bit);return true;
+}
 fn meshStackAt(rangeClass:u32)->u32{return MESH_STACK_OFFSET+rangeClass*MESH_STACK_WORDS;}
 fn meshDrawnQuad(index:u32)->SurfaceQuad{return meshQuads[index];}
 
@@ -1123,7 +1147,7 @@ fn surfaceMeshCount(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgro
     meshExtractJob(leaf,job%jobsPerBrick);
     // Every face of this job shares one brick counter. Accumulate privately
     // rather than contending on it once per quad or dual-grid triangle.
-    if(meshJobCount!=0u){atomicAdd(&meshWork[meshScratchAt(slot)],meshJobCount);}
+    if(meshJobCount!=0u){atomicAdd(&meshWork[meshScratchAt(slot)],meshJobCount);meshJobMark(job);}
   }
 }
 // Allocate phase, one thread per batch brick: reserve the brick's new range
@@ -1183,7 +1207,11 @@ fn surfaceMeshEmit(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgrou
   let dead=SurfaceQuad(vec3u(0u),0u,vec3u(0u),0u);
   let length=arrayLength(&meshArena);
   for(var job=id.x;job<jobs;job+=threads){
-    let slot=meshEntrySlot(begin+job/jobsPerBrick);let local=job%jobsPerBrick;
+    // Only a job the count saw produce a face extracts again; each brick's
+    // first job also settles its range.
+    let local=job%jobsPerBrick;let marked=meshJobTake(job);
+    if(!marked&&local!=0u){continue;}
+    let slot=meshEntrySlot(begin+job/jobsPerBrick);
     let leaf=atomicLoad(&meshWork[meshListAt(slot)]);
     let table=meshTableAt(leaf);let scratch=meshScratchAt(slot);
     let oldBase=atomicLoad(&meshWork[scratch+2u]);
@@ -1202,7 +1230,7 @@ fn surfaceMeshEmit(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgrou
       let capacity=max(meshClassCapacity(rangeClass),select(0u,oldCount,oldClass==rangeClass));
       for(var i=count;i<capacity;i+=1u){if(base+i<length){meshArena[base+i]=dead;}}
     }
-    if(!meshLeafCurrent(leaf)){continue;}
+    if(!marked||!meshLeafCurrent(leaf)){continue;}
     meshPhase=1u;meshEntry=slot;
     meshEmitBase=base;meshEmitCount=count;
     meshExtractJob(leaf,local);
