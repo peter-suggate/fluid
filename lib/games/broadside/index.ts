@@ -11,7 +11,7 @@ import { solidVoxelEditsForScene, solidVoxelShellForScene } from "../../core/sce
 import { ARENA } from "./arena";
 import { applyBroadsideLook, broadsidePresentation } from "./look";
 import { broadsideSailDocuments } from "./sails";
-import { BROADSIDE_KEYS, GALLEON, cannonBehavior, cannonRuntime, galleonHeading, helmBehavior, helmRuntime, hullBehavior, hullRuntime, shipKind } from "./ship";
+import { BROADSIDE_KEYS, GALLEON, cannonBehavior, cannonRuntime, galleonHeading, helmBehavior, helmRuntime, hullBehavior, hullRuntime, shipKind, struckPort } from "./ship";
 
 export * from "./ship";
 export { ARENA } from "./arena";
@@ -65,7 +65,10 @@ export function createBroadsideScene(): SceneDescription {
     controls: `#Player 1 · Jackdaw | ${BROADSIDE_KEYS[1].legend} | #Player 2 · Kestrel | ${BROADSIDE_KEYS[2].legend}`,
     durationS: 0, target: 0, win: "score", won: "Victory!", lost: "",
   });
-  scene.interaction = gameDocument([round, ...ships], ports);
+  // Each hull's strike reaches both ships' helms and guns (play stops) and the other ship's hull (it can no longer lose).
+  const struck = ships.flatMap(from => ships.flatMap(to => ["helm", "cannon", "hull"].filter(behavior => behavior !== "hull" || to.id !== from.id)
+    .map(behavior => ({ id: `${from.id}.hull.struck.${to.id}.${behavior}`, source: { entity: from.id, behavior: "hull", port: struckPort.id }, target: { entity: to.id, behavior, port: struckPort.id } }))));
+  scene.interaction = gameDocument([round, ...ships], ports, struck);
   // Each galleon's two courses are one cloth document (sails.ts), held by its yards and sheets. The pair runs as one
   // batch and stops Newton within the f32 floor: about 5.6 ms of step (lane N 7a915fa3; the user accepted Broadside at
   // about 27 fps with sails, 2026-12-07). They meet the other galleon through its C1 contact field (3cbad6c6).

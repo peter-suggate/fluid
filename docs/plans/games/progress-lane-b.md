@@ -543,5 +543,38 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
     crossed by the first few centimetres of settling.
   - So the round ends reliably but before the ship visibly sinks. Holding the state longer (WATERLOGGED_S, now 1 s)
     or a lower deck band would show more of the sinking. That is a design call, put to the coordinator.
-- Seen in the final frame, Codex's: Jackdaw's lane passes under the wooden pier at the left (x about 3, z about -2),
-  and its masts show through the planks.
+- Seen in the final frame, Codex's: Kestrel's lane passes under the wooden pier at the near left (x about -3.15,
+  z about +2.0, projected through `cove.camera`), and its masts show through the planks.
+
+## 2026-12-07: STOP. rc 78 on the "show the sinking" played round. All lane B GPU work stopped; never rerun it.
+
+- Run: `fluid-scratch/games/broadside/sink-show.sh`, snapshot `sink-show` = 77bca73b + ship.ts/index.ts/test (held
+  loss), check mode, plan broadside, 1800 ticks, snapshots at ticks 560/660/760/860. It exited **rc 78** (the runner's
+  silent-abort guard) at tick 934, during the coordinator's disk-full (ENOSPC) pause. Its figures are not a result.
+  - For the record only (invalid run): Jackdaw struck waterlogged, and the round ended at tick 843 with "Jackdaw is
+    waterlogged and strikes her colours. Player 2 wins the broadside!" Jackdaw ended at y 0.448 against its rest of
+    0.896.
+- Per the lane brief, lane B runs no more GPU work until the coordinator or the user clears it. The held-loss code
+  and its regression (CPU) are uncommitted in the working tree, waiting on that and on disk space.
+
+## 2026-12-07: decided by the user, "show the sinking" (coordinator)
+
+- The loss rule is unchanged. A ship strikes when it founders, capsizes or is waterlogged (deck within 0.12 m and a
+  half-full hold for 1 s), and the strike decides the loser at once.
+- New: the round's end, result screen and reset wait until the struck ship founders (deck past the founder line, or
+  capsized) or `SINK_HOLD_S` = 7.2 s passes. 7.2 s is the probe's breach-to-founder time, and a ship strikes no earlier
+  than its breach.
+- During the hold, play stops: the hull emits `struck` (`{ entity, at_s, freeboard_m, message }`), wired to both ships'
+  helms and cannons and to the other hull. The helms furl and the guns fall silent. If both ships strike on one tick,
+  the lower deck loses (then the entity id, so both hulls agree).
+  - A ship that strikes already foundered or capsized ends the round on the next tick, which leaves one tick for a
+    tie.
+- Regression: `broadside.test.ts` "the loss: decided when a ship strikes, play stops, the round ends when it founders
+  or after SINK_HOLD_S, then resets". It covers the wiring, the strike at WATERLOGGED_S, the outcome at the cap or at
+  the founder (with the message decided at the strike), the tie, the furled helm and silent guns, and the round's
+  revert on Restart.
+- Requests for Codex in progress-scenes.md: a framing that keeps the sinking ship in view (the camera is fixed), and
+  Kestrel's masts through the pier.
+- The rc 78 above: the coordinator found no GPU restart, timeout or hang in the system log for the last 3 hours, put
+  it down to the disk filling, and cleared GPU work again (2026-12-07). The mid-sink round is rerun once at their
+  request.

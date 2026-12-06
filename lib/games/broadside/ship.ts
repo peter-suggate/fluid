@@ -10,8 +10,10 @@
  *   so a full sail heels it; the rudder turns it with a lift that grows with the square of the speed through the water.
  * - `broadside.cannon`: a broadside from the side facing the enemy. Each gun's shot flies through the `body-cut` host
  *   capability, which opens a local cut where it lands on a hull.
- * - `broadside.hull`: the hold's water (a `fluid-volume` probe) on the HUD, and the round's outcome when the ship
+ * - `broadside.hull`: the hold's water (a `fluid-volume` probe) on the HUD, and the ship's loss. A ship strikes when it
  *   founders (deck under), capsizes, or is waterlogged (half-full hold, deck within `waterlogged_m` of the sea, for 1 s).
+ *   That decides the loser at once and stops play (`struck`). The round's outcome waits until the struck ship founders
+ *   or SINK_HOLD_S passes, so the sinking is shown.
  *
  * Keys are plugin configuration (BROADSIDE_KEYS): two players on one keyboard, every action game-scoped, and each ship
  * obeys its own player's actions.
@@ -137,20 +139,25 @@ function cannonActionsFor(p: BroadsidePlayer): ActionDefinition[] {
   return [{ id: `p${p}-fire`, label: `Player ${p} fire`, kind: "button", scope: "game", bindings: [k.fire, ...k.fireAlso].map(code => ({ device: "keyboard" as const, code, value: true })) }];
 }
 const phaseInput = { ...roundPorts.phase };
+/** A ship has struck (its loss rule tripped): `{ entity, at_s, freeboard_m, message }` from its hull to both ships'
+ * helms, cannons and hulls. Play stops at once: both helms furl and both guns fall silent while the loser sinks. The
+ * round's end waits on the loser's hull (hullRuntime). */
+export const STRUCK_REPRESENTATION = "broadside.struck";
+export const struckPort = { id: "struck", representation: STRUCK_REPRESENTATION, lifetime: "frame" as const };
 /** The sail setting and the guns' reload, as a line on the HUD beside the ship's name. */
 const statusOutput = { id: "status", representation: STATUS_REPRESENTATION, lifetime: "frame" as const };
 
 export const helmBehavior: BehaviorPlugin = {
   id: HELM_BEHAVIOR, schema, editor: gameEditor("Helm", "Broadside", 0, schema, rules), requiresHost: ["box3d"],
-  phases: [{ phase: "intent" }], inputs: [phaseInput], outputs: [statusOutput], actions: [...helmActionsFor(1), ...helmActionsFor(2)],
+  phases: [{ phase: "intent" }], inputs: [phaseInput, struckPort], outputs: [statusOutput], actions: [...helmActionsFor(1), ...helmActionsFor(2)],
 };
 export const cannonBehavior: BehaviorPlugin = {
   id: CANNON_BEHAVIOR, schema, editor: gameEditor("Cannons", "Broadside", 1, schema, rules), requiresHost: ["box3d", BODY_CUT_CAPABILITY],
-  phases: [{ phase: "intent" }], inputs: [phaseInput], outputs: [statusOutput], actions: [...cannonActionsFor(1), ...cannonActionsFor(2)],
+  phases: [{ phase: "intent" }], inputs: [phaseInput, struckPort], outputs: [statusOutput], actions: [...cannonActionsFor(1), ...cannonActionsFor(2)],
 };
 export const hullBehavior: BehaviorPlugin = {
   id: HULL_BEHAVIOR, schema, editor: gameEditor("Hull", "Broadside", 2, schema, rules), requiresHost: ["box3d", FLUID_VOLUME_CAPABILITY],
-  phases: [{ phase: "before-physics" }, { phase: "after-physics" }], outputs: [roundPorts.objective, roundPorts.outcome],
+  phases: [{ phase: "before-physics" }, { phase: "after-physics" }], inputs: [struckPort], outputs: [roundPorts.objective, roundPorts.outcome, struckPort],
 };
 export const shipKind: EntityKindPlugin = {
   id: SHIP_KIND, schema, editor: gameEditor("Ship", "Broadside", 0, schema, rules),
@@ -175,7 +182,10 @@ const axis = (ctx: BehaviorTickContext, id: string) => {
 };
 const pressedNow = (ctx: BehaviorTickContext, id: string) => ctx.input.actions.some(a => a.entityId === ctx.entity.id && a.behaviorId === ctx.behavior.id && a.actionId === id && a.edge === "pressed");
 const roundPhase = (ctx: BehaviorTickContext, phase: { value: string }) => {
-  for (const e of ctx.events) if (e.target.port === "phase" && typeof e.value === "string") phase.value = e.value;
+  for (const e of ctx.events) {
+    if (e.target.port === "phase" && typeof e.value === "string") phase.value = e.value;
+    else if (e.target.port === struckPort.id && phase.value === "play") phase.value = "struck";
+  }
 };
 
 /** Sail settings: furled, half, full (a fraction of sailForce_N). */
@@ -271,6 +281,11 @@ export function waterlogged(pose: { position_m: Vec3; orientation: Quaternion },
   return holdFraction >= 0.5 && deckFreeboard(pose, waterline_m) < waterlogged_m;
 }
 export const WATERLOGGED_S = 1;
+/** The longest the round's end waits on a struck ship to founder (user, 2026-12-07: "show the sinking"). It is the
+ * probe's breach-to-founder time: the holed galleon crosses the founder line 7.0-7.2 s after the breach
+ * (galleon-flood.test.ts, 1.25 m tank). A ship strikes no earlier than its breach, so one that sinks like the probe's
+ * founders within the hold. A ship that hangs waterlogged, short of foundering, ends the round at the cap. */
+export const SINK_HOLD_S = 7.2;
 /** The round's message for a lost ship, and who wins it. */
 export function lossMessage(name: string, loss: "founders" | "capsizes" | "waterlogged", player: BroadsidePlayer): string {
   const what = loss === "waterlogged" ? "is waterlogged and strikes her colours" : loss;
@@ -280,7 +295,10 @@ export function lossMessage(name: string, loss: "founders" | "capsizes" | "water
 export const hullRuntime: PhysicsBehaviorFactory = {
   type: HULL_BEHAVIOR,
   create: () => {
-    let wait = 0, reported = -1, sunk = false, holdFraction = 0, logged = 0;
+    let wait = 0, reported = -1, holdFraction = 0, logged = 0, clock = 0, ended = false, beaten = false;
+    // This ship's strike: decided when its rule trips, announced at once, and handed to the round when it founders or
+    // SINK_HOLD_S has passed. `beaten`: the other ship struck first, so this one only sails on to the end.
+    let struck: { at_s: number; freeboard_m: number; message: string } | undefined;
     const holdBox = galleonHold(), hold = holdBox.halfExtents_m, capacity_L = Math.round(8 * hold.x * hold.y * hold.z * 1000);
     return { tick: (phase, ctx) => {
       const b = body(ctx); if (!b) return;
@@ -303,12 +321,28 @@ export const hullRuntime: PhysicsBehaviorFactory = {
         const litres = Math.min(capacity_L, Math.round(measured * 1000 / 50) * 50);
         if (litres !== reported) { reported = litres; ctx.emit("objective", { id: ctx.entity.id, label: `${name} hold`, value: litres, target: capacity_L, unit: "L", done: false }); }
       }
-      if (sunk) return;
-      const sea = num(c, "waterline_m"), up = rotate(b.transform.orientation, { x: 0, y: 1, z: 0 });
-      logged = waterlogged(b.transform, sea, num(c, "waterlogged_m"), holdFraction) ? logged + ctx.dt_s : 0;
-      const loss = foundered(b.transform, sea, num(c, "capsize_deg")) ? (up.y < Math.cos(num(c, "capsize_deg") * Math.PI / 180) ? "capsizes" : "founders")
-        : logged >= WATERLOGGED_S ? "waterlogged" : undefined;
-      if (loss) { sunk = true; ctx.emit("outcome", { result: "won", message: lossMessage(name, loss, player(ctx)) }); }
+      clock += ctx.dt_s;
+      if (ended || beaten) return;
+      const sea = num(c, "waterline_m"), capsize = num(c, "capsize_deg"), up = rotate(b.transform.orientation, { x: 0, y: 1, z: 0 });
+      // The other ship's strike. Both striking on one tick: the lower deck loses (then the entity id, so both hulls agree).
+      for (const e of ctx.events) {
+        const v = e.target.port === struckPort.id ? e.value as { entity?: unknown; at_s?: unknown; freeboard_m?: unknown } | null : null;
+        if (!v || typeof v !== "object" || v.entity === ctx.entity.id || typeof v.at_s !== "number" || typeof v.freeboard_m !== "number") continue;
+        const theirs = { at_s: v.at_s, freeboard_m: v.freeboard_m, entity: String(v.entity) };
+        if (!struck || theirs.at_s < struck.at_s || (theirs.at_s === struck.at_s
+          && (theirs.freeboard_m < struck.freeboard_m || (theirs.freeboard_m === struck.freeboard_m && theirs.entity < ctx.entity.id)))) { struck = undefined; beaten = true; return; }
+      }
+      const sunk = foundered(b.transform, sea, capsize);
+      if (!struck) {
+        logged = waterlogged(b.transform, sea, num(c, "waterlogged_m"), holdFraction) ? logged + ctx.dt_s : 0;
+        const loss = sunk ? (up.y < Math.cos(capsize * Math.PI / 180) ? "capsizes" : "founders") : logged >= WATERLOGGED_S ? "waterlogged" : undefined;
+        if (!loss) return;
+        struck = { at_s: clock, freeboard_m: deckFreeboard(b.transform, sea), message: lossMessage(name, loss, player(ctx)) };
+        ctx.emit(struckPort.id, { entity: ctx.entity.id, ...struck });
+        // A ship already under (founders, capsizes) has nothing left to show: wait one tick for a tie, then end.
+        if (sunk) return;
+      }
+      if (sunk || clock - struck.at_s >= SINK_HOLD_S) { ended = true; ctx.emit("outcome", { result: "won", message: struck.message }); }
     }, dispose() {} };
   },
 };

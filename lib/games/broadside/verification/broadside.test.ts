@@ -14,12 +14,13 @@ import { initialBodyEnvelopeDistance } from "../../../core/initial-liquid-lattic
 import { quaternionInverseRotate, quaternionRotate } from "../../../core/rigid-body";
 import { interactionCatalog } from "../../../interaction/installed";
 import { interactionScene } from "../../../interaction/adapters/scene";
-import { bodyCutCommand } from "../../../interaction/runtime/capabilities";
+import { bodyCutCommand, FLUID_VOLUME_CAPABILITY, SCENE_CAPABILITY } from "../../../interaction/runtime/capabilities";
+import { roundRuntime } from "../../kit";
 import { GAME_BUNDLES } from "../../registry";
 import { ViewportInputRouter } from "../../../features/interactive/input-router";
 import { clothCouplingTerms, sceneClothCoupled } from "../../../cloth/coupling";
 import { validateClothDocument } from "../../../cloth/topology";
-import { ARENA, BROADSIDE_KEYS, BROADSIDE_POOLS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, deckFreeboard, foundered, GALLEON, lossMessage, waterlogged, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench } from "..";
+import { ARENA, BROADSIDE_KEYS, BROADSIDE_POOLS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, deckFreeboard, foundered, GALLEON, lossMessage, waterlogged, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench, hullRuntime, SINK_HOLD_S, WATERLOGGED_S } from "..";
 
 const turn = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
 /** The galleon's geometry, loaded from the published bake as the app's loader would (sampled-body-loader.ts). */
@@ -223,6 +224,68 @@ test("cannons: a broadside leaves the side facing the enemy; founder rules", () 
   assert.equal(foundered({ ...rest, orientation: { x: Math.sin(.7), y: 0, z: 0, w: Math.cos(.7) } }, ARENA.waterline_m, 75), true, "capsized past 75 degrees");
   assert.throws(() => bodyCutCommand("shot", { origin_m: { x: 0, y: 0, z: 0 }, velocity_m_s: { x: 1, y: 0, z: 0 }, radius_m: 5, flight_s: 1 }), /radius_m/);
   assert.throws(() => bodyCutCommand("blast", {}), /unknown command/);
+});
+
+test("the loss: decided when a ship strikes, play stops, the round ends when it founders or after SINK_HOLD_S, then resets", () => {
+  galleon();
+  const scene = createBroadsideScene(), document = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities).document;
+  const entity = (id: string) => document.entities.find(e => e.id === id)!;
+  // Every hull's strike is wired to both ships' helms and guns and to the other hull.
+  for (const from of ["jackdaw", "kestrel"]) for (const [to, behavior] of [["jackdaw", "helm"], ["jackdaw", "cannon"], ["kestrel", "helm"], ["kestrel", "cannon"], [from === "jackdaw" ? "kestrel" : "jackdaw", "hull"]])
+    assert.ok(document.connections.some(c => c.source.entity === from && c.source.port === "struck" && c.target.entity === to && c.target.behavior === behavior), `${from} -> ${to}.${behavior}`);
+  const rest = galleonRestY(), dt = 1 / 60, hold = galleonHold().halfExtents_m, capacity = 8 * hold.x * hold.y * hold.z;
+  const at = (id: string, y: number, i: number) => ({ entityId: id, bodyId: i + 1, bodyGeneration: 1, transform: { position_m: { x: id === "jackdaw" ? -2.2 : 2.2, y, z: id === "jackdaw" ? -2.2 : 2.2 }, orientation: galleonHeading(i * Math.PI) }, linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 } });
+  // Two hulls ticked after physics; each tick's `struck` emissions reach the other hull on the next tick, as connections do.
+  const round = (pose: (tick: number) => { jackdaw: { y: number; hold: number }; kestrel: { y: number; hold: number } }, ticks: number) => {
+    const ids = ["jackdaw", "kestrel"] as const, hulls = ids.map(id => { const e = entity(id), b = e.behaviors.find(x => x.id === "hull")!; return { id, e, b, run: hullRuntime.create(e, b) }; });
+    const log: { tick: number; id: string; port: string; value: any }[] = [];
+    let inbox: Record<string, any[]> = { jackdaw: [], kestrel: [] };
+    for (let tick = 0; tick < ticks; tick++) {
+      const p = pose(tick), bodies = ids.map((id, i) => at(id, p[id].y, i)), next: Record<string, any[]> = { jackdaw: [], kestrel: [] };
+      for (const h of hulls) h.run.tick("after-physics", { dt_s: dt, entity: h.e, behavior: h.b, input: { actions: [] }, snapshot: { bodies }, events: inbox[h.id],
+        observations: { [FLUID_VOLUME_CAPABILITY]: { hold: p[h.id].hold } }, enqueue: () => {}, publish: () => {},
+        emit: (port: string, value: any) => { log.push({ tick, id: h.id, port, value }); if (port === "struck") for (const o of ids) if (o !== h.id) next[o]!.push({ target: { port }, value }); } } as never);
+      inbox = next;
+    }
+    return log.filter(l => l.port !== "objective");
+  };
+  const intact = { y: rest, hold: 0 }, flooded = { y: rest - .05, hold: .7 * capacity };
+  const trip = Math.ceil(WATERLOGGED_S / dt) - 1, cap = Math.round(SINK_HOLD_S / dt);
+  // Kestrel waterlogged from the start, hanging short of the founder line: it strikes after WATERLOGGED_S, and the round
+  // ends SINK_HOLD_S later with the message decided at the strike. Jackdaw, beaten, reports nothing.
+  const hang = round(() => ({ jackdaw: intact, kestrel: flooded }), trip + cap + 30);
+  assert.equal(hang.length, 2, JSON.stringify(hang));
+  const message = "Kestrel is waterlogged and strikes her colours. Player 1 wins the broadside!";
+  assert.deepEqual([hang[0]!.id, hang[0]!.port, hang[0]!.value.message], ["kestrel", "struck", message]);
+  assert.ok(Math.abs(hang[0]!.tick - trip) <= 1, `struck at tick ${hang[0]!.tick}`);
+  assert.deepEqual([hang[1]!.id, hang[1]!.port, hang[1]!.value], ["kestrel", "outcome", { result: "won", message }]);
+  assert.ok(Math.abs(hang[1]!.tick - hang[0]!.tick - cap) <= 1, `held ${hang[1]!.tick - hang[0]!.tick} ticks`);
+  // The same strike, then the deck goes under the founder line 3 s into the hold: the round ends there, still waterlogged.
+  const under = 3 / dt, sinks = round(t => ({ jackdaw: intact, kestrel: t > trip + under ? { y: rest - .6, hold: capacity } : flooded }), trip + cap + 30);
+  assert.deepEqual(sinks.map(l => [l.id, l.port]), [["kestrel", "struck"], ["kestrel", "outcome"]]);
+  assert.equal(sinks[1]!.value.message, message, "the result was decided at the strike");
+  assert.ok(Math.abs(sinks[1]!.tick - (trip + under + 1)) <= 1, `ended at tick ${sinks[1]!.tick}`);
+  // Both waterlogged on the same tick: the lower deck loses, and only it ends the round.
+  const both = round(() => ({ jackdaw: { y: rest - .04, hold: .7 * capacity }, kestrel: flooded }), trip + cap + 30);
+  assert.deepEqual(both.filter(l => l.port === "outcome").map(l => [l.id, l.value.message]), [["kestrel", message]]);
+  // A strike stops play: the helm furls and steers nothing, the guns stay silent.
+  const ship = entity("jackdaw"), bodies = ["jackdaw", "kestrel"].map((id, i) => at(id, rest, i)), struck = [{ target: { port: "struck" }, value: hang[0]!.value }];
+  const fire = [{ entityId: "jackdaw", behaviorId: "cannon", actionId: "p1-fire", value: true, edge: "pressed", sequence: 1 }];
+  const helm = helmRuntime.create(ship, ship.behaviors.find(b => b.id === "helm")!), cannon = cannonRuntime.create(ship, ship.behaviors.find(b => b.id === "cannon")!);
+  const tick = (run: typeof helm, id: string, actions: any[], events: any[]) => { const out: any[] = [];
+    run.tick("intent", { dt_s: dt, entity: ship, behavior: ship.behaviors.find(b => b.id === id)!, input: { actions }, snapshot: { bodies }, events, enqueue: (c: any) => out.push(c), publish: () => {} } as never); return out; };
+  tick(helm, "helm", [{ entityId: "jackdaw", behaviorId: "helm", actionId: "p1-sail", value: 1, sequence: 1 }], []);
+  assert.ok(tick(helm, "helm", [], []).some(c => c.kind === "impulse"), "under sail before the strike");
+  assert.equal(tick(helm, "helm", [], struck).length, 0, "furled once a ship strikes");
+  assert.equal(tick(cannon, "cannon", fire, struck).length, 0, "no broadside after a strike");
+  // The round takes the held outcome, shows it, and Restart reverts the scene; a fresh hull starts in play.
+  const r = entity("round"), rb = r.behaviors[0]!, rr = roundRuntime.create(r, rb), hud: any[] = [], commands: any[] = [];
+  const rt = (events: any[], actions: any[] = []) => rr.tick("after-physics", { dt_s: dt, entity: r, behavior: rb, input: { actions }, events, enqueue: (c: any) => commands.push(c), emit: () => {}, publish: (_p: string, v: any) => hud.push(v) } as never);
+  rt([]); rt([{ target: { port: "outcome" }, value: hang[1]!.value }]);
+  assert.deepEqual([hud.at(-1).status, hud.at(-1).message], ["won", message]);
+  rt([], [{ entityId: "round", behaviorId: rb.id, actionId: "restart", value: true, edge: "pressed", sequence: 1 }]);
+  assert.deepEqual(commands.at(-1), { kind: "host", capability: SCENE_CAPABILITY, command: "revert", payload: {} });
+  assert.equal(round(() => ({ jackdaw: intact, kestrel: intact }), 120).length, 0, "after the revert, intact ships play on");
 });
 
 test("body-cut: a shot opens a body-local cut in the galleon it lands on, keeps the rest, and stops at the sea", async () => {
