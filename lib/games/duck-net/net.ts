@@ -8,8 +8,8 @@
  *   the cloth, the raster and picking read its signed distance grid, Box3D its proxy boxes. `length` and `thickness`
  *   size the editor's preview only. No logic of its own.
  * - `duck.net`: the controller (controllable, no body). The mouse ray on the water's plane sets where the net is, a
- *   held left button dips it, a held right button tips it (the right pole rises, so the catch rolls out over the left
- *   one) and A/D turn it. Each tick it asks each pole for the velocity that closes on its target within `response_s`
+ *   held left button (or Space) dips it, a held right button (or Shift) tips it (the right pole rises, so the catch
+ *   rolls out over the left one) and A/D or the arrows turn it. Each tick it asks each pole for the velocity that closes on its target within `response_s`
  *   (at most `maxSpeed`), holds it up against gravity, and caps the whole impulse at `maxForce` dt: a force the
  *   cloth's reaction then opposes, never a pose written over the physics.
  * - `autopilot`: a scripted sweep for captures and probes (dip upstream, lift, carry to `homeX/homeZ`, tip), the same
@@ -75,10 +75,11 @@ export const netBehavior: BehaviorPlugin = {
   id: NET_BEHAVIOR, schema: netSchema, editor: gameEditor("Duck net", "Duck Net", 0, netSchema, netRules),
   provides: ["controllable"], requiresHost: [BOX3D_CAPABILITY, CLOTH_CAPABILITY], phases: [{ phase: "before-physics" }],
   actions: [
-    { id: "dip", label: "Dip the net", kind: "button", bindings: [{ device: "pointer-button", button: 0, value: true }] },
-    { id: "tip", label: "Tip the net", kind: "button", bindings: [{ device: "pointer-button", button: 2, value: true }] },
-    { id: "turnLeft", label: "Turn left", kind: "button", bindings: [{ device: "keyboard", code: "KeyA", value: true }] },
-    { id: "turnRight", label: "Turn right", kind: "button", bindings: [{ device: "keyboard", code: "KeyD", value: true }] },
+    // Each mouse hold has a key beside it: a trackpad holds a key more easily than a button while the pointer moves.
+    { id: "dip", label: "Dip the net", kind: "button", bindings: [{ device: "pointer-button", button: 0, value: true }, { device: "keyboard", code: "Space", value: true }] },
+    { id: "tip", label: "Tip the net", kind: "button", bindings: [{ device: "pointer-button", button: 2, value: true }, { device: "keyboard", code: "ShiftLeft", value: true }, { device: "keyboard", code: "ShiftRight", value: true }] },
+    { id: "turnLeft", label: "Turn left", kind: "button", bindings: [{ device: "keyboard", code: "KeyA", value: true }, { device: "keyboard", code: "ArrowLeft", value: true }] },
+    { id: "turnRight", label: "Turn right", kind: "button", bindings: [{ device: "keyboard", code: "KeyD", value: true }, { device: "keyboard", code: "ArrowRight", value: true }] },
   ],
 };
 export const netKind: EntityKindPlugin = {
@@ -87,7 +88,7 @@ export const netKind: EntityKindPlugin = {
   preview: () => ({ shape: "sphere", radius_m: 0.05 }),
   compose: config => [{ id: "net", type: NET_BEHAVIOR, version: netSchema.version, config }],
 };
-export const NET_CONTROLS = "Mouse: Move net | Left hold: Dip | Right hold: Tip | A/D: Turn | Middle drag: Look";
+export const NET_CONTROLS = "Mouse: Move the net | Click/Space: Hold to dip | Right-click/Shift: Hold to tip | A/D: Turn the net";
 
 type Quat = { x: number; y: number; z: number; w: number };
 const yawQuat = (yaw: number): Quat => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });

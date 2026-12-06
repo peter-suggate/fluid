@@ -8,6 +8,7 @@ import type {
   BehaviorRuntime,
   BehaviorRuntimeFactory,
   BodySnapshot,
+  CameraSample,
   CommandEnvelope,
   CommandResult,
   EntityRecord,
@@ -117,6 +118,7 @@ export function createSimulatedInteractionHost(options: {
   let preparingUntil = 0;
   let controlledEntityId: string | undefined;
   let aimRay: { origin: Vec3; direction: Vec3 } | undefined;
+  let camera: CameraSample | undefined;
   let tick = 0;
   let time_s = 0;
   let lastSequence = -1;
@@ -365,6 +367,7 @@ export function createSimulatedInteractionHost(options: {
         runtimes.get(`${entity.id}\u0000${behavior.id}`)?.tick(phase, {
           ...identity, dt_s: FIXED_DT_S, entity, behavior, input, snapshot: world,
           viewOrigin_m: aimRay?.origin, viewDirection: aimRay?.direction,
+          ...(camera ? { camera } : {}),
           events: events.filter((event) => event.target.entity === entity.id && event.target.behavior === behavior.id),
           enqueue: (command) => commands.push(command),
           // Published outputs feed the scene host's HUD; the double keeps no view of them.
@@ -602,6 +605,11 @@ export function createSimulatedInteractionHost(options: {
         aimRay = { origin: command.origin_m, direction: command.direction };
         return unchanged();
       }
+      case "view": {
+        if (!isUnitVector(command.camera.forward) || !isUnitVector(command.camera.right)) return { accepted: false, reason: "View forward and right must be unit vectors" };
+        camera = { position_m: { ...command.camera.position_m }, forward: { ...command.camera.forward }, right: { ...command.camera.right } };
+        return unchanged();
+      }
       case "action": {
         const sample = command.action;
         try { catalog.validateAction(document, sample); }
@@ -646,7 +654,7 @@ export function createSimulatedInteractionHost(options: {
     }
   }
 
-  const RUNTIME: ReadonlySet<InteractionCommand["kind"]> = new Set(["possess", "release-control", "aim", "action", "transport"]);
+  const RUNTIME: ReadonlySet<InteractionCommand["kind"]> = new Set(["possess", "release-control", "aim", "view", "action", "transport"]);
 
   function admit(envelope: CommandEnvelope): CommandResult {
     if (seen.has(envelope.id)) return { accepted: false, reason: "Duplicate command" };

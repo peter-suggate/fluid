@@ -56,7 +56,7 @@ test("Broadside installs as one bundle, and its arena plans, validates and hands
   assert.ok(envelope({ x: 0, y: 1, z: 0 }) > 0);
   // The legend names both players' keys; at most four keys each.
   const round = plan.document.entities.find(e => e.id === "round")!;
-  assert.match(String(round.config.controls), /Player 1: A\/D steer .* Player 2: /);
+  assert.match(String(round.config.controls), /^#Player 1 · Jackdaw \| A\/D: Steer .* \| #Player 2 · Kestrel \| /);
 });
 
 test("the galleon floats at its authored waterline and its proxy weighs what the geometry weighs", () => {
@@ -108,23 +108,25 @@ test("keys reach the ships: the router's samples hoist the sail a level per pres
   const jackdaw = document.entities.find(e => e.id === "jackdaw")!, at = (id: string) => ({ x: id === "jackdaw" ? -2.2 : 2.2, y: galleonRestY(), z: id === "jackdaw" ? -2.2 : 2.2 });
   const bodies = ["jackdaw", "kestrel"].map((id, i) => ({ entityId: id, bodyId: i + 1, bodyGeneration: 1, transform: { position_m: at(id), orientation: galleonHeading(i * Math.PI) }, linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 } }));
   const run = (factory: typeof helmRuntime, behaviorId: string) => {
-    const behavior = jackdaw.behaviors.find(b => b.id === behaviorId)!, instance = factory.create(jackdaw, behavior), out: any[] = [];
+    const behavior = jackdaw.behaviors.find(b => b.id === behaviorId)!, instance = factory.create(jackdaw, behavior), out: any[] = [], status: string[] = [];
     let held: any[] = [];
     const tick = (fresh: any[]) => {
       // The host's frame: what is held (edge dropped) plus this tick's fresh samples.
       const actions = [...held.filter(h => !fresh.some(f => f.actionId === h.actionId && f.behaviorId === h.behaviorId && f.entityId === h.entityId)), ...fresh];
       held = actions.filter(a => a.edge !== "released").map(a => ({ ...a, edge: undefined }));
       const commands: any[] = [];
-      instance.tick("intent", { dt_s: 1 / 60, entity: jackdaw, behavior, input: { actions }, snapshot: { bodies }, events: [], enqueue: (c: any) => commands.push(c) } as never);
+      instance.tick("intent", { dt_s: 1 / 60, entity: jackdaw, behavior, input: { actions }, snapshot: { bodies }, events: [], enqueue: (c: any) => commands.push(c),
+        publish: (port: string, value: string) => { assert.equal(port, "status"); status.push(value); } } as never);
       out.push(commands); return commands;
     };
-    return { tick, out };
+    return { tick, out, status };
   };
   const helm = run(helmRuntime, "helm"), cannon = run(cannonRuntime, "cannon");
   const press = (code: string, down: boolean) => { router.key(code, down); return router.sample().map((s, i) => ({ ...s, sequence: i + 1 })); };
   const thrust = (commands: any[]) => { const c = commands.find(c => c.kind === "impulse"); return c ? Math.hypot(c.linear_N_s.x, c.linear_N_s.z) * 60 : 0; };
   const both = (samples: any[]) => ({ helm: helm.tick(samples), cannon: cannon.tick(samples) });
   assert.equal(thrust(both([]).helm), 0, "furled at the start");
+  assert.deepEqual([helm.status.at(-1), cannon.status.at(-1)], ["Sail furled: W to hoist", "Guns ready"], "each ship says what its keys will do");
   let step = both(press(BROADSIDE_KEYS[1].hoist, true));
   assert.ok(Math.abs(thrust(step.helm) - 100) < 1e-6, `W hoists to half sail: ${thrust(step.helm)} N`);
   for (let i = 0; i < 5; i++) step = both([]);
@@ -132,11 +134,21 @@ test("keys reach the ships: the router's samples hoist the sail a level per pres
   both(press(BROADSIDE_KEYS[1].hoist, false));
   step = both(press(BROADSIDE_KEYS[1].hoist, true));
   assert.ok(Math.abs(thrust(step.helm) - 200) < 1e-6, `a second press sets full sail: ${thrust(step.helm)} N`);
+  assert.deepEqual(helm.status, ["Sail furled: W to hoist", "Half sail", "Full sail"], "the status is published when it changes, not every tick");
   assert.ok(Math.abs(thrust(both(press(BROADSIDE_KEYS[2].hoist, true)).helm) - 200) < 1e-6, "player 2's keys leave Jackdaw alone");
   assert.equal(cannon.out.flat().length, 0, "no shot before fire");
   const fired = both(press(BROADSIDE_KEYS[1].fire, true)).cannon;
   assert.equal(fired.filter(c => c.kind === "host" && c.command === "shot").length, GALLEON.guns_z_m.length, "Space fires Jackdaw's broadside");
   assert.equal(both([]).cannon.length, 0, "holding fire does not refire");
+  assert.match(cannon.status.at(-1)!, /^Reloading \d+ s$/, "the guns say they are reloading");
+  for (let i = 0; i < 60 * 30 && cannon.status.at(-1) !== "Guns ready"; i++) both([]);
+  assert.equal(cannon.status.at(-1), "Guns ready", "and when they are ready again");
+  // Player 2's fire is Enter or Right Shift (beside the arrows, for a hand that has no Enter key in reach).
+  both(press(BROADSIDE_KEYS[1].fire, false));
+  const kestrel = document.entities.find(e => e.id === "kestrel")!;
+  const p2fire = interactionCatalog.behaviorType(kestrel.behaviors.find(b => b.id === "cannon")!.type)!.actions!.find(a => a.id.endsWith("-fire") && a.id.startsWith("p2"))!;
+  assert.deepEqual(p2fire.bindings.map(b => (b as { code: string }).code), ["Enter", "ShiftRight"]);
+  assert.equal(both(press("ShiftRight", true)).cannon.length, 0, "Right Shift is player 2's, not Jackdaw's");
 });
 
 test("sails: each galleon's two courses are one cloth patch held by its own yards and sheets, clear of its masts", () => {

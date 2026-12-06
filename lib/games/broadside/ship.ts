@@ -23,17 +23,22 @@ import { quaternionRotate } from "../../core/rigid-body";
 import type { Quaternion, Vec3 } from "../../core/model";
 import type { SolidBoxCut } from "../../core/solid-cuts";
 import { sampledBodyGeometry, type SampledBodySpec } from "../../core/sampled-body";
-import { gameEditor, gameSchema, num, roundPorts, str, type SettingRule } from "../kit";
+import { changePublisher, gameEditor, gameSchema, num, roundPorts, STATUS_REPRESENTATION, str, type SettingRule } from "../kit";
 
 export const SHIP_KIND = "broadside.ship";
 export const HELM_BEHAVIOR = "broadside.helm";
 export const CANNON_BEHAVIOR = "broadside.cannon";
 export const HULL_BEHAVIOR = "broadside.hull";
 
-/** The key map (plugin configuration): steer, sail up/down, fire, per player. */
+/**
+ * The key map (plugin configuration): steer, sail up/down, fire, per player. Player 2's right hand rests on the
+ * arrows, so Right Shift (just above them) fires as well as Enter. `legend` is the HUD's (lib/games/kit/hud.ts).
+ */
 export const BROADSIDE_KEYS = {
-  1: { port: "KeyA", starboard: "KeyD", hoist: "KeyW", furl: "KeyS", fire: "Space", label: "A/D steer · W/S sail · Space fire" },
-  2: { port: "ArrowLeft", starboard: "ArrowRight", hoist: "ArrowUp", furl: "ArrowDown", fire: "Enter", label: "←/→ steer · ↑/↓ sail · Enter fire" },
+  1: { port: "KeyA", starboard: "KeyD", hoist: "KeyW", furl: "KeyS", fire: "Space", fireAlso: [] as readonly string[], hoistLabel: "W",
+    legend: "A/D: Steer | W/S: Sail up/down | Space: Fire" },
+  2: { port: "ArrowLeft", starboard: "ArrowRight", hoist: "ArrowUp", furl: "ArrowDown", fire: "Enter", fireAlso: ["ShiftRight"] as readonly string[], hoistLabel: "↑",
+    legend: "←/→: Steer | ↑/↓: Sail up/down | Enter/Right Shift: Fire" },
 } as const;
 export type BroadsidePlayer = keyof typeof BROADSIDE_KEYS;
 
@@ -107,17 +112,20 @@ function helmActionsFor(p: BroadsidePlayer): ActionDefinition[] {
   ];
 }
 function cannonActionsFor(p: BroadsidePlayer): ActionDefinition[] {
-  return [{ id: `p${p}-fire`, label: `Player ${p} fire`, kind: "button", scope: "game", bindings: [{ device: "keyboard", code: BROADSIDE_KEYS[p].fire, value: true }] }];
+  const k = BROADSIDE_KEYS[p];
+  return [{ id: `p${p}-fire`, label: `Player ${p} fire`, kind: "button", scope: "game", bindings: [k.fire, ...k.fireAlso].map(code => ({ device: "keyboard" as const, code, value: true })) }];
 }
 const phaseInput = { ...roundPorts.phase };
+/** The sail setting and the guns' reload, as a line on the HUD beside the ship's name. */
+const statusOutput = { id: "status", representation: STATUS_REPRESENTATION, lifetime: "frame" as const };
 
 export const helmBehavior: BehaviorPlugin = {
   id: HELM_BEHAVIOR, schema, editor: gameEditor("Helm", "Broadside", 0, schema, rules), requiresHost: ["box3d"],
-  phases: [{ phase: "intent" }], inputs: [phaseInput], actions: [...helmActionsFor(1), ...helmActionsFor(2)],
+  phases: [{ phase: "intent" }], inputs: [phaseInput], outputs: [statusOutput], actions: [...helmActionsFor(1), ...helmActionsFor(2)],
 };
 export const cannonBehavior: BehaviorPlugin = {
   id: CANNON_BEHAVIOR, schema, editor: gameEditor("Cannons", "Broadside", 1, schema, rules), requiresHost: ["box3d", BODY_CUT_CAPABILITY],
-  phases: [{ phase: "intent" }], inputs: [phaseInput], actions: [...cannonActionsFor(1), ...cannonActionsFor(2)],
+  phases: [{ phase: "intent" }], inputs: [phaseInput], outputs: [statusOutput], actions: [...cannonActionsFor(1), ...cannonActionsFor(2)],
 };
 export const hullBehavior: BehaviorPlugin = {
   id: HULL_BEHAVIOR, schema, editor: gameEditor("Hull", "Broadside", 2, schema, rules), requiresHost: ["box3d", FLUID_VOLUME_CAPABILITY],
@@ -151,6 +159,10 @@ const roundPhase = (ctx: BehaviorTickContext, phase: { value: string }) => {
 
 /** Sail settings: furled, half, full (a fraction of sailForce_N). */
 export const SAIL_LEVELS = [0, .5, 1] as const;
+/** The helm's HUD line per sail setting: a furled ship has no way on, so its rudder cannot turn it yet. */
+export const sailStatus = (sail: number, p: BroadsidePlayer) => sail === 0 ? `Sail furled: ${BROADSIDE_KEYS[p].hoistLabel} to hoist` : sail === 1 ? "Half sail" : "Full sail";
+/** The guns' HUD line. */
+export const gunStatus = (reload_s: number) => reload_s > 0 ? `Reloading ${Math.ceil(reload_s)} s` : "Guns ready";
 
 /** The helm's force and torque this tick, world frame, about the hull's centre: pure, for the tests. */
 export function helmWrench(q: Quaternion, v: Vec3, sail: number, steer: number, sailForce_N: number, rudderLift: number): { force_N: Vec3; torque_N_m: Vec3 } {
@@ -174,6 +186,7 @@ export const helmRuntime: PhysicsBehaviorFactory = {
     // The sail steps one level per press: an axis sample carries no edge (only buttons do), so the step is taken where
     // the held axis leaves rest or reverses.
     let sail = 0, held = 0;
+    const publish = changePublisher();
     return { tick: (_p, ctx) => {
       roundPhase(ctx, phase);
       const b = body(ctx); if (!b) return;
@@ -182,6 +195,7 @@ export const helmRuntime: PhysicsBehaviorFactory = {
         if (press !== 0 && press !== held) sail = Math.max(0, Math.min(SAIL_LEVELS.length - 1, sail + press));
       } else sail = 0;
       held = press;
+      publish(ctx, "status", sailStatus(sail, p));
       const steer = playing(phase) ? axis(ctx, `p${p}-steer`) : 0;
       const w = helmWrench(b.transform.orientation, b.linearVelocity_m_s, SAIL_LEVELS[sail]!, steer, num(c, "sailForce_N"), num(c, "rudderLift_N_s2_m2"));
       if (Math.hypot(w.force_N.x, w.force_N.y, w.force_N.z) + Math.hypot(w.torque_N_m.x, w.torque_N_m.y, w.torque_N_m.z) === 0) return;
@@ -206,9 +220,11 @@ export const cannonRuntime: PhysicsBehaviorFactory = {
   create: () => {
     const phase = { value: "play" };
     let reload = 0;
+    const publish = changePublisher();
     return { tick: (_p, ctx) => {
       roundPhase(ctx, phase);
       reload = Math.max(0, reload - ctx.dt_s);
+      publish(ctx, "status", gunStatus(reload));
       const c = ctx.entity.config, b = body(ctx), enemy = body(ctx, str(c, "enemy"));
       if (!b || !enemy || !playing(phase) || reload > 0 || !pressedNow(ctx, `p${player(ctx)}-fire`)) return;
       reload = num(c, "reload_s");

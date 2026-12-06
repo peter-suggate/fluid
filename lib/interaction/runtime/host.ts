@@ -1,7 +1,7 @@
 import type { SceneDescription, Vec3 } from '../../core/model';
 import type { RigidBodyState } from '../../core/rigid-body';
 import { interactionCatalog, interactionRuntimes } from '../installed';
-import type { ActionSample, BehaviorEvent, BehaviorRecord, BehaviorRuntime, CommandEnvelope, CommandResult, EntityRecord, InteractionDocument, InteractionHost, InteractionPlan, InteractionPhase, InteractionView, JsonValue, PhysicsCommand, PointerSample, Publication, WorldSnapshot } from '../contracts';
+import type { ActionSample, BehaviorEvent, BehaviorRecord, BehaviorRuntime, CameraSample, CommandEnvelope, CommandResult, EntityRecord, InteractionDocument, InteractionHost, InteractionPlan, InteractionPhase, InteractionView, JsonValue, PhysicsCommand, PointerSample, Publication, WorldSnapshot } from '../contracts';
 import { Box3DWorld } from '../adapters/box3d/world';
 import { configurationImpact, duplicateEntities } from '../authoring';
 import type { UpdateImpact } from '../../framework/composition';
@@ -43,6 +43,7 @@ export class SceneInteractionHost implements InteractionHost {
   private generation = 0;
   private solidRevision = 0;
   private pointer?: PointerSample;
+  private camera?: CameraSample;
   private publications = new Map<string, Publication>();
   /** fluid-volume results by behavior key (entity/behavior), from the last fluid step that measured them. */
   private volumes = new Map<string, Record<string, number>>();
@@ -104,7 +105,7 @@ export class SceneInteractionHost implements InteractionHost {
     this.world?.destroy(); for (const r of this.runtimes.values()) r.dispose();
     this.world = built.world; this.runtimes = built.runtimes; this.plan = built.plan; this.scene = scene;
     this.generation++; this.solidRevision++; this.commandIds.clear(); this.lastSequence = -1; this.clearInput(); this.events = []; this.sensors = [];
-    this.publications.clear(); this.volumes.clear(); this.bodyCuts.clear(); this.pointer = undefined;
+    this.publications.clear(); this.volumes.clear(); this.bodyCuts.clear(); this.pointer = undefined; this.camera = undefined;
     this.publish({ publications: [], generation: this.generation, document: built.plan.document, snapshot: undefined, documentRevision: this.revision, readiness: { state: 'preparing', reasons: [] }, running: false, controlledEntityId: undefined,
       controlCandidates: built.plan.document.entities.filter(e => e.behaviors.some(b => interactionCatalog.behaviorType(b.type)?.provides?.includes("controllable"))).map(e => ({ entityId: e.id, availability: { available: true as const } })), target: undefined });
     this.updateReadiness(); this.publishSnapshot(0, 0);
@@ -231,6 +232,10 @@ export class SceneInteractionHost implements InteractionHost {
             if (p.hit && (!finite(p.hit.point_m) || !finite(p.hit.normal) || !(p.hit.distance_m >= 0))) throw new Error('Pointer hit needs a finite point, normal and distance');
           }
           this.pointer = p ? copy(p) : undefined;
+        } else if (command.kind === 'view') {
+          const c = command.camera, finite = (v: Vec3) => [v.x, v.y, v.z].every(Number.isFinite), unit = (v: Vec3) => Math.abs(Math.hypot(v.x, v.y, v.z) - 1) <= 1e-5;
+          if (!c || !finite(c.position_m) || !finite(c.forward) || !finite(c.right) || !unit(c.forward) || !unit(c.right)) throw new Error('View needs a finite position and unit forward and right');
+          this.camera = copy(c);
         } else if (command.kind === 'action') {
           const sample = command.action;
           if (!this.view.running) throw new Error('Simulation is paused');
@@ -374,6 +379,7 @@ export class SceneInteractionHost implements InteractionHost {
           this.runtimes.get(key)!.tick(phase, { ...identity, dt_s, entity, behavior, viewDirection: this.direction, viewOrigin_m: this.origin,
             input: { ...identity, actions }, snapshot: this.view.snapshot!, sensors: this.sensors,
             ...(this.pointer ? { pointer: this.pointer } : {}),
+            ...(this.camera ? { camera: this.camera } : {}),
             ...(volumes || cuts ? { observations } : {}),
             events: this.events.filter(event => event.target.entity === entity.id && event.target.behavior === behavior.id),
             enqueue: c => enqueueFrom(entity, behavior, c),

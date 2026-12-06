@@ -10,7 +10,7 @@ import { SceneInteractionHost } from '../../../interaction/runtime/host';
 import type { FluidStepRequest } from '../../../interaction/runtime/physics';
 import type { BodySnapshot, InteractionCommand, JsonObject } from '../../../interaction/contracts';
 import { RIVER_CALMS_S, bodyCovers, leakSpots, leaksRuntime, patchSeals, seeded, type Leak } from '../leaks';
-import { nearestBag, patchCentre, throwVelocity } from '../keeper';
+import { keeperCursor, nearestBag, patchAt, patchCentre, throwVelocity } from '../keeper';
 import { DAM_KEEPER_SCENE_ID, createDamKeeperScene } from '../scene';
 import { resolveMethodValues } from '../../../core/method-contract';
 import { uniformNarrowBandMethod } from '../../../methods/uniform/uniform-narrow-band-method';
@@ -35,8 +35,10 @@ test('Dam Keeper is a valid brick-engine scene whose plan the app can host, with
   for (const capability of plan.requiredHostCapabilities) assert.ok(['box3d', 'fluid-source', 'fluid-volume', 'scene', 'solid-edit'].includes(capability), capability);
   const kinds = scene.interaction!.entities.map(e => e.kind);
   for (const kind of ['game.round', 'game.fluid-gate', 'dam.leaks', 'dam.keeper', 'dam.sandbag', 'game.volume-sensor']) assert.ok(kinds.includes(kind), kind);
+  // The arrows walk as WASD does (the games' shared movement keys), so they are one key each with their twin.
+  const twin: Record<string, string> = { ArrowUp: 'KeyW', ArrowLeft: 'KeyA', ArrowDown: 'KeyS', ArrowRight: 'KeyD' };
   const keys = new Set(scene.interaction!.entities.flatMap(e => e.behaviors.flatMap(b => interactionCatalog.behaviorType(b.type)?.actions ?? []))
-    .flatMap(a => a.bindings).filter(b => b.device === 'keyboard').map(b => (b as { code: string }).code));
+    .flatMap(a => a.bindings).filter(b => b.device === 'keyboard').map(b => (b as { code: string }).code).map(code => twin[code] ?? code));
   assert.ok(keys.size <= 4, `keys: ${[...keys].join(', ')}`);
   const bub = interactionScene(scene).rigidBodies.find(b => b.appearance === 'bub');
   assert.ok(bub, 'Bub is drawn with his own skin');
@@ -119,6 +121,68 @@ test('a patch lands only within reach of Bub and never into a body', () => {
   assert.equal(patchCentre(ctx(-0.9), config), undefined, 'beyond reach');
   assert.equal(patchCentre(ctx(0.02), config), undefined, 'into Bub himself');
   assert.equal(patchCentre(ctx(-0.35, [body('bub', 0.2, 0.44), body('sandbag-1', -0.3, 0.5)]), config), undefined, 'into a sandbag');
+});
+
+/** A dry fluid: every body's exchange is zero (the world requires the whole roster each step). */
+const dryFluid = () => {
+  const zero = { x: 0, y: 0, z: 0 };
+  return { isReady: () => true, step: async (r: FluidStepRequest) => ({
+    exchanges: r.bodies.map(b => ({ generation: r.generation, tick: r.tick, solidRevision: r.solidRevision, bodyId: b.description.id,
+      bodyGeneration: r.bodyGenerations?.[b.description.id] ?? 0, linearImpulse_N_s: zero, angularImpulse_N_m_s: zero, displacedVolume_m3: 0,
+      fluidVelocity_m_s: zero, policy: 'pressure-traction' as const })),
+    volumes: Object.fromEntries((r.volumeProbes ?? []).map(p => [p.id, 0])) }) };
+};
+
+test('Bub walks where the screen points: W away from the camera, D to its right, and he turns to face his walk', async () => {
+  const h = new SceneInteractionHost(createDamKeeperScene(), { fluid: dryFluid(), capabilities: {
+    'solid-edit': { execute: () => undefined }, 'fluid-source': { execute: () => undefined }, scene: { execute: () => undefined } } });
+  let seq = 0;
+  const send = (command: InteractionCommand) => { const v = h.getView(); return h.dispatch({ id: `walk:${++seq}`, generation: v.generation, documentRevision: v.documentRevision, command }); };
+  const bub = () => h.getView().snapshot!.bodies.find(b => b.entityId === 'bub')!.transform;
+  /** Where Bub's +z (his front) points on the ground. */
+  const facing = () => { const { x, y, z, w } = bub().orientation; return { x: 2 * (x * z + w * y), z: 1 - 2 * (x * x + y * y) }; };
+  const walk = async (move: [number, number], ticks: number) => {
+    await send({ kind: 'action', action: { entityId: 'bub', behaviorId: 'keeper', actionId: 'move', value: move, sequence: ++seq } });
+    const from = { ...bub().position_m };
+    for (let i = 0; i < ticks; i++) await h.advance(1 / 60);
+    await send({ kind: 'action', action: { entityId: 'bub', behaviorId: 'keeper', actionId: 'move', value: [0, 0], sequence: ++seq } });
+    for (let i = 0; i < 10; i++) await h.advance(1 / 60);
+    const to = bub().position_m;
+    return { x: to.x - from.x, z: to.z - from.z };
+  };
+  try {
+    await h.ready; await h.setRunning(true);
+    assert.equal((await send({ kind: 'possess', entityId: 'bub' })).accepted, true);
+    for (let i = 0; i < 20; i++) await h.advance(1 / 60);
+    // The editor's framing looks along -z: W walks Bub into the screen (-z), clear of the sandbags.
+    await send({ kind: 'view', camera: { position_m: { x: 0.05, y: 1.5, z: 1.5 }, forward: { x: 0, y: 0, z: -1 }, right: { x: 1, y: 0, z: 0 } } });
+    let d = await walk([0, -1], 15);
+    assert.ok(d.z < -0.12 && Math.abs(d.x) < 0.03, `W walks away from the camera: ${JSON.stringify(d)}`);
+    assert.ok(facing().z < -0.9, `and Bub faces his walk: ${JSON.stringify(facing())}`);
+    // Turn the view a quarter (looking along +x, right is +z): D now walks Bub toward +z, the screen's right.
+    await send({ kind: 'view', camera: { position_m: { x: -1.5, y: 1.5, z: 0.1 }, forward: { x: 1, y: 0, z: 0 }, right: { x: 0, y: 0, z: 1 } } });
+    d = await walk([1, 0], 15);
+    assert.ok(d.z > 0.12 && Math.abs(d.x) < 0.03, `D walks to the camera's right: ${JSON.stringify(d)}`);
+    assert.ok(facing().z > 0.9, `and Bub turns to face it: ${JSON.stringify(facing())}`);
+    const bad = await send({ kind: 'view', camera: { position_m: { x: 0, y: 1, z: 0 }, forward: { x: 0, y: 0, z: -2 }, right: { x: 1, y: 0, z: 0 } } });
+    assert.equal(bad.accepted, false, 'a view needs unit axes');
+  } finally { await h.dispose(); }
+});
+
+test('the cursor says what a click would do, or why not', () => {
+  const config = { reach: 0.9, patchRadius: 0.13, radius: 0.07, height: 0.28, pickup: 0.6, throwRange: 2.5, bags: 'sandbag-1' };
+  const body = (entityId: string, x: number, y: number) => ({ entityId, transform: { position_m: { x, y, z: 0 } },
+    bounds_m: { min: { x: x - 0.07, y: y - 0.14, z: -0.07 }, max: { x: x + 0.07, y: y + 0.14, z: 0.07 } } }) as BodySnapshot;
+  const ctx = (hitX: number, bodies = [body('bub', 0.2, 0.44)]) => ({ entity: { id: 'bub' }, snapshot: { bodies },
+    pointer: { origin_m: { x: 1, y: 0.5, z: 0 }, direction: { x: -1, y: 0, z: 0 }, hit: { point_m: { x: hitX, y: 0.5, z: 0 }, normal: { x: 1, y: 0, z: 0 }, distance_m: 1 } } }) as never;
+  assert.deepEqual(keeperCursor(ctx(-0.35), config), { state: 'ready', label: 'Click: patch' });
+  assert.deepEqual(patchAt(ctx(-0.9), config), { why: 'Too far to patch: walk closer' });
+  assert.deepEqual(keeperCursor(ctx(-0.9), config), { state: 'blocked', label: 'Too far to patch: walk closer' });
+  assert.deepEqual(keeperCursor(ctx(0.02), config), { state: 'blocked', label: 'Too close to Bub' });
+  assert.deepEqual(keeperCursor(ctx(-0.35, [body('bub', 0.2, 0.44), body('crate', -0.3, 0.5)]), config), { state: 'blocked', label: 'Something is in the way' });
+  assert.deepEqual(keeperCursor(ctx(-0.9, [body('bub', 0.2, 0.44), body('sandbag-1', 0.5, 0.35)]), config),
+    { state: 'ready', label: 'Too far to patch: walk closer · Right-click: throw sandbag' }, 'out of reach for a patch, but a bag can still be thrown there');
+  assert.equal(keeperCursor({ entity: { id: 'bub' }, snapshot: { bodies: [body('bub', 0.2, 0.44)] } } as never, config), undefined, 'nothing under the pointer, nothing to say');
 });
 
 test('in play: the river runs in waves, leaks open as local box cuts, and Bub patching one scores', async () => {

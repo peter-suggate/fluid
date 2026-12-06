@@ -1,6 +1,7 @@
 import type { ActionDefinition } from "../../interaction";
 import type { ControlWidget, WidgetChannel, WidgetProvider } from "../../framework/widgets";
 import { keyLabel } from "../interactive/input-router";
+import { GAME_HUD_REPRESENTATION } from "../../games/kit/hud";
 import type { WidgetContext } from "./context";
 
 const PREFIX = "entity:";
@@ -17,12 +18,18 @@ function keyFor(action: ActionDefinition): string | undefined {
  * behaviours declare: a stick per axis2, a spring lever per axis1, a button
  * per button. Values join the keyboard in the pane's input router, so
  * sequencing and release-on-pause stay in one place.
+ *
+ * A scene with a game HUD offers no pads: its card plays, its legend lists the keys and Esc pauses, so a second set
+ * of buttons (and a Release that would drop the player mid-round) only competes with it.
  */
 export const interactionEntityWidgets: WidgetProvider<WidgetContext> = {
   id: "interaction-entity",
   widgets({ interaction }) {
     if (!interaction) return [];
     const { pane, view, busy } = interaction;
+    const game = view.document.entities.some(entity => entity.behaviors.some(behavior =>
+      pane.catalog.behaviorType(behavior.type)?.outputs?.some(port => port.representation === GAME_HUD_REPRESENTATION)));
+    if (game) return [];
     return view.controlCandidates.flatMap((candidate): ControlWidget[] => {
       const entity = view.document.entities.find(item => item.id === candidate.entityId);
       if (!entity) return [];

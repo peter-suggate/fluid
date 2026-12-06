@@ -22,7 +22,7 @@ import { leaksKind } from "./leaks";
 import { sandbagKind, sandbagMass } from "./sandbag";
 
 export const DAM_KEEPER_SCENE_ID = "dam-keeper";
-export const DAM_CONTROLS = "W/S: Walk | A/D: Turn | Left click: Patch | Right click: Throw sandbag | Middle drag: Look";
+export const DAM_CONTROLS = "WASD/Arrows: Walk | Click: Patch a leak | Right-click: Throw a sandbag";
 const ROUND_S = 120;
 
 type Triple = readonly [number, number, number];

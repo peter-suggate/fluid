@@ -4,7 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore, t
 import { useStore } from "zustand";
 import type { CameraState, SceneDescription, Vec3 } from "../../core/model";
 import { visibleToolSurface } from "../../core/voxel-editor/surface";
-import { add, orbit, scale } from "../../core/math";
+import { add, cameraBasis, orbit, ORBIT_RATE_PER_PIXEL, scale } from "../../core/math";
 import { viewportProjector, viewportRayForPointer } from "../../core/webgpu-camera";
 import { editorEntityContext } from "../../core/editor-entity-catalog";
 import { targetAtRay, targetSurfaceNormal } from "../../core/editor-probe-catalog";
@@ -40,7 +40,8 @@ import { Button, NumberInput, Select, Switch } from "../../../components/ui";
 import { pickInteractiveEntity, previewBounds, previewNormalAt, previewOutline, rayHorizontalPlane, rotateVector, rotationDegrees, rotationFromDegrees, snapPosition, type Ray, type SurfaceHit } from "./geometry";
 import { interactionPane, interactionPanesVersion, subscribeInteractionPanes, type InteractionPane } from "./pane";
 import { interactiveEntityActions } from "./ring";
-import { GameHud } from "./game-hud";
+import { GameHud, gameHudSource, type GameHudKeys } from "./game-hud";
+import { CURSOR_REPRESENTATION, gameCursor } from "../../games/kit/controls";
 
 /**
  * The interactive UI: a toolstrip row that arms placement, an overlay that
@@ -56,6 +57,8 @@ import { GameHud } from "./game-hud";
 
 const ROTATE_STEP_RAD = Math.PI / 12;
 const DRAG_THRESHOLD_PX = 4;
+/** How fast Q/E turn the view in a game: a quarter turn in about a second. */
+const TURN_VIEW_RAD_S = 1.5;
 
 // ---- hooks ------------------------------------------------------------------
 
@@ -82,6 +85,10 @@ function modalOpen(session: PaneSession): boolean {
 export { keyLabel };
 
 function bindingLabel(action: ActionDefinition | undefined): string | undefined {
+  const codes = new Set(action?.bindings.flatMap((candidate) => candidate.device === "keyboard" ? [candidate.code] : []) ?? []);
+  const groups = [["WASD", ["KeyW", "KeyA", "KeyS", "KeyD"]], ["Arrows", ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]]] as const;
+  const sets = groups.filter(([, keys]) => keys.every((key) => codes.has(key))).map(([label]) => label);
+  if (sets.length) return sets.join("/");
   const binding = action?.bindings.find((candidate) => candidate.device !== "pointer-motion");
   if (!binding) return undefined;
   if (binding.device === "keyboard") return keyLabel(binding.code);
@@ -276,6 +283,14 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
   const pointerClient = useRef<{ x: number; y: number } | undefined>(undefined);
   const live = useRef({ focused, viewportMode });
   live.current = { focused, viewportMode };
+  /** The HUD's keys (pause, the cards), asked before play's own. */
+  const hudKeys = useRef<GameHudKeys | undefined>(undefined);
+  /** Q/E held to turn the view while a game runs. */
+  const turnKeys = useRef(new Set<string>());
+  /** The cursor's hint, placed beside the pointer every frame without a render. */
+  const cursorHint = useRef<HTMLDivElement>(null);
+  const pointerInside = useRef(false);
+  const game = gameHudSource(pane, view) !== undefined;
 
   const canvas = () => layer.current?.parentElement?.querySelector("canvas") ?? null;
   const rayAt = (clientX: number, clientY: number): Ray | undefined => {
@@ -307,10 +322,12 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       if (current.view.context === "play") {
         claim(event);
         pointerRay.current = ray; pointerClient.current = { x: event.clientX, y: event.clientY };
+        // Alt with the left button always looks: a trackpad has no middle button, and games bind both of the others.
+        if (event.altKey && event.button === 0) { press.current = { ...base, kind: "look" }; (event.target as Element).setPointerCapture(event.pointerId); return; }
         const bound = pane.router.button(event.button, true);
         if (bound) pane.pumpInput();
-        // An unbound left or middle drag looks; a game that binds the left button still orbits on the middle one.
-        if (!bound && (event.button === 0 || event.button === 1)) press.current = { ...base, kind: "look" };
+        // An unbound button's drag looks; a game that binds the left and right buttons still orbits on the middle one.
+        if (!bound) press.current = { ...base, kind: "look" };
         (event.target as Element).setPointerCapture(event.pointerId);
         return;
       }
@@ -352,6 +369,7 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
         }
         return;
       }
+      pointerInside.current = onCanvas(event);
       if (current.view.context === "play") {
         if (locked && onCanvas(event)) { claim(event); look(event.movementX, event.movementY); return; }
         // Unlocked, the pointer aims: behaviors read it (and the surface under it) as PointerSample.
@@ -429,19 +447,24 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
     const claim = (event: Event) => { event.preventDefault(); event.stopPropagation(); };
     const keyDown = (event: KeyboardEvent) => {
       const current = pane.state;
-      const playing = current.view.context === "play";
+      // A running game owns the keyboard as a possessed entity does, whether or not anyone is possessed (two players
+      // on one keyboard drive game-scoped actions): its unbound keys must not reach the editor's shortcuts.
+      const gaming = current.view.running && gameHudSource(pane, current.view) !== undefined;
+      const playing = current.view.context === "play" || gaming;
       if (editingText(event.target) || modalOpen(session)) { if (playing) pane.dropInput(); return; }
       if (event.metaKey || event.ctrlKey) {
         if(event.code==='KeyD'&&!playing&&!current.view.running&&current.selectedEntityId){claim(event);if(!event.repeat)void pane.duplicate(current.selectedEntityId);}
         return;
       }
+      if (hudKeys.current?.(event.code, event.repeat)) { claim(event); return; }
       if (playing) {
         claim(event);
         if (event.code === "Escape") { void releaseControl(); return; }
-        if (pane.router.key(event.code, true, event.repeat)) pane.pumpInput();
+        if (pane.router.key(event.code, true, event.repeat)) { pane.pumpInput(); return; }
+        if (gaming && (event.code === "KeyQ" || event.code === "KeyE")) turnKeys.current.add(event.code);
         return;
       }
-      if (current.view.running && current.view.target && pane.router.key(event.code, true, event.repeat)) { claim(event); pane.pumpInput(); return; }
+      if (current.view.running && pane.router.key(event.code, true, event.repeat)) { claim(event); pane.pumpInput(); return; }
       if (current.draft) {
         if (event.code === "Escape") { claim(event); pane.cancelPlacement(); return; }
         if (event.code === "KeyQ") { claim(event); pane.rotatePlacement(ROTATE_STEP_RAD); return; }
@@ -456,10 +479,11 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       }
     };
     const keyUp = (event: KeyboardEvent) => {
+      if (turnKeys.current.delete(event.code)) claim(event);
       if (pane.router.key(event.code, false)) { claim(event); pane.pumpInput(); }
     };
-    const blur = () => pane.dropInput();
-    const visibility = () => { if (document.visibilityState !== "visible") pane.dropInput(); };
+    const blur = () => { turnKeys.current.clear(); pane.dropInput(); };
+    const visibility = () => { if (document.visibilityState !== "visible") { turnKeys.current.clear(); pane.dropInput(); } };
     window.addEventListener("keydown", keyDown, true);
     window.addEventListener("keyup", keyUp, true);
     window.addEventListener("blur", blur);
@@ -469,6 +493,7 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       window.removeEventListener("keyup", keyUp, true);
       window.removeEventListener("blur", blur);
       document.removeEventListener("visibilitychange", visibility);
+      turnKeys.current.clear();
       pane.dropInput();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -499,11 +524,17 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
 
   // ---- the running loop: input and aim, once per frame -------------------------------------
   useEffect(() => {
-    if (!view.running) return;
-    let frame = 0;
-    const tick = () => {
-      const current = pane.state.view;
+    if (!view.running) { turnKeys.current.clear(); return; }
+    let frame = 0, last = performance.now();
+    const tick = (now: number) => {
+      const current = pane.state.view, dt_s = Math.min(0.1, Math.max(0, (now - last) / 1000));
+      last = now;
       pane.pumpInput();
+      // Q/E turn the view about what it looks at: E carries the camera to its right, as a drag to the left does.
+      const turn = (turnKeys.current.has("KeyE") ? 1 : 0) - (turnKeys.current.has("KeyQ") ? 1 : 0);
+      if (turn) session.ui.getState().setCamera((cam) => orbit(cam, -turn * TURN_VIEW_RAD_S * dt_s / ORBIT_RATE_PER_PIXEL, 0));
+      const basis = cameraBasis(session.ui.getState().camera);
+      pane.view({ position_m: basis.position, forward: basis.forward, right: basis.right });
       const body = current.controlledEntityId ? current.snapshot?.bodies.find((candidate) => candidate.entityId === current.controlledEntityId) : undefined;
       if (body) {
         const eye_m = { x: body.transform.position_m.x, y: body.bounds_m.max.y - 0.15, z: body.transform.position_m.z };
@@ -515,6 +546,8 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
       const client = pointerClient.current;
       if (client && !document.pointerLockElement) pointerRay.current = rayAt(client.x, client.y) ?? pointerRay.current;
       pane.pointer(pointerSample(session.scene.getState().scene, document.pointerLockElement ? undefined : pointerRay.current));
+      const hint = cursorHint.current, rect = layer.current?.getBoundingClientRect();
+      if (hint && rect && client) hint.style.transform = `translate(${client.x - rect.left + 18}px, ${client.y - rect.top + 14}px)`;
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -585,16 +618,22 @@ function InteractionLayerBody({ pane, focused }: { pane: InteractionPane; focuse
     return { leftFraction: Math.min(0.78, Math.max(0.02, (at.x + 18) / box.width)), topFraction: Math.min(0.7, Math.max(0.04, (at.y - 24) / box.height)) };
   })();
 
+  // What a click would do under the pointer, from whichever behavior publishes it (lib/games/kit/controls.ts).
+  const cursorPublication = view.running && view.context === "play" && !locked && pointerInside.current
+    ? view.publications?.find((p) => p.representation === CURSOR_REPRESENTATION && p.entityId === view.controlledEntityId) : undefined;
+  const cursor = cursorPublication ? gameCursor(cursorPublication.value) : undefined;
+
   return <div ref={layer} className="interactive-layer" data-interactive-context={view.context} data-testid="interactive-layer">
     {box && <svg className="interactive-overlay" width={box.width} height={box.height} aria-hidden>
       {shapes}
       {labels}
-      {view.context === "play" && <g className="interactive-crosshair">
+      {view.context === "play" && locked && <g className="interactive-crosshair">
         <circle cx={box.canvasLeft + box.canvasWidth / 2} cy={box.canvasTop + box.canvasHeight / 2} r={2.5} />
       </g>}
     </svg>}
-    {view.context === "play" && <ControlStrip pane={pane} view={view} locked={locked} onLock={() => canvas()?.requestPointerLock()} onRelease={() => void releaseControl()} />}
-    <GameHud pane={pane} view={view} />
+    {view.context === "play" && !game && <ControlStrip pane={pane} view={view} locked={locked} onLock={() => canvas()?.requestPointerLock()} onRelease={() => void releaseControl()} />}
+    <GameHud pane={pane} view={view} keys={hudKeys} />
+    {cursor && <div ref={cursorHint} className={`game-cursor-hint is-${cursor.state}`} data-testid="game-cursor-hint">{cursor.label}</div>}
     {(view.context === "play" || view.running) && view.target && <Prompts pane={pane} view={view} />}
     {selected && selectedAnchor && !draft && view.context !== "play" && <Inspector key={selected.id} pane={pane} entity={selected} view={view} anchor={selectedAnchor} />}
   </div>;
@@ -639,7 +678,7 @@ function ControlStrip({ pane, view, locked, onLock, onRelease }: {
   const entity = view.document.entities.find((candidate) => candidate.id === view.controlledEntityId);
   const actions = entity?.behaviors.flatMap((behavior) => pane.catalog.behaviorType(behavior.type)?.actions ?? []) ?? [];
   const keys = [
-    ...actions.map((action) => action.id === "move" ? "W/S ↑/↓ · Walk   ·   A/D ←/→ · Turn" : `${bindingLabel(action) ?? action.label} · ${action.label}`),
+    ...actions.map((action) => `${bindingLabel(action) ?? action.label} · ${action.label}`),
     ...(view.document.ladders?.length ? ["Hold Space beside the ladder to climb onto the board"] : []),
     "Drag to orbit the view",
   ];

@@ -80,3 +80,14 @@ test("a controllable entity offers take-control, then a pad built from its behav
   assert.deepEqual(router.clear().map(release => release.value), [[0, 0]]);
   assert.equal(router.holding(), false);
 });
+
+test("a game scene offers no pads: its card plays, its legend lists the keys and Esc pauses", async () => {
+  const { createDamKeeperScene } = await import("../../../games/dam-keeper/scene");
+  const document = interactionCatalog.planDocument(createDamKeeperScene().interaction!, interactionCatalog.hostCapabilities).document;
+  const pane = { catalog: interactionCatalog, router: new ViewportInputRouter(interactionCatalog) } as unknown as InteractionPane;
+  for (const controlled of [false, true]) {
+    const view: InteractionView = { generation: 1, documentRevision: 1, document, readiness: { state: "ready", reasons: [] }, running: controlled,
+      context: controlled ? "play" : "edit", controlledEntityId: controlled ? "bub" : undefined, controlCandidates: [{ entityId: "bub", availability: { available: true } }] };
+    assert.deepEqual(collectWidgets([interactionEntityWidgets], { paneId: "a", scene: createPaddleboatsScene(), interaction: { pane, view, busy: false } }), []);
+  }
+});

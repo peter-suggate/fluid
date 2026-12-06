@@ -172,6 +172,16 @@ export interface PointerSample {
   readonly direction: Vec3;
   readonly hit?: { readonly point_m: Vec3; readonly normal: Vec3; readonly distance_m: number };
 }
+/**
+ * The player's camera while the scene runs: the viewport's eye, its unit view direction and its unit right (the
+ * screen's +x in the world). Behaviors steer "up the screen" from it (screenMove, lib/games/kit/controls.ts): the right axis stays
+ * defined when the camera looks straight down, where the view direction has no ground component.
+ */
+export interface CameraSample {
+  readonly position_m: Vec3;
+  readonly forward: Vec3;
+  readonly right: Vec3;
+}
 /** A behavior's latest value on a declared output, kept by the host for the UI (the HUD reads "game.hud"). */
 export interface Publication {
   readonly entityId: string;
@@ -199,6 +209,8 @@ export interface BehaviorTickContext extends TickIdentity {
   readonly sensors?: readonly { readonly sensorEntityId: string; readonly visitorEntityId: string; readonly entered: boolean }[];
   /** The pointer while the scene runs (PointerSample), when the UI has sent one. */
   readonly pointer?: PointerSample;
+  /** The player's camera while the scene runs (CameraSample), when the UI has sent one. */
+  readonly camera?: CameraSample;
   /** Host capability observations for this behavior, by capability id (fluid-volume: liquid m^3 by probe id, measured
    * by this tick's fluid step: fresh in after-physics, the last tick's before it). */
   readonly observations?: Readonly<Record<string, JsonValue>>;
@@ -232,6 +244,7 @@ export type InteractionCommand =
   | { readonly kind: "release-control" }
   | { readonly kind: "aim"; readonly origin_m: Vec3; readonly direction: Vec3 }
   | { readonly kind: "pointer"; readonly pointer: PointerSample | null }
+  | { readonly kind: "view"; readonly camera: CameraSample }
   | { readonly kind: "action"; readonly action: ActionSample }
   | { readonly kind: "transport"; readonly action: "play" | "pause" | "reset" };
 export interface CommandEnvelope {

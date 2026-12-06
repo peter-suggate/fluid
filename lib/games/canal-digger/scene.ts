@@ -65,7 +65,7 @@ const CANAL_POOLS: Record<CanalLevel, NonNullable<SceneDescription["fluid"]["bri
   3: { f: 339, c: 20, b: 4, k: 479, particles: 31290 },
 };
 const ceil8 = (n: number) => Math.ceil(n / 8) * 8;
-export const CANAL_CONTROLS = "Left drag: Dig | Right drag: Build wall | Middle drag: Look";
+export const CANAL_CONTROLS = "Drag: Dig | Shift+Drag/Right drag: Build wall";
 
 /** Terrain operations in the scene's voxel frame (cells from the container's -x, floor, -z corner). */
 export function canalTerrainPatches(scene: SceneDescription, ops: readonly TerrainOp[]): SolidWorldVoxelPatch[] {

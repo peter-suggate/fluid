@@ -46,7 +46,7 @@ export function rotateAbout(v: Vec3, axis: Vec3, angle: number): Vec3 {
 }
 
 /** Drag sensitivity, radians per pixel, shared by both orbit axes. */
-const ORBIT_RATE_PER_PIXEL = 0.007;
+export const ORBIT_RATE_PER_PIXEL = 0.007;
 /** The turntable never quite reaches the poles, where `right` would vanish. */
 const ELEVATION_LIMIT_RAD = 1.35;
 

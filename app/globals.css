@@ -2673,6 +2673,21 @@ button.rail-cost-name:not(:disabled):hover, button.rail-cost-name[aria-expanded=
 .game-hud-objective { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
 .game-hud-objective meter { width: 64px; height: 8px; }
 .game-hud-objective.is-done { color: var(--green, #6bbf59); }
+/* Legends: key caps per entry, a heading per player's row; the strip is play's legend, low in the view. */
+.game-hud-legend { display: flex; flex-direction: column; gap: 6px; }
+.game-hud-legend > .game-hud-controls:last-child:not(:first-child) { opacity: .72; }
+.game-hud-strip { position: absolute; left: 50%; bottom: 82px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 4px; max-width: calc(100% - 32px); padding: 5px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--overlay); backdrop-filter: var(--frost); box-shadow: var(--shadow-card); pointer-events: none; }
+.game-hud-caps { display: inline-flex; align-items: center; gap: 2px; }
+.game-hud-or, .game-hud-plus { color: var(--muted); font: var(--text-micro); opacity: 0.8; }
+.game-hud-controls li.game-hud-heading { color: var(--accent); font: var(--text-tag); letter-spacing: var(--track-wide); text-transform: uppercase; }
+.game-hud-status { display: inline-flex; align-items: baseline; gap: 5px; color: var(--muted); }
+.game-hud-status b { color: inherit; font: var(--text-tag); }
+.game-hud-eyebrow { color: var(--muted); font: var(--text-tag); letter-spacing: var(--track-wide); text-transform: uppercase; }
+.game-hud-card button kbd { margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: var(--radius-s); font: var(--text-micro); opacity: 0.75; }
+.game-hud-card button.game-hud-leave { min-width: 0; padding: 2px 6px; border: none; background: none; color: var(--muted); font: var(--text-micro); text-decoration: underline; }
+/* What a click would do under the pointer (game.cursor): placed beside it every frame by the layer. */
+.game-cursor-hint { position: absolute; left: 0; top: 0; padding: 2px 8px; border: 1px solid var(--accent-line); border-radius: var(--radius-s); background: var(--overlay); backdrop-filter: var(--frost); color: var(--accent); font: var(--text-micro); white-space: nowrap; pointer-events: none; will-change: transform; }
+.game-cursor-hint.is-blocked { border-color: var(--amber); color: var(--amber); }
 
 /* The inspector is a toolstrip; these are only the parts a toolstrip has no row for. */
 .interactive-kind-tag { color: var(--dim); font: var(--text-micro); text-transform: none; letter-spacing: 0; }

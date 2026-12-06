@@ -2,16 +2,24 @@
  * The generic game HUD (lane G's kit): drawn for any behavior that publishes "game.hud" (lib/games/kit/hud.ts).
  *
  * Before the scene runs it is the round's card: title, intro, the controls legend and Play, which takes control of
- * the scene's player (the first controllable entity) and runs. While it runs it is a bar: score, timer and each
- * objective's progress; at the end, the message with Again (and Next, when a next level is authored). Those two are
- * the round's game-scoped actions, pressed through the input router like any other action. Nothing here names a game.
+ * the scene's player (the first controllable entity) and runs. While it runs it is a bar (score, timer, each
+ * objective's progress and any "game.status" lines) over a legend strip at the bottom; at the end, the message with
+ * Again (and Next, when a next level is authored). Esc pauses into a card with Resume and Restart. Again and Next are
+ * the round's game-scoped actions, pressed through the input router like any other action.
+ *
+ * The keyboard follows the games' conventions (docs/plans/games/controls.md): Enter or Space plays, resumes or goes
+ * on, R restarts from a card, Esc pauses (and resumes). A result card ignores keys for its first second, so a fire
+ * key still held from the last shot cannot skip it. The layer asks `keys` first and claims what it handles.
+ * Nothing here names a game.
  */
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { InteractionView, JsonObject } from "../../interaction";
-import { GAME_HUD_REPRESENTATION, gameHudState, parseControls, type GameHudCard } from "../../games/kit/hud";
+import { GAME_HUD_REPRESENTATION, gameHudState, keyCaps, parseControls, type GameControl, type GameHudCard } from "../../games/kit/hud";
+import { STATUS_REPRESENTATION } from "../../games/kit/controls";
 import type { InteractionPane } from "./pane";
 
-function hudSource(pane: InteractionPane, view: InteractionView) {
+/** The behavior whose "game.hud" output this pane draws, if the scene is a game. */
+export function gameHudSource(pane: InteractionPane, view: InteractionView) {
   for (const entity of view.document.entities) for (const behavior of entity.behaviors) {
     const plugin = pane.catalog.behaviorType(behavior.type);
     if (plugin?.outputs?.some(port => port.representation === GAME_HUD_REPRESENTATION)) return { entity, behavior, plugin };
@@ -19,42 +27,124 @@ function hudSource(pane: InteractionPane, view: InteractionView) {
   return undefined;
 }
 
+/** The layer's keyboard hook: handle a key for the HUD, returning whether it was the HUD's. */
+export type GameHudKeys = (code: string, repeat: boolean) => boolean;
+
+/** The app's own keys in a game, appended to every game's legend (the camera and the pause). */
+export const APP_CONTROLS: readonly GameControl[] = Object.freeze([
+  { keys: "Q/E", label: "Turn view" }, { keys: "Scroll", label: "Zoom" }, { keys: "Alt+Drag", label: "Orbit" }, { keys: "Esc", label: "Pause" },
+]);
+const RESULT_KEY_DELAY_MS = 1000;
+
 const text = (config: JsonObject, key: string) => typeof config[key] === "string" ? config[key] as string : "";
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-export function GameHud({ pane, view }: { pane: InteractionPane; view: InteractionView }) {
-  const source = hudSource(pane, view);
+function Caps({ keys }: { keys: string }) {
+  return <span className="game-hud-caps">{keyCaps(keys).map((chord, i) => <Fragment key={i}>
+    {i > 0 && <span className="game-hud-or">/</span>}
+    {chord.map((cap, j) => <Fragment key={j}>{j > 0 && <span className="game-hud-plus">+</span>}<kbd>{cap}</kbd></Fragment>)}
+  </Fragment>)}</span>;
+}
+
+/** Legend rows: a heading starts a new row (a player's own keys); an unnamed heading only breaks the row. */
+export function Legend({ controls, className }: { controls: readonly GameControl[]; className: string }) {
+  const rows: GameControl[][] = [[]];
+  for (const control of controls) { if (control.heading && rows.at(-1)!.length) rows.push([]); if (!control.heading || control.label) rows.at(-1)!.push(control); }
+  return <div className={className}>{rows.filter(row => row.length).map((row, r) => <ul key={r} className="game-hud-controls">
+    {row.map(c => c.heading
+      ? <li key={`#${c.label}`} className="game-hud-heading">{c.label}</li>
+      : <li key={`${c.keys}:${c.label}`}>{c.keys && <Caps keys={c.keys} />}<span>{c.label}</span></li>)}
+  </ul>)}</div>;
+}
+/** The app's keys on a card: a row of their own under the game's. */
+const ROW_BREAK: GameControl = { keys: "", label: "", heading: true };
+
+export function GameHud({ pane, view, keys }: { pane: InteractionPane; view: InteractionView; keys?: MutableRefObject<GameHudKeys | undefined> }) {
+  const source = gameHudSource(pane, view);
   const release = useRef<(() => void) | undefined>(undefined);
+  const [left, setLeft] = useState(false);
+  const resultAt = useRef<number | undefined>(undefined);
   useEffect(() => () => release.current?.(), []);
-  if (!source) return null;
-  const card: GameHudCard = { title: text(source.behavior.config, "title") || source.entity.name, intro: text(source.behavior.config, "intro"),
-    controls: parseControls(text(source.behavior.config, "controls")) };
-  const publication = view.publications?.find(p => p.entityId === source.entity.id && p.behaviorId === source.behavior.id && p.representation === GAME_HUD_REPRESENTATION);
+  useEffect(() => { if (view.running) setLeft(false); }, [view.running]);
+
+  const publication = source && view.publications?.find(p => p.entityId === source.entity.id && p.behaviorId === source.behavior.id && p.representation === GAME_HUD_REPRESENTATION);
   const state = publication ? gameHudState(publication.value) : undefined;
+  const ended = Boolean(state && state.status !== "play");
+  if (!ended) resultAt.current = undefined;
+  else resultAt.current ??= performance.now();
   const player = view.controlCandidates.find(c => c.availability.available)?.entityId;
   const ready = view.readiness.state === "ready";
+  const paused = !view.running && Boolean(state) && !ended;
+  const intro = !view.running && !state;
+
   /** A game action is a button press through the router: down now, up on the next frame. */
   const press = (actionId: string) => {
-    if (!pane.router.virtual(source.entity.id, source.behavior.id, actionId, true)) return;
+    if (!source || !pane.router.virtual(source.entity.id, source.behavior.id, actionId, true)) return;
     pane.pumpInput();
     const frame = requestAnimationFrame(() => { pane.router.virtual(source.entity.id, source.behavior.id, actionId, false); pane.pumpInput(); release.current = undefined; });
     release.current = () => cancelAnimationFrame(frame);
   };
-  const legend = card.controls.length > 0 && <ul className="game-hud-controls">
-    {card.controls.map(c => <li key={`${c.keys}:${c.label}`}>{c.keys && <kbd>{c.keys}</kbd>}<span>{c.label}</span></li>)}
-  </ul>;
+  const play = () => { if (ready) void (player ? pane.control(player) : pane.transport("play")); };
+  const pause = () => {
+    if (typeof document !== "undefined" && document.pointerLockElement) document.exitPointerLock();
+    void pane.transport("pause");
+  };
+  /** Restart from a paused card: the round's restart is an input, and input needs the scene running. */
+  const restart = async () => {
+    if (!view.running) {
+      if (!ready) return;
+      const result = await (player ? pane.control(player) : pane.transport("play"));
+      if (!result.accepted) return;
+    }
+    requestAnimationFrame(() => press("restart"));
+  };
+  const leave = () => { setLeft(true); void pane.release(); };
 
-  if (!view.running && (!state || state.status === "play")) {
-    return <div className="game-hud-card" role="dialog" aria-label={card.title} data-testid="game-hud-card">
-      <h2>{card.title}</h2>
-      {card.intro && <p>{card.intro}</p>}
-      {legend}
-      <button type="button" className="game-hud-play" data-testid="game-hud-play" disabled={!ready}
-        onClick={() => void (player ? pane.control(player) : pane.transport("play"))}>
-        {ready ? state ? "Resume" : "Play" : view.readiness.reasons[0] ?? "Preparing…"}
-      </button>
+  if (keys) keys.current = !source ? undefined : (code, repeat) => {
+    const confirm = code === "Enter" || code === "NumpadEnter" || code === "Space";
+    if (left) return false;
+    if (intro) { if (!confirm) return false; if (!repeat) play(); return true; }
+    if (paused) {
+      if (!confirm && code !== "Escape" && code !== "KeyR") return false;
+      if (!repeat) { if (code === "KeyR") void restart(); else play(); }
+      return true;
+    }
+    if (ended && view.running) {
+      if (!confirm && code !== "KeyR") return false;
+      if (!repeat && performance.now() - (resultAt.current ?? 0) >= RESULT_KEY_DELAY_MS) press(code !== "KeyR" && state!.canAdvance ? "next" : "restart");
+      return true;
+    }
+    if (view.running && code === "Escape") { if (!repeat) pause(); return true; }
+    return false;
+  };
+  if (!source) return null;
+
+  const card: GameHudCard = { title: text(source.behavior.config, "title") || source.entity.name, intro: text(source.behavior.config, "intro"),
+    controls: parseControls(text(source.behavior.config, "controls")) };
+  const legend = (className: string) => <Legend className={className} controls={[...card.controls, ROW_BREAK, ...APP_CONTROLS]} />;
+
+  if (left && !view.running) return null;
+  if (intro || paused) {
+    return <div className="game-hud-card" role="dialog" aria-label={card.title} data-testid={paused ? "game-hud-paused" : "game-hud-card"}>
+      {paused ? <><small className="game-hud-eyebrow">{card.title}</small><h2>Paused</h2></> : <h2>{card.title}</h2>}
+      {!paused && card.intro && <p>{card.intro}</p>}
+      {legend("game-hud-legend")}
+      <div className="game-hud-actions">
+        <button type="button" className="game-hud-play" data-testid="game-hud-play" disabled={!ready} onClick={play}>
+          {ready ? <>{paused ? "Resume" : "Play"} <kbd>Enter</kbd></> : view.readiness.reasons[0] ?? "Preparing…"}
+        </button>
+        {paused && <button type="button" data-testid="game-hud-restart" disabled={!ready} onClick={() => void restart()}>Restart <kbd>R</kbd></button>}
+      </div>
+      {paused && <button type="button" className="game-hud-leave" data-testid="game-hud-leave" onClick={leave}>Leave the game to edit the scene</button>}
     </div>;
   }
+
+  const statuses = new Map<string, string[]>();
+  for (const p of view.publications ?? []) {
+    if (p.representation !== STATUS_REPRESENTATION || typeof p.value !== "string" || !p.value) continue;
+    statuses.set(p.entityId, [...statuses.get(p.entityId) ?? [], p.value]);
+  }
+  const name = (entityId: string) => view.document.entities.find(e => e.id === entityId)?.name ?? entityId;
   return <>
     <div className="game-hud-bar" role="status" aria-live="polite" data-testid="game-hud-bar">
       <strong>{card.title}</strong>
@@ -65,15 +155,18 @@ export function GameHud({ pane, view }: { pane: InteractionPane; view: Interacti
         <meter min={0} max={o.target} value={Math.min(o.value, o.target)} />
         <small>{o.value}/{o.target}{o.unit ? ` ${o.unit}` : ""}</small>
       </span>)}
-      {legend}
+      {[...statuses].map(([entityId, lines]) => <span key={entityId} className="game-hud-status" data-testid="game-hud-status">
+        <b>{name(entityId)}</b> {lines.join(" · ")}
+      </span>)}
     </div>
-    {state && state.status !== "play" && <div className={`game-hud-card is-${state.status}`} role="dialog" data-testid="game-hud-result">
+    {!ended && <Legend className="game-hud-strip" controls={[...card.controls, { keys: "Esc", label: "Pause" }]} />}
+    {state && ended && <div className={`game-hud-card is-${state.status}`} role="dialog" data-testid="game-hud-result">
       <h2>{state.status === "won" ? "You did it!" : "Round over"}</h2>
       {state.message && <p>{state.message}</p>}
       <p className="game-hud-final">{state.score} points</p>
       <div className="game-hud-actions">
-        <button type="button" data-testid="game-hud-restart" onClick={() => press("restart")}>Again</button>
-        {state.canAdvance && <button type="button" className="game-hud-play" data-testid="game-hud-next" onClick={() => press("next")}>Next level</button>}
+        <button type="button" className={state.canAdvance ? "" : "game-hud-play"} data-testid="game-hud-restart" onClick={() => press("restart")}>Again <kbd>{state.canAdvance ? "R" : "Enter"}</kbd></button>
+        {state.canAdvance && <button type="button" className="game-hud-play" data-testid="game-hud-next" onClick={() => press("next")}>Next level <kbd>Enter</kbd></button>}
       </div>
     </div>}
   </>;

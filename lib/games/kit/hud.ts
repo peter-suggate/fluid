@@ -22,15 +22,27 @@ export interface GameHudState {
 export interface GameHudCard {
   readonly title: string;
   readonly intro: string;
-  readonly controls: readonly { readonly keys: string; readonly label: string }[];
+  readonly controls: readonly GameControl[];
 }
+/** One legend entry: keys and what they do, or (heading) the name a group of entries is for, such as a player's ship. */
+export interface GameControl { readonly keys: string; readonly label: string; readonly heading?: true }
 
-/** "Left drag: Dig | Right drag: Build" as legend rows. */
+/**
+ * "Left drag: Dig | Right drag: Build" as legend rows. An item "#Jackdaw" heads the items after it (a player's own
+ * keys). Keys read as caps (keyCaps): "A/D" is either of two, "Shift+Drag" a chord.
+ */
 export function parseControls(text: string): GameHudCard["controls"] {
-  return text.split("|").map(item => item.trim()).filter(Boolean).map(item => {
+  return text.split("|").map(item => item.trim()).filter(Boolean).map((item): GameControl => {
+    if (item.startsWith("#")) return { keys: "", label: item.slice(1).trim(), heading: true };
     const at = item.indexOf(":");
     return at < 0 ? { keys: "", label: item } : { keys: item.slice(0, at).trim(), label: item.slice(at + 1).trim() };
   });
+}
+
+/** A legend entry's keys as alternatives of chords: "A/D" is either cap, "Shift+Drag/Right drag" a chord or a cap. */
+export function keyCaps(keys: string): readonly (readonly string[])[] {
+  if (keys === "/" || keys === "+") return [[keys]];
+  return keys.split("/").map(alt => alt.split("+").map(k => k.trim()).filter(Boolean)).filter(alt => alt.length > 0);
 }
 
 const isObject = (v: JsonValue | undefined): v is JsonObject => Boolean(v) && typeof v === "object" && !Array.isArray(v);

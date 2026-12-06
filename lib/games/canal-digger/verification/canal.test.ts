@@ -114,6 +114,20 @@ test('the possessed digger turns a held button and the pointer surface into soli
     await press('build', false);
     assert.equal(edits.at(-1)!.payload.operation, 'fill');
     assert.equal(edits.at(-1)!.payload.materialId, 2);
+    // Shift with the left drag builds too (a trackpad has no comfortable right drag), and the cursor says which.
+    const cursor = () => h.getView().publications!.find(p => p.entityId === 'digger' && p.representation === 'game.cursor')?.value;
+    await h.advance(1 / 60);
+    assert.deepEqual(cursor(), { state: 'ready', label: 'Dig' }, 'a click would dig here');
+    await press('buildMode', true); await h.advance(1 / 60);
+    assert.deepEqual(cursor(), { state: 'ready', label: 'Build wall' }, 'with Shift held a click would build');
+    const before = edits.length;
+    await press('dig', true);
+    for (let i = 0; i < 4; i++) await h.advance(1 / 60);
+    await press('dig', false); await press('buildMode', false);
+    assert.ok(edits.length > before && edits.slice(before).every(e => e.payload.operation === 'fill'), 'Shift+drag builds and never digs');
+    await send({ kind: 'pointer', pointer: { origin_m: { x: 5, y: 2.9, z: 0 }, direction: { x: 0, y: -1, z: 0 }, hit: { ...hit, point_m: { x: 5, y: 0.9, z: 0 } } } });
+    await h.advance(1 / 60);
+    assert.deepEqual(cursor(), { state: 'blocked', label: "Can't dig here" }, 'outside the dig area the cursor says why');
     assert.deepEqual(inflow[0], { enabled: true }, 'the spring opens with the round');
   } finally { await h.dispose(); }
 });

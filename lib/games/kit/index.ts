@@ -15,6 +15,7 @@ export const gameKitBundle: GameBundle = {
 export * from "./bundle";
 export * from "./document";
 export * from "./hud";
+export * from "./controls";
 export * from "./round";
 export * from "./schema";
 export * from "./volume-sensor";

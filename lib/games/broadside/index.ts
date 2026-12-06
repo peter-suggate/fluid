@@ -60,7 +60,7 @@ export function createBroadsideScene(): SceneDescription {
   const round = gameEntity(roundKind, "round", { x: 0, y: ARENA.height_m - .3, z: 0 }, {
     title: "Broadside",
     intro: "Two ships, one cove. Hoist sail, bring your guns to bear and fire: holes below the waterline let the sea in. The ship that founders loses.",
-    controls: `Player 1: ${BROADSIDE_KEYS[1].label} | Player 2: ${BROADSIDE_KEYS[2].label}`,
+    controls: `#Player 1 · Jackdaw | ${BROADSIDE_KEYS[1].legend} | #Player 2 · Kestrel | ${BROADSIDE_KEYS[2].legend}`,
     durationS: 0, target: 0, win: "score", won: "Victory!", lost: "",
   });
   scene.interaction = gameDocument([round, ...ships], ports);

@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Vec3 } from "../../core/model";
 import type {
   BehaviorRecord,
+  CameraSample,
   CommandResult,
   Connection,
   DocumentInspection,
@@ -97,6 +98,7 @@ export class InteractionPane {
   private readonly prefix = `ui:${Math.random().toString(36).slice(2, 8)}`;
   private lastAim?: { origin: Vec3; direction: Vec3; generation: number };
   private lastPointer?: { key: string; generation: number };
+  private lastView?: { camera: CameraSample; generation: number };
   private readonly unsubscribe: () => void;
   /** Requests in flight; `busy` is this count, so one finishing cannot clear another's. */
   private inFlight = 0;
@@ -138,7 +140,7 @@ export class InteractionPane {
   private rebind(view: InteractionView, before: InteractionView): UnsequencedSample[] {
     const dropped = (before.running && !view.running) || view.generation !== before.generation
       || (before.controlledEntityId !== undefined && view.controlledEntityId !== before.controlledEntityId);
-    if (view.generation !== before.generation) { this.lastAim = undefined; this.lastPointer = undefined; }
+    if (view.generation !== before.generation) { this.lastAim = undefined; this.lastPointer = undefined; this.lastView = undefined; }
     const releases = dropped ? this.router.clear() : [];
     this.router.update(view);
     // A release for an action the host already dropped is harmless; one it still holds is required.
@@ -365,6 +367,16 @@ export class InteractionPane {
     if (last && last.generation === view.generation && near(last.origin, origin_m, AIM_EPSILON) && near(last.direction, direction, AIM_EPSILON)) return;
     this.lastAim = { origin: origin_m, direction, generation: view.generation };
     void this.send({ kind: "aim", origin_m, direction }, { quiet: true });
+  }
+
+  /** The player's camera (CameraSample), for behaviors that steer relative to the screen; sent on change. */
+  view(camera: CameraSample) {
+    const view = this.binding.host.getView();
+    const last = this.lastView;
+    if (last && last.generation === view.generation && near(last.camera.position_m, camera.position_m, AIM_EPSILON)
+      && near(last.camera.forward, camera.forward, AIM_EPSILON) && near(last.camera.right, camera.right, AIM_EPSILON)) return;
+    this.lastView = { camera, generation: view.generation };
+    void this.send({ kind: "view", camera }, { quiet: true });
   }
 
   /** The pointer and the visible surface under it, for behaviors that aim at the world (PointerSample); sent on change. */

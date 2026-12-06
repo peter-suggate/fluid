@@ -65,7 +65,7 @@ export const ROCK_DUCK_DENSITY = 2400;
 /** Per level: what the card says, how long it runs, and how many ducks win it. */
 const ROUNDS: Record<DuckNetLevel, { title: string; intro: string; durationS: number; target: number; next: string }> = {
   1: { title: "Duck Net 1 · Rubber duck race", durationS: 45, target: 3, next: duckNetSceneId(2),
-    intro: "The rubber ducks are racing for the waterfall! Hold the left button to dip the net under a duck, let go to lift it, carry it over the basket on the bank and hold the right button to tip it in. Save 3 ducks." },
+    intro: "The rubber ducks are racing for the waterfall! Hold the left button (or Space) to dip the net under a duck, let go to lift it, carry it over the basket on the bank and hold the right button (or Shift) to tip it in. Save 3 ducks." },
   2: { title: "Duck Net 2 · Rocks in the stream", durationS: 55, target: 4, next: duckNetSceneId(3),
     intro: "Some of the ducks are stone. They sink, they drag the net down, and the basket does not want them (they cost points). A boulder splits the stream. Save 4 rubber ducks." },
   3: { title: "Duck Net 3 · Spring flood", durationS: 60, target: 5, next: "",
