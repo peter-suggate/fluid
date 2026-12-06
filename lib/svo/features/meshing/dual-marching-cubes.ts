@@ -9,10 +9,10 @@ ${boundedQefWGSL}
 struct DmcFit { point:vec3f, value:f32, normal:vec3f }
 // The field at p in w and its gradient in xyz. One call site for the seven
 // evaluations: the field is inlined wherever it is called, and a copy of it a
-// probe dominated the pipeline's compile. The point itself goes first, so a
-// field that keeps its last stencil answers the six probes about it from that.
+// probe dominated the pipeline's compile. The cached fit's host takes the
+// gradient from the nearest source alone (dcFieldGradient).
 fn dmcProbe(p:vec3f,cell:vec3f,dirty:u32,count:u32)->vec4f{
-  let e=max(cell*.001,vec3f(1e-6));
+  ${cached ? `return dcFieldGradient(p,cell,dirty,count);` : `let e=max(cell*.001,vec3f(1e-6));
   var d:array<f32,7>;
   for(var i=0u;i<7u;i+=1u){
     var q=p;
@@ -21,7 +21,7 @@ fn dmcProbe(p:vec3f,cell:vec3f,dirty:u32,count:u32)->vec4f{
     // The shared field uses a positive sentinel where no source is available.
     if(i==0u&&abs(d[0]/max(cell.x,max(cell.y,cell.z)))>1e12){break;}
   }
-  return vec4f(vec3f(d[1]-d[2],d[3]-d[4],d[5]-d[6])/(2.*e),d[0]);
+  return vec4f(vec3f(d[1]-d[2],d[3]-d[4],d[5]-d[6])/(2.*e),d[0]);`}
 }
 fn dmcFit(base:vec3f,cell:vec3f,dirty:u32,count:u32)->DmcFit{
   let unit=max(cell.x,max(cell.y,cell.z));

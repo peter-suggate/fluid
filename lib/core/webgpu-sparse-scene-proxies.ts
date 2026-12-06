@@ -2638,9 +2638,9 @@ ${dualMarchingCubes ? `// Candidate indices are immutable for this dispatch. Avo
 var<workgroup> dmcCandidateIndices:array<u32,64>;
 // A lower bound on each cached candidate's field anywhere a fit of this tile
 // evaluates it (the tile, and a probe step past it), or -1e20 when the kind has
-// no sound one. A candidate whose bound clears the running minimum by the near
-// margin can neither lower the field nor enter the near mask, so the loop
-// skips it and every value it returns is the full loop's.
+// no sound one. A candidate whose bound is at or above the running minimum
+// cannot lower the field, so the loop skips it and every value it returns is
+// the full loop's, and so is the source it names as the minimum.
 var<workgroup> dmcCandidateLower:array<f32,64>;
 fn dmcTileLowerBound(primitive:ScenePrimitive,lo:vec3f,hi:vec3f)->f32{
   let primitiveType=scenePrimitiveType(primitive);
@@ -2665,14 +2665,10 @@ fn dmcCandidateIndex(dirty:u32,i:u32)->u32{
   if(dmcCandidatesCached){return dmcCandidateIndices[i];}
   return atomicLoad(&maintenance[candidateBase(dirty)+i]);
 }
-// The point whose candidates were last all read, and which of them came
-// within a quarter cell of the field there. A gradient's probes stand a
-// thousandth of a cell from that point, where no other candidate can have
-// become the nearest: none of these fields closes a quarter cell in that step.
-var<private> dcNearHeld:bool;
-var<private> dcNearAt:vec3f;
-var<private> dcNearMask:array<u32,2>;` : ""}
-fn dcField(world:vec3f,dirty:u32,count:u32)->f32{
+// Which source gave dcField its last value: a candidate's index, or none for
+// the base field (terrain, solid world, backdrop).
+var<private> dcArgmin:u32;` : ""}
+fn dcBaseField(world:vec3f)->f32{
   var value=1e20;
   ${renderTerrainLayout ? `let origin=vec2f(rtFloat(RT_BASE),rtFloat(RT_BASE+1u));let pitch=vec2f(rtFloat(RT_BASE+2u),rtFloat(RT_BASE+3u));
   ${dualMarchingCubes ? `// A finite exterior is required by dual-edge interpolation. Preserve the
@@ -2690,20 +2686,40 @@ fn dcField(world:vec3f,dirty:u32,count:u32)->f32{
   ${backdropDetail ? `// The backdrop is fitted from its continuous ground and scatter, never
   // from the voxel occupancy those became.
   value=min(value,backdropDetailField(world,.25*min(params.cell.x,params.cell.z)));` : ""}
-  ${dualMarchingCubes ? `let finest=min(params.cell.x,min(params.cell.y,params.cell.z));
-  let stepped=dcNearHeld&&all(abs(world-dcNearAt)<=vec3f(0.0025*finest));
-  var near=array<u32,2>(0u,0u);
-  for(var i=0u;i<count;i+=1u){
-    if(stepped&&((dcNearMask[i>>5u]>>(i&31u))&1u)==0u){continue;}
-    if(dmcCandidatesCached&&dmcCandidateLower[i]>value+0.25*finest){continue;}
-    let d=primitiveDistance(primitives[dmcCandidateIndex(dirty,i)],world);
-    if(i<64u&&d<=value+0.25*finest){near[i>>5u]|=1u<<(i&31u);}
-    value=min(value,d);
-  }
-  if(!stepped){dcNearMask=near;dcNearAt=world;dcNearHeld=count<=64u;}` : `for(var i=0u;i<count;i+=1u){let p=primitives[atomicLoad(&maintenance[candidateBase(dirty)+i])];value=min(value,primitiveDistance(p,world));}`}
   return value;
 }
-${dualMarchingCubes ? svoDualMarchingCubesCachedFitWGSL : svoDualContouringFitWGSL}
+fn dcField(world:vec3f,dirty:u32,count:u32)->f32{
+  var value=dcBaseField(world);
+  ${dualMarchingCubes ? `dcArgmin=0xffffffffu;
+  for(var i=0u;i<count;i+=1u){
+    // A candidate bounded at or above the running minimum cannot lower it.
+    if(dmcCandidatesCached&&dmcCandidateLower[i]>=value){continue;}
+    let d=primitiveDistance(primitives[dmcCandidateIndex(dirty,i)],world);
+    if(d<value){value=d;dcArgmin=i;}
+  }` : `for(var i=0u;i<count;i+=1u){let p=primitives[atomicLoad(&maintenance[candidateBase(dirty)+i])];value=min(value,primitiveDistance(p,world));}`}
+  return value;
+}
+${dualMarchingCubes ? `// The field at p in w and its gradient in xyz. The field is the least of its
+// sources, so away from a tie its derivative is the nearest source's alone:
+// the value pass reads every candidate once, and the six central differences,
+// a thousandth of a cell apart, read only the source it named. Each probe is
+// that source's own distance: the value the stencil over the whole field took
+// wherever no other source comes within a thousandth of a cell of it.
+fn dcFieldGradient(p:vec3f,cell:vec3f,dirty:u32,count:u32)->vec4f{
+  let value=dcField(p,dirty,count);
+  // The shared field uses a positive sentinel where no source is available.
+  if(abs(value/max(cell.x,max(cell.y,cell.z)))>1e12){return vec4f(0,0,0,value);}
+  let e=max(cell*.001,vec3f(1e-6));
+  var d=array<f32,6>(0.,0.,0.,0.,0.,0.);
+  if(dcArgmin==0xffffffffu){
+    for(var i=0u;i<6u;i+=1u){var q=p;let axis=i>>1u;q[axis]+=select(-e[axis],e[axis],(i&1u)==0u);d[i]=dcBaseField(q);}
+    return vec4f(vec3f(d[0]-d[1],d[2]-d[3],d[4]-d[5])/(2.*e),value);
+  }
+  let primitive=primitives[dmcCandidateIndex(dirty,dcArgmin)];
+  for(var i=0u;i<6u;i+=1u){var q=p;let axis=i>>1u;q[axis]+=select(-e[axis],e[axis],(i&1u)==0u);d[i]=primitiveDistance(primitive,q);}
+  return vec4f(vec3f(d[0]-d[1],d[2]-d[3],d[4]-d[5])/(2.*e),value);
+}
+${svoDualMarchingCubesCachedFitWGSL}` : svoDualContouringFitWGSL}
 ` : ""}
 fn primitiveFeatureRadius(primitive: ScenePrimitive) -> f32 {
   if (scenePrimitiveType(primitive) == ${SPARSE_SCENE_PRIMITIVE_TYPES.cup}u) { return primitive.extentIdentity.z; }
