@@ -374,6 +374,33 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
      one document's launches. The estimate: N one-patch documents batched cost about 1.1 to 1.3 times one document.
      That is the remaining structural lever; it needs a coordinator decision (engine refactor: shared buffers with
      per-document offsets, one workgroup per document in the single-workgroup kernels).
+   - coordinator ruling (2026-12-07): build batching (exact; bit-identical per document for the net alone and the
+     net plus two sails; regressions for a document added or removed mid-run and for one document reaching the
+     fail-safe; one timed sail-pair run). Inexact cuts only as convergence-based stopping, with the tolerance unchanged,
+     or as re-detections skipped where the envelope proves no new pair. A fixed lower cap or a looser tolerance is not
+     allowed.
+   - convergence-based stopping cannot cut launches: when Newton stops early, the remaining iterations' launches are
+     still encoded and run empty, and the launches are the cost. Re-detection rounds already run zero workgroups
+     unless their envelope/truncation test arms them. Batching shares those launches.
+   - Newton convergence, measured 2026-12-07 (check mode; probe-only readouts in fluid-scratch/games/duck-net,
+     `convall.sh`, `convsum.py`, `convsum2.py`; no solver change):
+     - The stop rule: |P g|_2 <= residualTolerance |m g|_2 over free vertices (residualTolerance 1e-4, relative to
+       the gravity load), and every vertex's whole gradient within its f32 floor,
+       gFloor_v = 4 eps32 (|terms| + max column |H_vv| |x_v|). The small-step path needs velocityTolerance_m_s,
+       which is 0 by default, so it never fires. The stall path also needs every vertex within its floor.
+     - Every step ends at the cap: net 0 of 140 steps done, each sail 0 of 120.
+     - The f32 floor, as a norm sqrt(sum gFloor_v^2) / |m g|: net 0.41-4.4 (median 0.76), sails 0.56-0.69. The
+       1e-4 aggregate tolerance is 3.6-4 orders of magnitude below that, so in f32 it can only be met by chance.
+     - Sails at the standard caps (4 x 40): residual |g|/|m g| median 0.035, worst 0.72; every vertex is within its
+       floor in 58 of 100 steps per sail. With 30 x 400 caps: median 0.014, worst 0.05, 99 of 100 within the floor.
+       The sails converge to f32 precision; the tolerance is what fails.
+     - Net at the standard caps: residual median 2-7 |m g|, worst 2.8e3-4e4 |m g|, never within the floor (median
+       118 of 168 vertices over it). PCG takes all 40 iterations every time. With 30 x 400 caps it reaches the floor
+       in 36 of 40 steps (median 0.03 |m g|); 4 steps stay unconverged, worst 800 |m g|. The net is therefore
+       genuinely unconverged at its caps, well above f32 precision: a correctness problem, reported to the
+       coordinator. Its system is far stiffer per unit mass (2000 N/m netting, 8.8e-5 kg vertices) than the sails'.
+   - known failures, left alone: `svo-imported-surface-publication` (another lane's render work) and the billows
+     dryness check (0.008 against 0.004 N s).
 2. Lane B's tear: `cut` { path_m, radius_m, document? }, a swept sphere against the live pose, reported as
    observations.cloth.cut. Measure six cuts in a tick (one re-topology a document) against 16 ms. Parked until the
    sails fit.
