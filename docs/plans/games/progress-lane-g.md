@@ -742,8 +742,20 @@ scissored redraw stays. Gate (DRYGATE, forced full re-render compare) on the rev
 2 / 300 / 540 and Dam 2 / 450 / 900. Its measured gain was nil (L2 24.07 / 24.07, Dam 22.74 / 22.76), so there is no
 before/after to report.
 
-Broadside mesh split (skip-imported / skip-mesh captures): pending. The first pair ran while another process held the
-GPU 47-95% busy (fluid-gpu-run's busy warning) and is discarded. The rerun waits for an idle GPU.
+Broadside mesh split (skip-imported / skip-mesh captures, PROBE_SKIP on g-head11): the first pair ran while another
+process held the GPU 47-95% busy and was discarded. The rerun after an idle wait was clean (ms/frame):
+
+| Capture | Wall | GPU busy | Mesh raster | Reflections | Dry lighting | Composite |
+|---|---|---|---|---|---|---|
+| Baseline | 37.73 | 30.82 | 4.05 | 3.40 | 2.85 | 5.21 |
+| Imported meshes not drawn | 33.70 | 26.17 | 3.03 | 2.56 | 1.86 | 5.18 |
+| Voxel surface mesh not drawn | 37.45 | 30.58 | 4.06 | 3.38 | 2.82 | 5.31 |
+
+Dropping the imported ship meshes outright saves 4.65 ms of busy time. Of that, raster accounts for only 1.02 ms. The
+rest is shading of the pixels they cover (reflections and dry lighting), which a cull would not remove while the ships
+stay on screen. So per-cluster culling of imported meshes is worth at most 1.02 ms, on Broadside only, and voxel-mesh
+culling is worth 0. About 3 ms of mesh raster remains in the background, planar and rigid draws and is unattributed.
+A skip-rigid capture would split it if anyone needs that.
 
 ## Where the GPU idles in the harness frame (lane G, 2026-12-06)
 
@@ -789,6 +801,53 @@ Real costs inside the gaps, which the app also pays:
 Ownership: I know of no one who owns this. fluid-29 is no longer listed. Next measurement, not built: a pipelined
 harness mode (submit step N+1 before awaiting the render, no `onSubmittedWorkDone`) to price the wall the app would
 see, and a trace of the leading blit's contents.
+
+## Pipelined harness mode (lane G, 2026-12-06)
+
+Asked by the games coordinator: price the wall the app sees, where the render is not awaited. Scratch harness
+`fluid-scratch/games/game-play.mts`, `PIPELINE=1`. The render is submitted and not awaited, so the next tick's step
+is queued behind it on the GPU. The only wait left in the loop is that step's own readback (the exchange and the
+volume probe Box3D needs). There is no `onSubmittedWorkDone` and no `setTimeout(0)` yield. The final screenshot still
+drains the queue. The default (serial) mode is unchanged.
+
+Exactness. The sim is not bit-reproducible run to run, even serial vs serial (L2 volume drift -1.3e-4 between two
+serial runs), so final state and PNG cannot judge it. Judged instead by the queue's order. `QUEUELOG=1` logs every
+submit (with its passes and copies), writeBuffer, writeTexture and mapAsync under the tick that issued it. Each scene
+ran serial, then pipelined, then serial again on g-head12 (`exact-queue.sh`, normalised by `exact-norm.sh`):
+
+| Scene (ticks) | Frames s / p / s2 | Step submits s / p / s2 | Step queue lines differing, s vs p / s vs s2 | Render queue lines differing, s vs p / s vs s2 |
+|---|---|---|---|---|
+| Canal 2 (300) | 300 / 300 / 300 | 1633 / 1633 / 1633 | 11 / 33 | 12 / 8 |
+| Dam (450) | 450 / 450 / 450 | 2253 / 2253 / 2253 | 0 / 0 | 158 / 158 |
+| Broadside (200) | 200 / 200 / 200 | 1000 / 1000 / 1000 | 0 / 0 | 102 / 38 |
+
+- The step's readbacks are the same in every run: rigid exchange and volume probe once a tick, receipts every fourth.
+- The Canal 2 step lines that differ are one body-upload burst (rigid state, render records, dry-scene parameters).
+  It is data-dependent, and the second serial run has three of them.
+- Every render submit that differs does so by one `copyBufferToBuffer`. Those copies are the render's own throttled
+  readbacks (water render diagnostics, voxel mesh status). Each issues only once its previous map has resolved, so
+  which frame carries one depends on timing. Their counts vary as much between serial runs (Dam 53 vs 38) as between
+  serial and pipelined (Broadside 29 vs 34). No pass is added or dropped in any frame.
+
+So pipelined mode runs the same steps, the same Box3D readbacks and the same frames as serial.
+
+Timing (`time-pipe.sh`, g-head12). Each run follows an idle GPU, serial and pipelined interleaved per scene, with
+FINAL_SHOT=0. Dam ran 2400 ticks (plan dam), Canal 2 2400 (canal2u), Broadside 400. Wall is the tick-to-tick
+period. GPU busy is from the xctrace captures in the per-pass table: a different tick window, so it is approximate.
+
+| Scene | Wall p50 serial (p90) | Wall p50 pipelined (p90) | GPU busy | Pipelined minus busy | 16.7 ms? |
+|---|---|---|---|---|---|
+| Dam Keeper | 28.46 (39.39) | 20.63 (24.06) | 16.06 | 4.6 | no |
+| Canal Digger 2 | 23.67 (25.13) | PENDING (two tries contended, 24.71 contended) | 14.93 | | |
+| Broadside | 35.89 (37.06) | 33.52 (35.25) | 30.82 | 2.7 | no |
+
+Pipelining hides gap (b), the render end to the next step's start, but not gap (a). The next step cannot be encoded
+until the current step's readback has resolved, Box3D has run and the render is submitted. While that happens the GPU
+holds nothing new: the render is not yet submitted, and the step it follows has finished. Hence the leftover 2.7-4.6 ms,
+close to gap (a)'s 3.4-3.6 ms. Hiding gap (a) too would mean submitting the render before the step's readback resolves,
+which draws the frame from the previous tick's bodies. That changes the frames, so it is not done here. Even with gap (a)
+fully hidden, the floor is GPU busy: Dam 16.06 sits at the 16.7 ms line with no margin and Broadside 30.82 is far over.
+The serial Dam p50 is above the trace's 23 ms wall because the 2400-tick plan includes the heavier late phases.
 
 ## Dam Keeper scripted throws (parked)
 
