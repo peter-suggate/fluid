@@ -50,7 +50,7 @@ import { marchingCubesLookupWGSL } from "./marching-cubes-lookup.wgsl";
 import { BRICK_PHI_KIND, brickPhiWGSL } from "../methods/narrow-band/brick-present-phi.wgsl";
 import type { RenderFrameSeam } from "./render-frame-stages";
 import type { FrameBandPartitioner } from "./webgpu-frame-band-sampler";
-import { WATER_THIN_SHEET_DILATION } from "./water-thin-sheets";
+import { WATER_THIN_SHEET_DILATION, waterThinSheets } from "./water-thin-sheets";
 import {
   disabledRenderStagesEqual,
   NO_DISABLED_RENDER_STAGES,
@@ -286,8 +286,11 @@ const uniformNormalLoopWGSL = (sample: string, head = "let q=clamp(center+vec3i(
  * loaded (uniformCubeMemo). */
 /** The brick-mode word of a module that reads a nodal field (brickFieldWords): the presented cells in xyz, w 1 while
  * the source is the brick presentation (DenseLevelSetVolumeConsumerSource.brickPhi). One compiled module serves both
- * sources: each load site of the vertex texture branches on w (a uniform word) to brickPhiAt. */
-const BRICK_FIELD_WGSL = "struct BrickField { cells:vec4u, phi:array<vec4u,8> }";
+ * sources: each load site of the vertex texture branches on w (a uniform word) to brickPhiAt. render.x is the
+ * thin-sheet dilation in cells (water-thin-sheets.ts; RasterWaterPipeline.setThinSheets), for every source. */
+const BRICK_FIELD_WGSL = "struct BrickField { cells:vec4u, phi:array<vec4u,8>, render:vec4f }";
+/** BrickField's size in bytes: the cells, the store's 32 words, the render word. */
+const BRICK_FIELD_BYTES = 160;
 /** The surface LOD (extractCoarseMain, polygoniseCoarseMain, polygoniseTransitionMain): a brick source's coarse surface blocks are contoured by
  * 4h cubes with crack-free transitions to the h cubes about them. On by default; setWaterSurfaceLod(false), or
  * NB_LOD3D=0 in a Node process, keeps every block at h (the reference): a pipeline takes it when made
@@ -304,9 +307,11 @@ export function waterSurfaceLod(): boolean {
 }
 export function setWaterSurfaceLod(on: boolean) { surfaceLod = on; }
 /** brickFieldWords: the source's BrickField words (zero for every source but the brick presentation): the cells and
- * the flag, then the store's first 32 words (brickPhi.params), the layout words brickPhiAt reads from the uniform. */
-export function brickFieldWords(brick: DenseLevelSetVolumeConsumerSource["brickPhi"], lod = false): Uint32Array<ArrayBuffer> {
-  const w = new Uint32Array(36);
+ * the flag, then the store's first 32 words (brickPhi.params), the layout words brickPhiAt reads from the uniform; then
+ * the render word, the thin-sheet dilation (cells) in its first lane, for any source. */
+export function brickFieldWords(brick: DenseLevelSetVolumeConsumerSource["brickPhi"], lod = false, dilation = 0): Uint32Array<ArrayBuffer> {
+  const w = new Uint32Array(BRICK_FIELD_BYTES / 4);
+  new Float32Array(w.buffer, 144, 4)[0] = dilation;
   if (brick) {
     if (brick.params.length !== 32) throw new Error(`Water surface: the brick source's params hold ${brick.params.length} words, not 32`);
     // The coarse cubes' records pack base y in 12 bits (lodRecord).
@@ -388,6 +393,8 @@ ${BRICK_FIELD_WGSL}
 @group(0) @binding(32) var<storage,read> brickPhiPool:array<u32>;
 ${brickPhiWGSL({ store: "extractBulk", dir: "brickPhiDir", pool: "brickPhiPool", params: "brickField.phi", reach: true })}
 fn brickFieldBound()->bool{return brickField.cells.w!=0u;}
+// The thin-sheet dilation in cells (water-thin-sheets.ts): 0 with thin sheets off, the contour then the cell mean's.
+fn thinSheetDilation()->f32{return brickField.render.x;}
 // The contour field (1) and the normal field (13): a texel, or the brick vertex that texel held (the brick source
 // binds both to its vertices). Every load site of either texture reads through these, the extent with them.
 fn contourFieldDims()->vec3u{if(brickFieldBound()){return brickField.cells.xyz+1u;}return textureDimensions(volume);}
@@ -436,7 +443,7 @@ fn freeFieldCell(cell: vec3i) -> f32 {
     // the simulation's packed cell volume. Average its corners at the centre.
     if(all(contourFieldDims()==vec3u(dims)+1u)){
       var phi=0.0;for(var k=0u;k<8u;k++){phi+=contourFieldAt(cell+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
-      return 0.5-0.125*phi/(u.container.y/u.gridInfo.y)+${WATER_THIN_SHEET_DILATION.toFixed(6)};
+      return 0.5-0.125*phi/(u.container.y/u.gridInfo.y)+thinSheetDilation();
     }
   }
   // One load site for the raw and both phi modes (they were the same load), so a brick field's accessor inlines twice.
@@ -878,7 +885,7 @@ fn loadSolidCube(base:vec3i,scale:i32)->array<f32,8>{
 // The cube arrays travel by pointer because WGSL passes arrays by value.
 // A surface LOD coarse crossing (a brick source's 4h edge): its normal is lodCubeNormal's.
 var<private> lodCNormals=false;
-fn renderErosion()->f32{if(umPresentationEnabled()||u.gridInfo.w>=1.5||any(contourFieldDims()!=vec3u(vec3i(u.gridInfo.xyz))+1u)){return 0.0;}return ${WATER_THIN_SHEET_DILATION.toFixed(6)};}
+fn renderErosion()->f32{if(umPresentationEnabled()||u.gridInfo.w>=1.5||any(contourFieldDims()!=vec3u(vec3i(u.gridInfo.xyz))+1u)){return 0.0;}return thinSheetDilation();}
 // The nodal field's quadratic B-spline gradient at a lattice point (uniformPhiNormal's stencil, its vertex indices
 // clamped to the field so it holds at the walls too): xyz the gradient's direction, w the smoothed phi over h. A
 // function of the point alone, so every cube that shares a crossing moves it alike. Zero where a read is not finite.
@@ -901,7 +908,7 @@ fn erosionField(lattice:vec3f)->vec4f{
   let h=u.container.y/u.gridInfo.y;
   return vec4f(phiDerivativeSum*weightSum-phiSum*derivativeWeightSum,(phiReference+phiSum/max(weightSum,1e-8))/h);
 }
-// The thin-sheet erosion (water-thin-sheets.ts). The dilated contour (a nodal lattice value + WATER_THIN_SHEET_DILATION:
+// The thin-sheet erosion (water-thin-sheets.ts). The dilated contour (a nodal lattice value + thinSheetDilation():
 // the cell-centred lattice draws a sheet the nodal field holds) is moved back onto the nodal field's zero set: Newton
 // steps along the field's smooth outward direction (a function of the point alone, so the cubes about a crossing move
 // it alike), no further than a cell. On a container face the step keeps to the face (the face's axis taken out of the direction); it fades out from
@@ -1536,7 +1543,7 @@ fn denseGroupValues(group:vec3u,lane:u32){
         var cell=q;if(p.y==0u){cell.y=1u;}
         var phi=0.0;
         for(var k=0u;k<8u;k++){let c=cell+vec3u(k&1u,(k>>1u)&1u,k>>2u);phi+=denseNodalPhi[c.x+6u*(c.y+6u*c.z)];}
-        value=0.5-0.125*phi/(u.container.y/u.gridInfo.y)+${WATER_THIN_SHEET_DILATION.toFixed(6)};
+        value=0.5-0.125*phi/(u.container.y/u.gridInfo.y)+thinSheetDilation();
       }
     }else{value=latticeValue(vec3i(p));}
     denseClassifyValues[slot]=value;
@@ -1641,7 +1648,7 @@ fn extractCoarseMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_
         let b=vec3u((v>>vec3u(3u))-K+vec3i(1));
         if(all(v>=vec3i(0))&&all(v<=cells)&&((kinds>>(b.x+3u*b.y+9u*b.z))&1u)!=0u){phi+=bpPresented(lodBlockTile(e,t0,v));}else{phi+=brickReach(v);}
       }
-      lodWCorner[27u*e+j]=select(select(phi,0.5-phi/band,phiMode),0.5-0.125*phi/h+${WATER_THIN_SHEET_DILATION.toFixed(6)},nodal);
+      lodWCorner[27u*e+j]=select(select(phi,0.5-phi/band,phiMode),0.5-0.125*phi/h+thinSheetDilation(),nodal);
     }
   }
   workgroupBarrier();
@@ -3210,9 +3217,20 @@ export class RasterWaterPipeline {
     this.surfaceLod = on;
     // A bound brick source's word (brickFieldWords' LOD bit) follows, so the claim is what this pipeline contours.
     const brick = this.levelSetSource?.brickPhi;
-    if (brick && this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 0, brickFieldWords(brick, on));
+    if (brick && this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 0, brickFieldWords(brick, on, this.thinSheetDilation));
     this.claimSurfaceLod();
   }
+  /** Thin sheets (water-thin-sheets.ts): live, the dilation a uniform word, so switching recompiles nothing; the next
+   * frame extracts the surface again. */
+  private thinSheets = waterThinSheets();
+  setThinSheets(on: boolean) {
+    if (on === this.thinSheets) return;
+    this.thinSheets = on;
+    if (this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 144, new Float32Array([this.thinSheetDilation, 0, 0, 0]));
+    this.invalidateExtraction(on ? "thin sheets on" : "thin sheets off");
+  }
+  get thinSheetsEnabled(): boolean { return this.thinSheets; }
+  private get thinSheetDilation(): number { return this.thinSheets ? WATER_THIN_SHEET_DILATION : 0; }
   /** The bound brick source's LOD claim (BrickPhiLodClaims): true only where this pipeline reads no h value off its
    * surface blocks' h cubes: the LOD on, no surface solids clipping the field, and no rigid body (the contact refine
    * samples the field about a body's waterline at h, through the reach read). */
@@ -3776,7 +3794,7 @@ export class RasterWaterPipeline {
     this.fallbackSolidTerrain=this.device.createTexture({label:"Water unread solid terrain",size:[1,1],format:"r32float",usage:GPUTextureUsage.TEXTURE_BINDING});
     this.fallbackSolidUniform=this.device.createBuffer({label:"Water disabled solid uniforms",size:Math.max(GPU_RIGID_BODY_CAPACITY*128,UNIFORM_OPEN_WORLD_TERRAIN_PARAMS_BYTES),usage:GPUBufferUsage.UNIFORM});
     this.fallbackField = this.device.createTexture({ label: "Water unread field binding", size: [1, 1, 1], dimension: "3d", format: "r32float", usage: GPUTextureUsage.TEXTURE_BINDING });
-    this.brickFieldBuffer = this.device.createBuffer({ label: "Water brick vertex field word", size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.brickFieldBuffer = this.device.createBuffer({ label: "Water brick vertex field word", size: BRICK_FIELD_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.waterSceneOpticsBuffer = this.device.createBuffer({ label: "Water scene optics and caustic receiver", size: WATER_SCENE_OPTICS_BYTES + SKY_CAPTURE_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.device.queue.writeBuffer(this.waterSceneOpticsBuffer, WATER_SCENE_OPTICS_BYTES, skyCaptureWords());
     // Allocated unconditionally: the composite declares the receiver whether or
@@ -4425,7 +4443,7 @@ export class RasterWaterPipeline {
     // A brick source binds its sparse vertices (30-32, 23) and the vertex textures' slots stand in (brickFieldBound).
     const brick = this.levelSetSource?.brickPhi;
     const contourField = brick ? this.fallbackField : this.levelSetSource?.contourVertexPhi ? this.levelSetSource.vertexPhi : this.volume;
-    if (this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 0, brickFieldWords(brick, this.surfaceLod));
+    if (this.brickFieldBuffer) this.device.queue.writeBuffer(this.brickFieldBuffer, 0, brickFieldWords(brick, this.surfaceLod, this.thinSheetDilation));
     if (this.extractLayout && this.volume && this.vertexBuffer && this.indirectBuffer && this.activeCubeBuffer && this.fallbackSparseControl && this.fallbackField && this.brickFieldBuffer && this.surfaceWindows) {
     const entries: GPUBindGroupEntry[] = [
       { binding: 0, resource: { buffer: this.uniformBuffer } }, { binding: 1, resource: (mixedSurface ? this.fallbackField : contourField!).createView({ dimension: "3d" }) }, { binding: 3, resource: { buffer: this.vertexBuffer } }, { binding: 4, resource: { buffer: this.indirectBuffer } }, { binding: 5, resource: { buffer: this.activeCubeBuffer } },

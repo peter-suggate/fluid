@@ -19,12 +19,26 @@ export function SurfaceDisplayRow({ placement }: Partial<FeatureControlViewProps
   if (placement?.slot === "study.layers") return <>
     <RailChoice<FluidSurfaceRenderMode> label={control.label} hint={control.hint} ariaLabel="Fluid surface render mode"
       value={value} options={SURFACE_DISPLAY_OPTIONS} onChange={change} />
-    {value === "shaded" && <RailSub><WaterRoughnessControl rail /><WaterReflectionControl rail /><WaterRefractionControl rail /></RailSub>}
+    <RailSub>
+      <WaterThinSheetsControl rail />
+      {value === "shaded" && <><WaterRoughnessControl rail /><WaterReflectionControl rail /><WaterRefractionControl rail /></>}
+    </RailSub>
   </>;
   return <ToolstripRow name={control.label} hint={control.hint} testId="fluid-surface-render-row" icon={<Waves width={14} height={14} />}>
     <Choice<FluidSurfaceRenderMode> ariaLabel="Fluid surface render mode" value={value} options={control.options} onChange={change} />
+    <WaterThinSheetsControl />
     {value === "shaded" && <><WaterRoughnessControl /><WaterReflectionControl /><WaterRefractionControl /></>}
   </ToolstripRow>;
+}
+
+/** Thin sheets (core/water-thin-sheets.ts): the surface's geometry in every mode, so it stands outside the shaded options. */
+function WaterThinSheetsControl({ rail = false }: { rail?: boolean }) {
+  const session = useSession();
+  const checked = session.ui(state => state.waterThinSheetsEnabled);
+  const onChange = session.ui(state => state.setWaterThinSheetsEnabled);
+  const hint = "Draw liquid thinner than a cell, such as the sheets and streams the particles carry. Air gaps narrower than two cells close. Presentation only.";
+  if (rail) return <RailToggle label="Thin sheets" checked={checked} onChange={onChange} hint={hint} testId="water-thin-sheets" />;
+  return <Switch label="Thin sheets" checked={checked} onChange={onChange} hint={hint} />;
 }
 
 function WaterRefractionControl({ rail = false }: { rail?: boolean }) {

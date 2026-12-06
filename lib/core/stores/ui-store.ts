@@ -239,6 +239,8 @@ interface UIStore extends FineSurfaceState, LensBloomState {
   fluidSurfaceRenderMode: FluidSurfaceRenderMode;
   waterReflectionMode: WaterReflectionMode;
   waterWorldRefractionEnabled: boolean;
+  /** Draw liquid thinner than a cell (core/water-thin-sheets.ts); presentation only. */
+  waterThinSheetsEnabled: boolean;
   /** The liquid's own particles, for a method that keeps them; presentation only. */
   fluidParticleDisplay: FluidParticleDisplay;
   svoSurfaceTexturesEnabled: boolean;
@@ -310,6 +312,7 @@ interface UIStore extends FineSurfaceState, LensBloomState {
   setFluidSurfaceRenderMode: (mode: FluidSurfaceRenderMode) => void;
   setWaterReflectionMode: (mode: WaterReflectionMode) => void;
   setWaterWorldRefractionEnabled: (enabled: boolean) => void;
+  setWaterThinSheetsEnabled: (enabled: boolean) => void;
   setLensBloom: (options: Partial<LensBloomState>) => void;
   setFluidParticleDisplay: (display: FluidParticleDisplay) => void;
   /** Merge into the Fine display's sliders. */
@@ -515,6 +518,10 @@ export const createUIStore = () => create<UIStore>((set) => ({
     return { waterReflectionMode };
   }),
   setWaterWorldRefractionEnabled: (waterWorldRefractionEnabled) => set({ waterWorldRefractionEnabled }),
+  setWaterThinSheetsEnabled: (waterThinSheetsEnabled) => set(state => {
+    surfaceDisplayQuery.write(new URLSearchParams(), { ...surfaceDisplayState(state), waterThinSheetsEnabled });
+    return { waterThinSheetsEnabled };
+  }),
   setLensBloom: (options) => set(state => {
     const next={...state,...options};
     lensBloomQuery.write(new URLSearchParams(),next);
@@ -642,6 +649,7 @@ function surfaceDisplayState(state: UIStore): SurfaceDisplayState {
   return {
     fluidSurfaceRenderMode: state.fluidSurfaceRenderMode, fluidParticleDisplay: state.fluidParticleDisplay,
     waterReflectionMode: state.waterReflectionMode, waterWorldRefractionEnabled: state.waterWorldRefractionEnabled,
+    waterThinSheetsEnabled: state.waterThinSheetsEnabled,
     fineSurfaceGreed: state.fineSurfaceGreed, fineSurfaceSmoothing: state.fineSurfaceSmoothing,
     fineSurfaceThickness: state.fineSurfaceThickness, fineSpraySize: state.fineSpraySize, fineSprayOpacity: state.fineSprayOpacity,
     fineSurfaceMerge: state.fineSurfaceMerge,

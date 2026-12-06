@@ -11,12 +11,14 @@ export interface FineSurfaceState {
   fineSurfaceGreed: number; fineSurfaceSmoothing: number; fineSurfaceThickness: number;
   fineSpraySize: number; fineSprayOpacity: number; fineSurfaceMerge: number;
 }
-export interface SurfaceDisplayState extends FineSurfaceState { fluidSurfaceRenderMode: FluidSurfaceRenderMode; fluidParticleDisplay: FluidParticleDisplay; waterReflectionMode: WaterReflectionMode; waterWorldRefractionEnabled: boolean }
+export interface SurfaceDisplayState extends FineSurfaceState { fluidSurfaceRenderMode: FluidSurfaceRenderMode; fluidParticleDisplay: FluidParticleDisplay; waterReflectionMode: WaterReflectionMode; waterWorldRefractionEnabled: boolean; waterThinSheetsEnabled: boolean }
 export const SURFACE_DISPLAY_OPTIONS = [{ value: "shaded", label: "Shade" }, { value: "wireframe", label: "Wire" }, { value: "simple", label: "Simple" }] as const;
 export const surfaceDisplayQuery = queryRecord<SurfaceDisplayState>({
   fluidSurfaceRenderMode: choiceQuery("fluidSurface", "simple", SURFACE_DISPLAY_OPTIONS.map(option => option.value)),
   waterReflectionMode: choiceQuery<WaterReflectionMode>("waterReflections", "screen-space", ["screen-space", "world-space", "environment"]),
   waterWorldRefractionEnabled: booleanQuery("waterWorldRefraction", false),
+  // On by default: liquid thinner than a cell (core/water-thin-sheets.ts) is drawn.
+  waterThinSheetsEnabled: booleanQuery("waterThinSheets", true),
   // On by default: a method that keeps particles shows where they are agitated.
   fluidParticleDisplay: choiceQuery<FluidParticleDisplay>("fluidParticles", "motion", ["off", "motion", "speed", "fine", "water"]),
   fineSurfaceGreed: numberQuery("fineGreed", FINE.greed, 0, 1),

@@ -44,6 +44,7 @@ import { takesScheduledDrops, type GPUSolverInstance, type InjectedLiquidBall, t
 import { GridOverlayPipeline } from "./webgpu-grid-overlay";
 import { FLUID_RASTER_PRIMARY_COLOR_BYTES_PER_SAMPLE, requiredFluidDeviceLimits } from "./webgpu-device-limits";
 import { RasterWaterPipeline, type WaterSurfacePresentationDiagnostics } from "./webgpu-water-pipeline";
+import { waterThinSheets } from "./water-thin-sheets";
 import { environmentIndex, type EnvironmentId, defaultEnvironmentId } from "./environments";
 import type { ScenePresentationMode } from "./scene-definition";
 import { sceneHasTerrain, terrainContentStamp } from "./terrain";
@@ -3230,6 +3231,7 @@ export class FluidLabRenderer {
     this.waterPipeline.setDisabledStages(disabledStages);
     this.waterPipeline.setReflectionMode(svoLightingOptions.waterReflectionMode ?? "screen-space");
     this.waterPipeline.setWorldRefractionEnabled(svoLightingOptions.waterWorldRefractionEnabled === true);
+    this.waterPipeline.setThinSheets(svoLightingOptions.waterThinSheetsEnabled ?? waterThinSheets());
     this.waterPipeline.setLensBloomOptions(svoLightingOptions.lensBloom ?? { enabled: false });
     this.prepareLensBloom(this.waterPipeline);
     const worldWaterRequested = sparsePresentationRequired && (svoLightingOptions.waterReflectionMode === "world-space" || svoLightingOptions.waterWorldRefractionEnabled === true);

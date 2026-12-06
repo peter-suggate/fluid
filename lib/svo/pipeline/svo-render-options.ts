@@ -165,6 +165,8 @@ export type SvoLightingOptions = Readonly<{
   waterReflectionMode?: "screen-space" | "world-space" | "environment";
   /** Optional full-world opaque refraction, verified against actual liquid. */
   waterWorldRefractionEnabled?: boolean;
+  /** Draw liquid thinner than a cell (core/water-thin-sheets.ts); unset, the water pipeline's default (on). */
+  waterThinSheetsEnabled?: boolean;
   /** Optional HDR camera bloom; disabled by default and independent of physics. */
   lensBloom?: Partial<LensBloomOptions>;
   /** Optional radiance-cone specular reflection from the published voxel world. */

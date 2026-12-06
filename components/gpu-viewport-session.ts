@@ -457,6 +457,7 @@ export class GPUViewportSession implements GPUViewportLifecycle {
           shadowsEnabled: ui.svoShadowsEnabled,
           waterReflectionMode: ui.waterReflectionMode,
           waterWorldRefractionEnabled: ui.waterWorldRefractionEnabled,
+          waterThinSheetsEnabled: ui.waterThinSheetsEnabled,
           lensBloom: { enabled: ui.lensBloomEnabled, strength: ui.lensBloomStrength,
             threshold: ui.lensBloomThreshold, radius: ui.lensBloomRadius },
           ambientOcclusionEnabled: ui.svoAmbientOcclusionEnabled,

@@ -62,3 +62,18 @@ test("World refraction is opt-in, pane-local, and independent of reflection sele
   assert.equal(a.ui.getState().waterWorldRefractionEnabled, false);
   assert.equal(a.ui.getState().waterReflectionMode, "world-space");
 });
+
+test("Thin sheets are on by default, pane-local, and round-trip through the URL without touching the scene", () => {
+  const a = createPaneSession("a"), b = createPaneSession("b");
+  const scene = a.scene.getState().scene;
+  assert.equal(a.ui.getState().waterThinSheetsEnabled, true);
+  a.ui.getState().setWaterThinSheetsEnabled(false);
+  assert.equal(a.scene.getState().scene, scene);
+  assert.equal(b.ui.getState().waterThinSheetsEnabled, true);
+  const params = new URLSearchParams();
+  uiFeatureQuery.write(params, a.ui.getState());
+  assert.equal(params.get("waterThinSheets"), "0");
+  assert.equal(parseQueryState(`?${params}`).ui.waterThinSheetsEnabled, false);
+  applyQueryStateToSession(a, "?waterThinSheets=1");
+  assert.equal(a.ui.getState().waterThinSheetsEnabled, true);
+});

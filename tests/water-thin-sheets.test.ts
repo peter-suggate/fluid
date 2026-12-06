@@ -1,13 +1,13 @@
 // Thin sheets in the drawn water surface (lib/core/water-thin-sheets.ts): the water pipeline contours a nodal phi
 // field dilated by WATER_THIN_SHEET_DILATION cells, so liquid one vertex layer thick (a sheet, a stream thinner than a
 // cell) is drawn, then moves each vertex back onto the field's trilinear zero set. These analytic nodal fields check
-// that thin liquid is drawn where it is, thick water and wide air gaps stay where they are, and the mesh stays closed.
+// that thin liquid is drawn where it is, thick water and wide air gaps stay where they are, the mesh stays closed, and
+// the switch (setThinSheets) is live: the same pipeline draws the undilated contour with it off.
 import { GPU_RIGID_BODY_CAPACITY } from "../lib/core/rigid-capacity";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { withUniformDevice } from "./helpers/uniform-geometric";
 import { RasterWaterPipeline } from "../lib/core/webgpu-water-pipeline";
-import { WATER_THIN_SHEET_DILATION } from "../lib/core/water-thin-sheets";
 
 const N = 17, H = 0.1, C = N * H;
 
@@ -29,7 +29,7 @@ function openEdgesOffRim(v: Float32Array): number {
   return off;
 }
 
-test("thin sheets: a sheet and a stream thinner than a cell are drawn at their surface; thick water and a wide air gap stay put; the mesh closes", { skip: !process.env.WEBGPU_NODE_MODULE || WATER_THIN_SHEET_DILATION === 0 }, async () => {
+test("thin sheets: a sheet and a stream thinner than a cell are drawn at their surface; thick water and a wide air gap stay put; the mesh closes; the switch is live", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
   await withUniformDevice("water thin sheets", async device => {
     const uniform = device.createBuffer({ size: 432, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const bodies = device.createBuffer({ size: GPU_RIGID_BODY_CAPACITY * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM });
@@ -37,6 +37,7 @@ test("thin sheets: a sheet and a stream thinner than a cell are drawn at their s
     const textures: GPUTexture[] = [];
     try {
       await water.initialize();
+      water.setThinSheets(true);
       const words = new Float32Array(108); words.set([C, C, C, 0], 12); words.set([N, N, N, 1], 20);
       device.queue.writeBuffer(uniform, 0, words);
       // phi in cells at nodal vertex coordinates (vertex v sits at world (-C/2, 0, -C/2) + v h).
@@ -81,6 +82,11 @@ test("thin sheets: a sheet and a stream thinner than a cell are drawn at their s
       assert.ok(sheetError <= 0.02, `sheet: every vertex on a face (worst ${sheetError.toFixed(4)} h)`);
       assert.equal(sheet.free.filter(p => p[1]! > 8).length, sheet.free.filter(p => p[1]! < 8).length, "sheet: the two faces mirror");
       assert.equal(openEdgesOffRim(sheet.m.vertices), 0, "sheet: closed off the container's faces");
+      // Switched off, the same pipeline draws the cell-mean contour (no cell's mean is negative: nothing); on, the sheet.
+      water.setThinSheets(false);
+      assert.equal((await mesh("sheet")).free.length, 0, "sheet, thin sheets off: the undilated contour draws nothing");
+      water.setThinSheets(true);
+      assert.equal((await mesh("sheet")).free.length, sheet.free.length, "sheet, thin sheets on again: drawn as before");
 
       // A 0.8 h stream along x, its axis on a vertex line: drawn, on the trilinear zero set of its vertices' phi, the
       // surface the level set holds (that interpolant cuts the cylinder's diagonals short, about 0.1 h: the
