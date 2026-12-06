@@ -233,6 +233,77 @@ the main tree (GPUPipelineError), so GPU runs went from `~/code/me/fluid-scratch
 lane N's files). `check:types` currently fails in `lib/svo/contracts/svo-primitive-abi.ts`, which is another lane's
 uncommitted change.
 
+## Frame split at 960 x 540, pools and sail cost (2026-12-06)
+
+**Level 3, one frame.** xctrace (Metal Application + GPU, timing guard, idle GPU) of `duck-net-3` at 960 x 540,
+300 ticks, HEAD plus lane N's files, reduced with lane G's `fluid-scratch/games/xt/overlap.mts` over the last 152
+frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.5). GPU ms a frame by pass:
+
+| Pass | ms | Owner |
+| --- | ---: | --- |
+| Layered water optical composite | 10.60 | engine (lane G) |
+| Voxel surface mesh rasterization | 7.86 | scenery (Codex): woodland voxel mesh |
+| nb-brick step part 2 (fluid) | 7.49 | engine |
+| Cloth coupled step (net) | 7.29 | lane N |
+| nb-brick step part 1 (fluid) | 2.60 | engine |
+| Sparse voxel deferred dry lighting | 2.25 | scenery-proportional (lane G pass) |
+| Layered water scene reflections | 1.67 | engine (lane G) |
+| AO and visibility passes | 1.36 | engine (lane G) |
+| Water isosurface extract | 0.71 | engine |
+| Water interfaces, present, probes, blits | about 1.6 | engine |
+
+- The step is 17.4 ms of GPU: fluid 10.1, cloth 7.3. The net's own split (probe, stage-timed, contended):
+  detection 2.23 ms, PCG 3.02 ms (about 2 of it the coupling to the pole's dynamic body), assembly, line search
+  and the rest about 3.4 ms.
+- Mesh raster costs 7.86 ms here against 0.42 (Dam), 0.38 (Canal 2) and 4.05 (Broadside) in lane G's a4c15c53
+  table. That is scenery cost, and the request is in progress-scenes.md. The trace predates the uncommitted
+  game-surrounds work.
+- The run's PROBE_SKIP variants (no imported scenery, no voxel mesh) did nothing: game-play-xt.mts doesn't read
+  PROBE_SKIP. Both ran as repeat base runs, so there is no skip attribution yet.
+
+**Pools (a77c0658), confirmed by a rerun.** Peak particles 12162 / 12160 / 12744 (levels 1 / 2 / 3) against caps
+30057 / 24339 / 30288. Peak fine tiles are 181 / 178 / 188 against caps of 280 / 277 / 290.
+
+**Lane B's sails, measured.** Broadside, 960 x 540, timing mode, about 17% contended, sails turned on in a clone:
+- Step without sails 29.1 ms, with them 42.0 ms: 13 ms for the pair, about 6.5 ms a document.
+- Stage-timed (both documents): detection 8.65, PCG 4.92, assembly 1.25, line search 0.66, filter 0.26,
+  other 2.10 ms.
+- Both documents are capped every step at 4 Newton x 40 PCG.
+- Lane B attaches the sails once a pair costs 3 ms of step or less.
+
+**Cloth fixed cost: the priced options** (net probe, fixed state; the sails behave alike):
+- Dawn validates each indirect dispatch at about 2 us. Skipping validation cut detection from 2.23 to 1.57 ms,
+  bit-identical. Hence the exact gate in `ogc-detector.ts`: a round kernel whose static size is 64 workgroups or
+  fewer launches direct and returns early on a zero count.
+- PCG: one 256-lane workgroup at about 17 us an iteration, of which the coupling product (Schur low-rank term) is
+  about 12 us (ablation: PCG 3.0 to 1.05 ms).
+- Redo slots: 9 a step (OGC_REDO_ROUNDS + 1), about 176 launches a document-step, and every slot after the first
+  ran empty. The coordinator's ruling (conditional yes) and the evidence are below.
+
+**Redo slots: ruling and evidence.**
+- Histogram: 0 conflicts and 0 redo rounds in 630 document-frames (net and sails, counters every tick from tick
+  30), plus 0 of 540 in the envelope safety run, so 0 of 1170.
+- A step without a conflict is bit-identical at any slot count: an empty slot writes zero dispatch arguments and an
+  idempotent zone peak.
+- A conflicting step with fewer least-shift rounds reaches the same certified held fail-safe sooner. Its positions
+  agree within the solve's tolerance, not bit for bit.
+- `contactRedoRounds` (document solver setting; detector `redoRounds`) sets the least-shift rounds. It lands after
+  its GPU regression. The engine
+  default stays at 8 (9 slots).
+- Game documents take 2 (S = 3) only if the saving, re-priced on top of the gate, is at least about 0.2 ms a
+  document-step.
+- Regression: `cloth-contact-gpu.test.ts`, "with fewer redo rounds a lasting conflict reaches the certified
+  fail-safe". The conflict and fail-safe counters stay on in game diagnostics. Raise any fail-safe hit in a played
+  round with the coordinator.
+
+**Status 8 (envelopeCap) is safe.**
+- The clamped envelope is stored once (envelopeOf) and read by the queries and by the truncation bound alike:
+  planar `0.5 gamma_r env`, DAT `gamma_p min(env, d_min, ...)`. A clamp therefore shrinks the per-round motion; it
+  never misses a pair.
+- A longer motion takes more rounds, or ends truncated, and the end-of-step verification re-detects missing pairs.
+- Level 1 from tick 30 to 300: 0 cap hits, 0 missing pairs, 0 uncovered vertices, 0 intersections. The peak envelope
+  was 6.6 mm against a 40 mm cap.
+
 ## Answers to the scenes agent
 
 - Request 2 (voxel-collision prefix): supported.
@@ -251,14 +322,17 @@ uncommitted change.
 
 ## Resume list
 
-1. The net's remaining cost. The fused round is a no-go (above). The Duck Net frame already measures 14.76 ms with
-   the net (check mode), under the 16.7 ms target. Remaining options, each to be priced on a fixed state before
-   building:
-   - fewer empty redo-slot launches (about 1 ms; the slot count is a correctness budget, so it needs a ruling);
-   - PCG conditioning (a direct banded solve, priced at about 0.5 to 1 ms per Newton iteration);
-   - air drag for lane B's sails, which drives the ships from the cloth.
-2. Play each level once (60-step probe first, then one round). Re-measure pools from `H.PEAK_PARTICLES`; `scene.ts`
-   POOLS is an estimate of 262144 particles.
-3. Captures (patched `~/code/me/fluid-scratch/detail/capture.mts`) and one timed frame (target 16.7 ms).
-4. HUD and controls legend check in the app (NET_CONTROLS on the round card).
-5. Scenes request 1: the duck and pole assets through the body path, then basket contact.
+1. Cloth fixed cost for lane B's sails (a pair at 3 ms of step or less):
+   - land the exact gate (A/B for bit-identity and the regressions are queued);
+   - the PCG coupling product: a barrier-merged form (bit-identical by construction) is in A/B in
+     `fluid-scratch/games/duck-net/snap-ext`;
+   - the redo cut, re-priced on top of the gate;
+   - then batching the two documents' launches.
+2. Lane B's tear: `cut` { path_m, radius_m, document? }, a swept sphere against the live pose, reported as
+   observations.cloth.cut. Measure six cuts in a tick (one re-topology a document) against 16 ms. Parked until the
+   sails fit.
+3. Gameplay: 0 ducks landed in the scripted rounds (reach and tip direction), the editor's sampled-body gap, and
+   level 3's body limit.
+4. HUD and controls legend check in the app.
+5. Captures with the patched `~/code/me/fluid-scratch/detail/capture.mts` into `fluid-scratch/games/duck-net/`.
+6. Scenes request 1: the duck and pole assets through the body path (the basket landed in 45f876a9).
