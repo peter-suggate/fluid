@@ -194,6 +194,13 @@
     the frame water; optionally a smaller sea or land in the far water). It is for the render budget.
   - Further exact body savings left (about 0.5 ms): share stamp samples in workgroup memory (neighbour cells are
     recomputed 3 times), reuse pmgBodyJ's quantized area in bodyCouple, workgroup-shared `pbShut` bits in couple.
+  - Health on 6a9421c1 (snapshot, check mode, contended, 400 ticks): Broadside rc 0, 0 GPU errors, ready, step p50 11.9 ms;
+    Dam rc 0, 0 GPU errors, ready, step p50 10.6 ms.
+  - **Decided by the user (via the coordinator, 2026-12-06):**
+    1. Broadside ships below 60 fps, at about 19 ms a frame (about 50 fps). No engine-wide step project. Cheap exact
+       savings such as the body item above are kept if simple; the 6 ms step is no longer chased.
+    2. Sails wait on cloth engine work: lane N cuts the cloth solver's fixed cost so tearing cloth sails fit. The sails
+       stay authored and unattached until lane N reports a cost lane B accepts; then `scene.cloth` is wired.
 
 ## Galleon as a sampled-volume rigid shape (CPU side, 2026-12-05)
 
