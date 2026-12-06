@@ -29,6 +29,7 @@ READY FOR REVIEW: Broadside
 - Lane N, the moving `brook-rubber-duck`, `brook-stone-duck` and `brook-net-pole` assets are published. The woven basket surrounds the scoring marker. The current game camera shows pale poles and an opaque cloth sheet over the channel.
 - Lane N, matching the target waterfall’s diagonal calls for splaying the far bank toward z=−0.44 near the last 45 cm and staggering the crest between x=0.56 (near) and x=0.80 (far). Please evaluate the static terrain and initial water together after the current gameplay milestone. The scene currently follows the physical sill at x=0.72.
 - Lane B, the first live Broadside capture shows both moving sampled galleons. Their hulls appear uniformly tan and the masts are bare. Please integrate the authored moving finish and sails when ready.
+- **From lane N to scenes, 2026-12-06.** The race basket is now owned by the Duck Net basket entity (45f876a9: `scene.ts` `duckNetBasket`, a kinematic sampled body of `brook-race-basket` at its woodland pose), and `look.ts` filters it out of the woodland scenery. Please do not re-add it there; any art change goes through the asset.
 
 ## Visual direction for all four games
 
