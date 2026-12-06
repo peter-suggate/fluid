@@ -2157,6 +2157,15 @@ fn ${functionName}Banded(blockIndex:u32,localPoint:vec3f,samplingLength_m:f32)->
 fn ${functionName}(blockIndex:u32,localPoint:vec3f)->SvoFieldValue{
   return ${functionName}Banded(blockIndex,localPoint,0.0);
 }
+// No point of the local box lo..hi has a distance (over the Lipschitz constant,
+// as the primitive ABI divides it) below this, or -1e20 when none is known:
+// only a sampled volume answers, from its block minima.
+fn ${functionName}Lower(blockIndex:u32,lo:vec3f,hi:vec3f)->f32{
+  if(blockIndex>=(${capacityExpression})){return -1e20;}
+  let base=(${baseWordExpression})+blockIndex*SVO_FIELD_PROGRAM_BLOCK_WORDS;
+  if(${loadWord}(base)!=${SVO_SAMPLED_VOLUME_TAG}u){return -1e20;}
+  return ${functionName}VolumeLower((${baseWordExpression})+${loadWord}(base+1u),lo,hi)/1.75;
+}
 `;
 }
 

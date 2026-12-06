@@ -7,6 +7,12 @@ export const meshVolumeUniformMaterialWGSL = /* wgsl */ `if(ids[0]!=0u&&${Array.
 /** Sampler shared by every host of the field-program arena. Pointers within a
  * volume are relative to its header, so the same image works in both arenas.
  * Marching uses the scalar entry point; only an accepted surface decodes PBR. */
+/** The flag {@link MESH_VOLUME_BLOCK_MINIMA} (asset-library) as WGSL reads it: kept literal here so the sampler module
+ * stays free of the library's loaders. A test pins the two together. */
+const MESH_VOLUME_BLOCK_MINIMA_WGSL = 0x8000_0000;
+/** The most blocks a region bound reads before it gives up: a DMC tile spans one to eight. */
+const MESH_VOLUME_LOWER_BLOCKS = 27;
+
 export function meshVolumeWGSL(name: string, load: string, cacheDistance = false): string {
   const sampler = (distanceOnly: boolean) => /* wgsl */ `
 fn ${distanceOnly ? `${name}Distance` : name}(base:u32,p:vec3f)->${distanceOnly ? "f32" : `${name}Value`}{
@@ -62,5 +68,33 @@ fn ${name}Normal(word:u32)->vec3f{
 }
 ${sampler(true)}
 ${sampler(false)}
+// No point of the local box lo..hi samples below this, or -1e20 when the image
+// carries no block minima or the box spans too many blocks to read. Outside the
+// volume the scalar sampler answers at least the band; a stored block's
+// trilinear values are convex combinations of its samples, so its smallest one
+// bounds them; an absent block is its constant.
+fn ${name}Lower(base:u32,lo:vec3f,hi:vec3f)->f32{
+  if((${load}(base+11u)&${MESH_VOLUME_BLOCK_MINIMA_WGSL}u)==0u){return -1e20;}
+  let origin=vec3f(bitcast<f32>(${load}(base)),bitcast<f32>(${load}(base+1u)),bitcast<f32>(${load}(base+2u)));
+  let h=bitcast<f32>(${load}(base+3u));
+  let dims=vec3u(${load}(base+4u),${load}(base+5u),${load}(base+6u));
+  let band=bitcast<f32>(${load}(base+7u));
+  // The sampler tests a point against its box in cells; a thousandth of a cell
+  // of slack keeps rounding on that face from calling a sampled point exterior here.
+  let upper=origin+vec3f(dims)*h;let slack=vec3f(1e-3*h);
+  if(any(hi<origin)||any(lo>upper+slack)){return max(band,length(max(max(origin-hi,lo-upper),vec3f(0))));}
+  var low=select(1e20,band,any(lo<origin+slack)||any(hi>upper-slack));
+  let first=min(vec3u(max(floor((lo-origin)/h),vec3f(0))),dims-vec3u(1))>>vec3u(3);
+  let last=min(vec3u(max(floor((hi-origin)/h),vec3f(0))),dims-vec3u(1))>>vec3u(3);
+  let span=last-first+vec3u(1);
+  if(span.x*span.y*span.z>${MESH_VOLUME_LOWER_BLOCKS}u){return -1e20;}
+  let bd=vec3u(${load}(base+8u),${load}(base+9u),${load}(base+10u));
+  for(var z=first.z;z<=last.z;z++){for(var y=first.y;y<=last.y;y++){for(var x=first.x;x<=last.x;x++){
+    low=min(low,bitcast<f32>(${load}(base+17u+2u*(x+bd.x*(y+bd.y*z)))));
+  }}}
+  // Room for the sampler's own rounding: its weights and sums carry a few ulps
+  // of the block's largest sample, which a band and two block widths bound.
+  return low-1e-5*(abs(low)+band+16.*h);
+}
 `;
 }

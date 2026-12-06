@@ -15,6 +15,9 @@ const volumes = new Map<string, MeshVolume>();
 const distanceFields = new Map<string, MeshVolumeDistanceField>();
 const pending = new Map<string, Promise<void>>();
 const packed = new WeakMap<MeshVolume, Uint32Array<ArrayBuffer>>();
+/** Set in a packed volume's word 11 (beside the directory offset) when each stored block's second directory word holds
+ * the block's smallest sample. Readers that bound a region by those words must see it; the samplers ignore it. */
+export const MESH_VOLUME_BLOCK_MINIMA = 0x8000_0000;
 const occupancy = new WeakMap<MeshVolume, { sums: Uint32Array; dimensions: number[] }>();
 export function meshAssetHeader(id: string): MeshVolumeHeader {
   const asset = assetRegistry.get(id);
@@ -199,15 +202,19 @@ export function packMeshAsset(id: string): Uint32Array<ArrayBuffer> {
   }
   floats.set(h.dimensions.map(v => -v * h.cellSize / 2), 0); floats[3] = h.cellSize;
   words.set(h.dimensions, 4); floats[7] = h.bandWidth;
-  words.set(dims, 8); words[11] = 16;
+  words.set(dims, 8); words[11] = 16 | MESH_VOLUME_BLOCK_MINIMA;
   let at = 16 + 2 * cells;
   const steps = new Int32Array(cells).fill(-1), queue = new Int32Array(cells);
   let tail = 0;
+  const minima = new Float32Array(cells);
   for (const brick of volume.bricks.values()) {
     const [x, y, z] = brick.origin.map(v => v / 8);
     const index = x! + dims[0]! * (y! + dims[1]! * z!);
     words[16 + 2 * index] = at;
     steps[index] = 0; queue[tail++] = index;
+    let minimum = Infinity;
+    for (let n = 0; n < 729; n++) minimum = Math.min(minimum, brick.distance[n]!);
+    minima[index] = minimum;
     for (let n = 0; n < 729; n++) {
       floats[at++] = brick.distance[n]!;
       const normal = brick.shadingNormal[n]!;
@@ -227,7 +234,10 @@ export function packMeshAsset(id: string): Uint32Array<ArrayBuffer> {
       steps[j] = steps[i]! + 1; queue[tail++] = j;
     }
   }
-  for (let i = 0; i < cells; i++) floats[17 + 2 * i] = Math.max(h.bandWidth, (steps[i]! - 1) * 8 * h.cellSize);
+  // The second directory word of a stored block is its smallest sample, which no
+  // trilinear value inside the block is below: a bound over a whole region of the
+  // volume costs one word a block (see meshVolumeLowerBoundWGSL).
+  for (let i = 0; i < cells; i++) floats[17 + 2 * i] = steps[i] === 0 ? minima[i]! : Math.max(h.bandWidth, (steps[i]! - 1) * 8 * h.cellSize);
   packed.set(volume, words);
   return words;
 }

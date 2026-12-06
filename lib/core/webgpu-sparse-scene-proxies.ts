@@ -2636,6 +2636,30 @@ ${dual ? `
 ${dualMarchingCubes ? `// Candidate indices are immutable for this dispatch. Avoid an atomic arena
 // read at every field/gradient evaluation in a workgroup's shared sample grid.
 var<workgroup> dmcCandidateIndices:array<u32,64>;
+// A lower bound on each cached candidate's field anywhere a fit of this tile
+// evaluates it (the tile, and a probe step past it), or -1e20 when the kind has
+// no sound one. A candidate whose bound clears the running minimum by the near
+// margin can neither lower the field nor enter the near mask, so the loop
+// skips it and every value it returns is the full loop's.
+var<workgroup> dmcCandidateLower:array<f32,64>;
+fn dmcTileLowerBound(primitive:ScenePrimitive,lo:vec3f,hi:vec3f)->f32{
+  let primitiveType=scenePrimitiveType(primitive);
+  let centre=.5*(lo+hi);let reach=length(.5*(hi-lo));
+  // Exact distances are 1-Lipschitz, and a sculpt cut only raises a distance.
+  if(primitiveType==1u||primitiveType==2u||primitiveType==4u||primitiveType==5u||primitiveType==6u){
+    let distance=primitiveUncutDistance(primitive,centre);
+    return distance-reach-1e-6*(1.+abs(distance)+length(centre));
+  }
+  if(primitiveType==${SPARSE_SCENE_PRIMITIVE_TYPES["field-program"]}u){
+    // The box in the record's frame: a ball about the centre's local point, with
+    // room for the rotation's rounding.
+    let record=scenePrimitiveAbiRecord(primitive,SVO_KIND_FIELD_PROGRAM);
+    let local=svoPrimitiveLocalPoint(record,centre);
+    let room=vec3f(reach+1e-5*(length(centre-primitive.centerType.xyz)+1.));
+    return sceneFieldProgramBlockLower(svoPrimitiveFieldProgramReference(record),local-room,local+room);
+  }
+  return -1e20;
+}
 var<private> dmcCandidatesCached:bool;
 fn dmcCandidateIndex(dirty:u32,i:u32)->u32{
   if(dmcCandidatesCached){return dmcCandidateIndices[i];}
@@ -2671,6 +2695,7 @@ fn dcField(world:vec3f,dirty:u32,count:u32)->f32{
   var near=array<u32,2>(0u,0u);
   for(var i=0u;i<count;i+=1u){
     if(stepped&&((dcNearMask[i>>5u]>>(i&31u))&1u)==0u){continue;}
+    if(dmcCandidatesCached&&dmcCandidateLower[i]>value+0.25*finest){continue;}
     let d=primitiveDistance(primitives[dmcCandidateIndex(dirty,i)],world);
     if(i<64u&&d<=value+0.25*finest){near[i>>5u]|=1u<<(i&31u);}
     value=min(value,d);
@@ -3008,8 +3033,13 @@ fn rebuildDirtyBrickPayload(@builtin(global_invocation_id) gid:vec3u,@builtin(nu
   }` : "let staticSolid=sampleSolidWorld(world,cellExtent);let identityOnly=dirtyBrickIdentityOnly(leafIndex,dirtyIndex)&&staticSolid.fraction<=0.;"}
   ${dual && dualMarchingCubes ? `let fitCandidateCount=min(atomicLoad(&maintenance[record+1u]),candidatesPerBrick());
   dmcCandidatesCached=fitActive&&tiled&&fitCandidateCount<=64u;
-  if(dmcCandidatesCached&&lane<fitCandidateCount){dmcCandidateIndices[lane]=atomicLoad(&maintenance[candidateBase(dirtyIndex)+lane]);}
-  let tileWorld=params.worldOrigin.xyz+vec3f((brick*brickSize+tileBase)*scale)*params.cell.xyz;${solidWorldLayout || renderTerrainLayout ? `
+  let tileWorld=params.worldOrigin.xyz+vec3f((brick*brickSize+tileBase)*scale)*params.cell.xyz;
+  if(dmcCandidatesCached&&lane<fitCandidateCount){
+    let candidate=atomicLoad(&maintenance[candidateBase(dirtyIndex)+lane]);dmcCandidateIndices[lane]=candidate;
+    // The tile's 4^3 cells and a probe step past them, with a rounding margin.
+    let step=max(cellExtent*.001,vec3f(1e-6));let margin=step+vec3f(1e-6*(length(tileWorld)+1.));
+    dmcCandidateLower[lane]=dmcTileLowerBound(primitives[candidate],tileWorld-margin,tileWorld+4.*cellExtent+margin);
+  }${solidWorldLayout || renderTerrainLayout ? `
   swTileLoad(tileWorld,cellExtent,lane,fitActive&&tiled);` : ""}${renderTerrainLayout ? `
   rtTileLoad(lane);
   rtFarLoad(tileWorld,cellExtent,lane,fitActive&&tiled);` : ""}
