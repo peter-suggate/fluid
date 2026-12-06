@@ -75,7 +75,9 @@ export function galleonSailDocument(shipId: string, pose: { readonly position_m:
     hold((rows - 1) * columns); hold(rows * columns - 1);
   }
   return { schemaVersion: "2.0.0", id: `${shipId}-sails`, geometry: { kind: "inline", data: { restPositions_m, triangles, uv, groups } }, materials: [CANVAS],
-    solver: { integrator: "bdf2", newton: { ...SAIL_NEWTON }, solidFriction: 0.4 }, attachments };
+    // Two least-shift redos before the certified fail-safe (contactRedoRounds; the engine's default is 8): a step with no
+    // contact conflict is bit-identical and launches 3 empty redo slots instead of 9 (lane N, cc249eeb).
+    solver: { integrator: "bdf2", newton: { ...SAIL_NEWTON }, solidFriction: 0.4, contactRedoRounds: 2 }, attachments };
 }
 
 /** Every galleon's sails in a Broadside scene, at each ship's authored pose (the wiring line in index.ts). */

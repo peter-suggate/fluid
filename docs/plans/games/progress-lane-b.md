@@ -430,3 +430,7 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
 - Camera-distance curve (lane G, ffaa3bed): render p50 at 11.25 / 9 / 7 / 5.5 m is 20.3 / 23.7 / 26.3 / 23.4 ms.
   A tighter frame costs more, because more of the picture is water and hull pixels, so reframing can't bring render to
   9 ms. That needs a lower cost per pixel (lane G's side). The step is 12.6-12.8 ms at every distance.
+- 2026-12-07: the sail documents take `contactRedoRounds: 2` (lane N cc249eeb). It saves about 0.8 ms of detection
+  per document-step, and a step with no contact conflict is bit-identical. Once the sails are attached, played rounds
+  must keep the conflict and fail-safe counters on, and any fail-safe hit goes to the coordinator. Lane N is pricing
+  a direct banded solve in place of the 40-iteration PCG next.
