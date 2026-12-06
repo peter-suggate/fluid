@@ -312,6 +312,128 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
   132 truncated vertices, 0 missing pairs, 0 uncovered vertices and 0 intersections. 40 of 40 end-of-step
   verifications were clean. No later frame hit the cap. Closed.
 
+## Sail cost reconciled, and the floor stop (2026-12-07)
+
+**One exclusive run at HEAD** (`fluid-gpu-run.sh timing`, idle GPU before and after; Broadside, 960 x 540, game-play
+SPLIT p50 over the run; scratch `fluid-scratch/games/duck-net/bh-sails.sh`):
+
+| Build | Step p50 | Step p90 | Frame p50 | fps |
+| --- | ---: | ---: | ---: | ---: |
+| HEAD 7e54035b, no sails | 28.40 ms | 29.34 | 30.59 ms | 32.7 |
+| HEAD + sails (batched, run to the caps) | 34.93 ms | 35.91 | 37.30 ms | 26.8 |
+| HEAD + sails + floor stop | 33.97 ms | 35.34 | 36.25 ms | 27.6 |
+
+So the sail pair costs 6.5 ms of step batched, and 5.6 ms with the floor stop.
+
+**(a) 11.4 versus 21.3 ms "unbatched".** They measure different things, and neither is the sail pair:
+- 11.4 ms is lane G's xctrace GPU-busy of the whole Broadside *step* without sails (25e705d0: busy 30.87 =
+  step 11.37 + render 19.42). It's the fluid and Box3D step, not cloth.
+- 21.3 ms (and 14.2 batched) is the `CLOTH_TIMING=1` stage span. It samples one frame every 250 ms and encodes it one
+  pass at a time with timestamps between, so it's serialised and inflated. It shows how cost moves between
+  stages; it doesn't measure the shipped step.
+- The unbatched pair in the shipped step was 13 ms of step wall (85f888c8: 29.1 to 42.0 ms, 17% contended). Batched,
+  it's 6.5 ms (table above, idle GPU).
+
+**(b) Span is the stage-timed serialised sum, not GPU busy or wall.** The step wall in SPLIT is the wall from
+submitting a step to its completion. It includes the previous frame's render, because the queue is serial and
+the frame is pipelined: 29 ms of wall without sails roughly equals lane G's 30.9 ms of busy (step + render). Adding
+19.4 ms of render to a step figure counts it twice. The 34.93 ms step with sails is about 28.4 of fluid, Box3D and
+render, plus 6.5 of sails.
+
+**(c) What's left of the 6.5 ms, and what C1 and the margin buy.**
+- The floor stop (below) takes 1.0 ms: 5.6 ms a pair.
+- Both sails still run all 4 Newton iterations' kernels. After the floor stop they early-exit (cheap empty
+  launches), and the remaining fixed cost is detection (OGC rounds, about half the stage span) and assembly.
+- C1 contact field: removes contact-caused alpha-0 stalls on the net (13 to 4 per 120 steps in the agent's run).
+  The sails hit almost no contact (dry hull, two spars), so C1 changes little for them. Estimate: under 0.3 ms a
+  pair. Its payoff is the net, which doesn't yet reach the floor at its caps.
+- The margin: the self-contact stalls go to 0 on the net, but it isn't landable (below). Estimate for the sails:
+  near zero, as they converge in 2 or 3 Newton iterations already.
+- Redo slots at S = 3 for the sails (lane B's setting): 0.79 ms a document-step on the net. That's the largest
+  remaining lever on the sails, and it's lane B's to take.
+
+**Floor stop (approved with conditions; landed in 72df78bc).**
+- `solver.newton.stop`: `'tolerance'` (the engine default, the old stop) or `'floor'`. An unknown value fails
+  validation and construction.
+- The default stays `'tolerance'`, so every gate and catalog scene that names no stop is bit-identical by
+  construction, and the 162-test gate set needs no rerun for this change. Changing the default can wait for the
+  rerun the margin needs anyway.
+- **Lane B:** the sails opt in with `stop: 'floor'` in their Newton settings (`sails.ts`, lane B's file). The timing
+  below is with that set.
+- Under `'floor'`, Newton and PCG stop when Σ_v (|g_v|² − gFloor_v²) ≤ 0: the gradient is within the f32 floor's
+  norm. A dynamic body's own flag (gradientAngular .w) is the stop's flag too.
+- Under `'tolerance'`, the values and reduction order are the old ones exactly.
+
+Condition 1, same answer within the floor: `tests/cloth-floor-report-gpu.test.ts`, check mode.
+- Setup: the galleon sails (ship-a and ship-b) on swinging ship frames, 120 steps, standard caps (4 Newton x 160
+  PCG).
+- Before each step, the capped system's GPU state is copied (every storage arena of its batch) into a floor-stopped
+  copy and into a capped control. So all three take the same step from the same state.
+- The control takes the capped step bit for bit (max 0 m), so the copy carries the whole state.
+
+| Sail | Within the floor (stopped / capped) | Newton median | PCG median (stopped / capped) | \|g\| / floor median (stopped / capped) | max \|Δx\| per step, median / p90 / max |
+| --- | --- | ---: | --- | --- | --- |
+| ship-a | 119 / 119 of 120 | 3 | 120 / 160 | 0.032 / 0.032 | 5.6e-7 / 1.2e-6 / 7.1e-6 m |
+| ship-b | 115 / 115 of 120 | 2 | 80 / 160 | 0.42 / 0.029 | 1.0e-5 / 2.3e-5 / 2.9e-4 m |
+
+- The test asserts max |Δx| per step below the contact radius (1 mm). Both sails pass: ship-b's worst step lands
+  0.29 mm from the capped one.
+- The residual is reported for each run. ship-b stops at |g| about 0.4 of the floor, and the caps run on to 0.03.
+  The floor's |H||x| term is a worst case: gradients here are built from position differences, so the solver can go
+  well below it.
+- The M-norm bound h²‖g‖_{M⁻¹} (from H ≥ M/h²) is reported but not asserted. For ship-b it allows up to 2.1 mm RMS,
+  which says the bound is loose in the soft directions, not that the answers differ: the measured difference is
+  0.29 mm.
+- An earlier version compared trajectories in lockstep, which drift apart (ship-b 2.6 mm over 120 steps). Any two
+  solutions within the floor do that, so it isn't a per-step error. The same-state copy replaced it.
+
+Condition 2, where the time goes:
+- Each sail is one PCG patch, so `pcgSolve` is one dispatch, and its stop is a loop break. That saves real ALU time
+  (PCG median 120 and 80 against 160 at the caps).
+- After the floor stop, the step's remaining Newton iterations are still encoded, and their kernels exit at once.
+  These are cheap empty launches.
+- No indirect dispatch, and no CPU-encoded counts from a readback. So nothing can be stale: every decision is made
+  on the GPU within the step.
+- Measured: step 34.93 to 33.97 ms, frame 37.30 to 36.25 ms (table above).
+
+Condition 3, the net stays bit-identical: `NET_NEWTON.stop = 'tolerance'`.
+- The net reaches the floor on 0 of 136 steps at its caps. It changes to `'floor'` after C1 and the margin.
+- Regression: `lib/cloth/floor-report.test.ts` checks that the net uses the tolerance stop and that both stops validate.
+- A/B on the GPU (`fluid-scratch/games/duck-net/netid/`): the coupled dry net with swinging poles for 120 steps.
+  HEAD twice and the tree twice give identical positions.
+
+Condition 4: the reconciliation is (a) to (c) above.
+
+**C1 and the margin.**
+- C1 field: rebased onto HEAD, not landed. It needs a ruling.
+  - Patch: `fluid-scratch/games/duck-net/c1-field-head.patch` (11 files, +1075/−56). It applies cleanly on 72df78bc.
+  - Batching: the fields sit in each document's own state slot, after its cut records. The two sails still share one
+    batch.
+  - It drops the cloth's copies of the fluid's sampled grids: the galleon goes from 17.5 MB to 4.9 MB, while the duck
+    goes up from 0.15 to 0.85 MB and the pole from 0.10 to 0.84 MB.
+  - The patch's regressions include a sail-in-batch test with a kinematic sampled duck, FD gradient and Hessian
+    checks, a cut-and-undo cache test and a three-cut hull test (the last added to lane B's `broadside.test.ts`).
+  - Checks: types clean, unit tests 0 fail; GPU check runs `cloth-batch-gpu` 4/4, `cloth-contact-field-gpu` 2/2 and
+    `cloth-external` 8/8.
+  - Galleon build: 3.5 s at a 10 mm cell (CF=1), raw |∇d| p10 0.97. 0.8 s at 20 mm (CF=2, the load-budget
+    default), raw p10 0.88, under the 0.9 bar. 78% of the points under 0.9 lie within a quarter cell of the
+    distance's own medial axis (gaps and creases finer than 20 mm, which a smooth field rounds off). Away from it,
+    p10 is 0.96. A CF=1 build under 1 s would need a GPU or worker build.
+  - Contact alpha-0 stalls on the net drop from 13 to 4, not 0. The 4 left are vertices entering contact (curvature
+    along the step), which is the margin's case, not the field's.
+  - Rulings needed: CF=2 or CF=1 for the galleon (I recommend CF=2: the load hitch matters more than sub-20 mm
+    creases); and whether C1 lands with the 4 entry stalls left to the margin.
+- OGC activation margin: not landable, and needs rulings.
+  - On the final build, the ladder rotating-sphere gate halts with heldConflict at tick 46. The same binary with the
+    margin never taken halts the same way: the same tick and the same held pair (cloth vertex 136 against solid
+    samples), with no margin vertex at all. So the trigger is the ulp-level codegen change from compiling the extra
+    shader code, not the margin's effect. The held-round path on that scene is sensitive at ulp level. That's
+    an OGC issue that predates the margin. It's the certified fail-safe firing, not an intersection.
+  - The implementation scales the margin's Hessian by k·t², not k. That's a deviation from the approved form.
+  - Bit-identity holds only against the same binary with the margin never taken (condition 4 of the margin ruling).
+  - Frame-contact stalls swing between 5 and 26 per 1000 steps.
+  - Rulings needed: whether the hvv sphere halt blocks landing, and k·t². Then a full 162-gate rerun.
+
 ## Answers to the scenes agent
 
 - Request 2 (voxel-collision prefix): supported.
