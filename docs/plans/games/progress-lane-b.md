@@ -434,3 +434,15 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   per document-step, and a step with no contact conflict is bit-identical. Once the sails are attached, played rounds
   must keep the conflict and fail-safe counters on, and any fail-safe hit goes to the coordinator. Lane N is pricing
   a direct banded solve in place of the 40-iteration PCG next.
+
+## 2026-12-07: decided by the user, Broadside at about 27 fps with sails (PLAN.md 5b14a64e)
+
+- Broadside is accepted at about 37 ms per frame with cloth sails. The 3 ms sail-pair budget is retired: the sails go
+  in at their batched cost, about 6-7 ms for the pair.
+- Attach them (`scene.cloth = broadsideSailDocuments(scene)`) once both have landed and been verified against lane B's
+  hull-cut tests (broadside.test.ts body-cut, sampled-body cut/save/undo):
+  - lane N's batched launches for both documents;
+  - lane N's C1 cloth contact field.
+  As of 5b14a64e neither has landed.
+- After attaching, measure the whole Broadside frame once in the app loop (pipelined mode) and record it. If it is
+  well over 37 ms, report it to the coordinator rather than cutting physics.
