@@ -115,7 +115,7 @@ export function clothBodyShape(body: RigidBodyState['description']): ClothExtern
 
 /** The sampled-volume geometry slots of the scene's bodies a document may contact (ClothExternalOptions.sampledSlots):
  * every moving, non-boundary `sampled-volume` body but those it is attached to (`attached`, ClothCouplingTerms.bodies:
- * it never contacts them, so their grids are not copied). Its geometry must be loaded (sampledBodyGeometry throws). */
+ * it never contacts them, so no contact field is built for them). Its geometry must be loaded (sampledBodyGeometry throws). */
 export function clothSampledSlots(scene: SceneDescription, attached: readonly string[] = []): number[] {
   const slots = new Set<number>();
   for (const b of scene.rigidBodies ?? []) {
@@ -126,8 +126,8 @@ export function clothSampledSlots(scene: SceneDescription, attached: readonly st
   return [...slots].sort((x, y) => x - y);
 }
 
-/** A sampled-volume body's contact shape: the fluid's collision `distance` grid of its loaded geometry (the solver's
- * ClothExternalOptions.sampledSlots must hold its slot); reach covers its bounds' farthest corner. */
+/** A sampled-volume body's contact shape: the C1 true-distance contact field built from its loaded geometry
+ * (contact-field.ts; the solver's ClothExternalOptions.sampledSlots must hold its slot); reach covers its bounds' farthest corner. */
 export function clothSampledShape(spec: SampledBodySpec): ClothExternalFrame['shape'] {
   const { min, max } = sampledBodyGeometry(spec).bounds;
   return { kind: 'sampled', slot: sampledBodySlot(spec), reach_m: Math.hypot(Math.max(-min.x, max.x), Math.max(-min.y, max.y), Math.max(-min.z, max.z)) };

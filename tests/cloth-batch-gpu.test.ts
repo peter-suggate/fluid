@@ -8,6 +8,8 @@
  * - Membership: a document leaves its batch (an edit rebuilds it in another) and another joins mid-run, first catching
  *   up while its batch-mate waits (the step mask); every document stays bit-identical to its solo run (a batch of one).
  * - A batch document reaches the certified fail-safe while its batch-mate, which does not, stays bit-identical.
+ * - A sampled-volume body: its contact field rides in each sail's state slot; a duck sweeping through one sail steps
+ *   both bit for bit in the pair's batch as in batches of one.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -25,6 +27,9 @@ import type { ClothDocument, ClothSurfacePublication } from '../lib/cloth/types'
 import { netClothDocument } from '../lib/games/duck-net/net-cloth';
 import { galleonSailDocument } from '../lib/games/broadside/sails';
 import { OGC_STATUS } from '../lib/cloth/contact/ogc-wgsl';
+import { SAIL_GRID } from '../lib/games/broadside/sails';
+import { RUBBER_DUCK } from '../lib/games/duck-net/duck';
+import { loadDuckNetModels } from '../lib/games/duck-net/verification/models';
 
 const gpu = !!process.env.WEBGPU_NODE_MODULE;
 async function withDevice(run: (device: GPUDevice) => Promise<void>) {
@@ -75,14 +80,18 @@ function bodies(k: number): RigidBodyState[] {
   ];
 }
 
-async function runCoupled(device: GPUDevice, cloth: ClothDocument[], batching: ClothSystemOptions['batching'], ticks: number, every: number) {
+/** Another moving body in the world, which every document contacts: its scene entry and its state at tick k. */
+interface ExtraBody { description: object; state: (k: number) => RigidBodyState }
+
+async function runCoupled(device: GPUDevice, cloth: ClothDocument[], batching: ClothSystemOptions['batching'], ticks: number, every: number, extra?: ExtraBody) {
   const scene = coupledScene(cloth);
+  if (extra) scene.rigidBodies = [extra.description as NonNullable<SceneDescription['rigidBodies']>[number]];
   const system = await ClothSystem.create(device, scene, { liveOptimizations: true, batching, statusInterval: 1 });
   const out: { poses: Map<string, ReturnType<typeof poseOf>>[]; reactions: string[]; batches: Map<string, object | undefined> } = { poses: [], reactions: [], batches: new Map() };
   try {
     for (const d of cloth) out.batches.set(d.id, system.contactFor(d.id)!.batchSlot?.batch);
     for (let k = 1; k <= ticks; k++) {
-      const request = { dt_s: CLOTH_SCENE_STEP_S, time_s: k * CLOTH_SCENE_STEP_S, bodies: bodies(k - 1) } as unknown as FluidStepRequest;
+      const request = { dt_s: CLOTH_SCENE_STEP_S, time_s: k * CLOTH_SCENE_STEP_S, bodies: [...bodies(k - 1), ...(extra ? [extra.state(k - 1)] : [])] } as unknown as FluidStepRequest;
       const reactions = await system.stepCoupled(request, undefined as never);
       assert.equal(system.failure, undefined, system.failure?.message);
       out.reactions.push(JSON.stringify([...reactions].sort(([a], [b]) => a.localeCompare(b))));
@@ -137,6 +146,30 @@ test("GPU batching: the net steps bit for bit with or without the sails' batch, 
   assert.ok(first.some((x, i) => x !== last[i]), 'the net moves');
   const pa = all.poses.at(-1)!.get('ship-a-sails')!.positions, pb = all.poses.at(-1)!.get('ship-b-sails')!.positions;
   assert.ok(pa.some((x, i) => x - pb[i]! !== pa[0]! - pb[0]!), 'the two sails move differently');
+}));
+
+test("GPU batching with a sampled-volume body: both sails carry its contact field in their state slots, and the duck that sweeps through ship A's sail steps each bit for bit in the pair's batch as alone", { skip: !gpu }, async () => withDevice(async device => {
+  loadDuckNetModels();
+  // A kinematic rubber duck (about 11 cm, the sail's vertex spacing: contact is per vertex) crossing the first sail of
+  // ship A at a vertex near its middle, along z at 0.8 m/s from 0.4 m before it: both sails contact it (a moving
+  // sampled-volume body), so both pack the duck's slot and share the batch.
+  const first = SAIL('ship-a', -2), rest = first.geometry.kind === 'inline' ? first.geometry.data.restPositions_m : [];
+  const mid = (SAIL_GRID.rows >> 1) * SAIL_GRID.columns + (SAIL_GRID.columns >> 1), c = [0, 1, 2].map(a => rest[3 * mid + a]!);
+  const description = { id: 'interactive:duck', name: 'Duck', shape: 'sampled-volume', sampledVolume: RUBBER_DUCK, motion: 'kinematic', dimensions_m: { x: 1, y: 1, z: 1 } };
+  const duck: ExtraBody = { description, state: k => {
+    const s = bodyState('interactive:duck', [c[0]!, c[1]!, c[2]! - 0.4 + 0.8 * k * CLOTH_SCENE_STEP_S], [0, 0, 0.8]);
+    return { ...s, description: { ...s.description, ...description }, kinematic: true } as RigidBodyState;
+  } };
+  const docs = () => [SAIL('ship-a', -2), SAIL('ship-b', 2)];
+  const all = await runCoupled(device, docs(), 'auto', COUPLED_TICKS, 1, duck);
+  const off = await runCoupled(device, docs(), 'off', COUPLED_TICKS, 1, duck);
+  assert.ok(all.batches.get('ship-a-sails') && all.batches.get('ship-a-sails') === all.batches.get('ship-b-sails'), 'the two sails share one batch');
+  assert.notEqual(off.batches.get('ship-a-sails'), off.batches.get('ship-b-sails'), "'off': each sail in a batch of one");
+  assertSameRuns(all, off, ['ship-a-sails', 'ship-b-sails']);
+  // The duck meets the sail (a reaction on it), so the field is read, not only packed.
+  const pushed = all.reactions.filter(r => (JSON.parse(r) as [string, { linear_N_s: number[] }][]).some(([id, x]) => id === 'interactive:duck' && Math.hypot(...x.linear_N_s) > 0)).length;
+  console.log(`sampled batch: the duck pushed on ${pushed} of ${COUPLED_TICKS} ticks`);
+  assert.ok(pushed > 0, 'the duck contacts the sail');
 }));
 
 // ---- Dry documents on the scene clock: membership and the fail-safe ----

@@ -1,4 +1,5 @@
 import { RIGID_BODY_CUT_ATLAS_WIDTH } from '../core/solid-cuts';
+import { clothContactFieldWGSL } from './contact-field-wgsl';
 /**
  * The cloth's external terms (ClothGPUSolverOptions.external): per-vertex energies the Newton solve takes like its
  * pins, coupling one cloth document to moving frames and to the water around it. All are global terms of the step's
@@ -10,10 +11,11 @@ import { RIGID_BODY_CUT_ATLAS_WIDTH } from '../core/solid-cuts';
  *   frame's coordinates, taken on the GPU from the live pose at the frame's start pose when the attachment begins
  *   (extBegin; a new attachment starts at zero stretch);
  * - body contact: a penalty E = (kc/2)(r - d)^2 while the signed distance d of x to a frame's shape (an analytic
- *   sphere, capsule, cylinder or box, or a sampled-volume body's collision distance, the grid the fluid reads) less its
- *   solid box cuts is under the cloth's contact radius r, valid through penetration (no barrier: the frame is another
- *   solver's body, so no filter bounds the cloth against it), with Gauss-Newton Hessian kc n n^T, n = grad d (a sampled
- *   body's: the exact gradient of its trilinear field, so force and energy agree in the line search);
+ *   sphere, capsule, cylinder or box, or a sampled-volume body's cloth contact field: the C2 true distance to the
+ *   collision surface the fluid's grid samples, contact-field.ts) less its solid box cuts is under the cloth's contact
+ *   radius r, valid through penetration (no barrier: the frame is another solver's body, so no filter bounds the cloth
+ *   against it), with Gauss-Newton Hessian kc n n^T, n = grad d (a sampled body's: the field's raw gradient, so force
+ *   and energy agree in the line search; the omitted curvature term -kc pen grad^2 d is bounded by kc r |grad^2 d|);
  * - drag: netting's quadratic drag on the relative velocity w = v - u (Loland), normal and tangential to the sheet,
  *   f = -c_n |w_n| w_n - c_t |w_t| w_t with c = rho_w C A_v / 2 x the wet fraction, from the convex dissipation
  *   potential h~ (c_n |w_n|^3 + c_t |w_t|^3) / 3 in x (v = (x - x^) / h~, the step's own velocity; the normal frozen at
@@ -40,10 +42,11 @@ import { RIGID_BODY_CUT_ATLAS_WIDTH } from '../core/solid-cuts';
  *
  * Storage: no new binding (the solver's stages are at the M1's 10 storage buffers); the external region sits in the
  * solver's `state` buffer after its clock record: four per-vertex segments and the frame table, then (past the records
- * a new state rewrites) the live box cuts of the step's frames (CLOTH_EXT_CUT_RECORDS) and the sampled-volume bodies'
- * distance grids. The grids are lane B's fluid tables byte for byte (packSampledFluidTables: two header records a
- * geometry slot, then each grid four cells a record), so the cloth and the fluid read one field and cannot disagree;
- * the brick engine's own copy sits in its body-cut buffer, which no cloth stage can bind.
+ * a new state rewrites) the live box cuts of the step's frames (CLOTH_EXT_CUT_RECORDS), then the sampled-volume bodies'
+ * cloth contact fields (packClothContactFields: three header records a slot, then each field's brick index and its
+ * bricks' B-spline coefficients; extFieldBase). The fluid's own grids are not copied: the cloth reads only its fields.
+ * In a batch all of this rides in the document's own state slot. The fields are written once at create, sized
+ * then and never grown; a cut changes only its cut records.
  */
 
 /** Per-vertex segments of the external region (vec4 records, the solver's segment stride each). */
@@ -114,42 +117,20 @@ fn extShape(kind: u32, dims: vec3f, p: vec3f) -> vec4f {
   let l = length(c);
   return vec4f(select(vec3f(0.0, 1.0, 0.0), c / l, l > 0.0), l - dims.x);
 }
-// The cut region and the sampled tables, past the frame table (see Storage above).
+// The cut region and the sampled bodies' cloth contact fields, past the frame table (see Storage above).
 fn extCutBase() -> u32 { return P.ext.w + ${CLOTH_EXT_FRAMES}u * EXT_FR; }
-fn extSampledBase() -> u32 { return extCutBase() + ${CLOTH_EXT_CUT_RECORDS}u; }
-fn extSampledCell(base: u32, i: u32) -> f32 { return state[base + (i >> 2u)][i & 3u]; }
-// A sampled body's collision distance (w) and its gradient (xyz, unnormalized) at p in body coordinates: the fluid's
-// pbSampledDistance (trilinear over the grid's cell centres, clamped, plus the distance past the grid), with the exact
-// gradient of that interpolant (zero along a clamped axis, plus the outward direction past the grid).
-fn extSampled(slot: u32, p: vec3f) -> vec4f {
-  let at = extSampledBase() + 2u * slot; let h0 = state[at]; let h1 = state[at + 1u];
-  let n = vec3i(round(h1.xyz));
-  if (n.x < 2 || n.y < 2 || n.z < 2) { return vec4f(0.0, 1.0, 0.0, 1e20); }
-  let g = h0.w; let q = (p - h0.xyz) / g - 0.5; let top = vec3f(n - vec3i(1));
-  let c = clamp(q, vec3f(0.0), top); let out = q - c; let lo = length(out);
-  let i0 = min(vec3i(floor(c)), n - vec3i(2)); let f = c - vec3f(i0);
-  let sy = u32(n.x); let sz = u32(n.x * n.y); let i = u32(i0.x) + sy * u32(i0.y) + sz * u32(i0.z);
-  let base = extSampledBase() + u32(round(h1.w)) - ${RIGID_BODY_CUT_ATLAS_WIDTH}u;
-  let a00 = extSampledCell(base, i); let b00 = extSampledCell(base, i + 1u);
-  let a10 = extSampledCell(base, i + sy); let b10 = extSampledCell(base, i + sy + 1u);
-  let a01 = extSampledCell(base, i + sz); let b01 = extSampledCell(base, i + sz + 1u);
-  let a11 = extSampledCell(base, i + sy + sz); let b11 = extSampledCell(base, i + sy + sz + 1u);
-  let c00 = mix(a00, b00, f.x); let c10 = mix(a10, b10, f.x); let c01 = mix(a01, b01, f.x); let c11 = mix(a11, b11, f.x);
-  let e0 = mix(c00, c10, f.y); let e1 = mix(c01, c11, f.y);
-  var grad = vec3f(mix(mix(b00 - a00, b10 - a10, f.y), mix(b01 - a01, b11 - a11, f.y), f.z), mix(c10 - c00, c11 - c01, f.z), e1 - e0) / g;
-  grad = select(grad, vec3f(0.0), out != vec3f(0.0));
-  if (lo > 0.0) { grad += out / lo; }
-  return vec4f(grad, mix(e0, e1, f.z) + lo * g);
-}
+fn extFieldBase() -> u32 { return extCutBase() + ${CLOTH_EXT_CUT_RECORDS}u; }
+${clothContactFieldWGSL('extFieldBase')}
 // Frame f's shape at p (its own coordinates): the outward unit normal (xyz) and signed distance (w), its box cuts
 // taken away (d = max(d, -d_cut), the fluid's applySolidBoxCuts; a cut that wins gives its own inward normal).
 fn extFrameShape(f: u32, p: vec3f) -> vec4f {
   let kind = u32(extFrame(f, ${CLOTH_EXT_FRAME.end}u).w); let dims = extFrame(f, ${CLOTH_EXT_FRAME.shape}u).xyz;
   var sd: vec4f;
-  if (kind == ${CLOTH_EXT_SHAPE.sampled}u) {
-    let s = extSampled(u32(dims.x), p); let l = length(s.xyz);
-    sd = vec4f(select(vec3f(0.0, 1.0, 0.0), s.xyz / l, l > 0.0), s.w);
-  } else { sd = extShape(kind, dims, p); }
+  // A sampled body: its contact field's raw gradient (|grad d| = 1 to the field's accuracy, not renormalized), so the
+  // force -kc pen grad d, the Hessian kc grad d grad d^T, the body's torque and the coupling blocks are the exact
+  // derivatives of the energy (kc/2) pen^2 the line search measures.
+  if (kind == ${CLOTH_EXT_SHAPE.sampled}u) { sd = extField(u32(dims.x), p); }
+  else { sd = extShape(kind, dims, p); }
   let cuts = extFrame(f, ${CLOTH_EXT_FRAME.cuts}u);
   for (var k = 0u; k < u32(cuts.y); k++) {
     let at = extCutBase() + u32(cuts.x) + 3u * k; let rot = state[at + 2u];

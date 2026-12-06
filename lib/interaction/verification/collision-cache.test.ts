@@ -6,6 +6,10 @@ import { initializeRigidBody } from '../../core/rigid-body';
 import { sceneWithSolidStroke } from '../../core/solid-world';
 import { compileSolidChunks, SolidCollisionCache } from '../adapters/solid-world/collision';
 import { assertNoSolidOverlap } from '../adapters/solid-world/overlap';
+import { clothContactField, packClothContactFields, sampleClothContactField } from '../../cloth/contact-field';
+import { registerSampledBoxFixture } from '../../cloth/sampled-box-fixture';
+import { sampledBodySlot } from '../../core/sampled-body';
+import { applySolidBoxCuts } from '../../core/solid-cuts';
 
 function scene() {
   const s = createEmptyScene({ extents_m: { x: 6, y: 4, z: 6 }, finestCellSize_m: .25 });
@@ -49,6 +53,23 @@ test('sampled collision cache invalidates rounded cuts, node replacements and un
     bricks: baked.solidBoundary.bricks.map(b => ({ ...b, values: b.values.map(v => v - .05) })) } };
   assert.deepEqual(compileSolidChunks(shifted, [], cache), compileSolidChunks(shifted));
   assert.notDeepEqual(compileSolidChunks(shifted, [], cache), original);
+});
+
+test('cloth contact field cache: one field per geometry, kept bit for bit through a cut and its undo; cuts stay analytic on top', () => {
+  const { spec, geometry } = registerSampledBoxFixture('collision-cache-cloth-box', [0.05, 0.03, 0.04], 0.005, 0.02, 0.01);
+  const slot = sampledBodySlot(spec), field = clothContactField(geometry), packed = packClothContactFields([slot], 0.002).data.slice();
+  const cut = { center_m: { x: 0.05, y: 0, z: 0 }, halfExtents_m: { x: 0.02, y: 0.01, z: 0.01 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
+  const contact = (cuts: typeof cut[]) => [-0.04, 0.045, 0.05, 0.052, 0.06].map(x => applySolidBoxCuts(sampleClothContactField(field, { x, y: 0, z: 0 }).d, cuts, { x, y: 0, z: 0 }));
+  const intact = contact([]), opened = contact([cut]);
+  // The cut opens the face it crosses (inside the box, within the cut, the contact reads outside) and keeps the rest.
+  assert.ok(intact[1]! < 0 && opened[1]! > 0 && intact[0] === opened[0], `${intact} -> ${opened}`);
+  // The cached field is the same object and the same bytes after the cut and after its undo: nothing re-derives.
+  assert.equal(clothContactField(geometry), field);
+  assert.deepEqual(packClothContactFields([slot], 0.002).data, packed);
+  assert.deepEqual(contact([]), intact, 'undo restores the contact exactly');
+  // Different options derive their own field; the default one stays cached.
+  assert.notEqual(clothContactField(geometry, { rMax_m: 0.004 }), field);
+  assert.equal(clothContactField(geometry), field);
 });
 
 test('ground collision cache follows body coverage and invalidates changed terrain', () => {

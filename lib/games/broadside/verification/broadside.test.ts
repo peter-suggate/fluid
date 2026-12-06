@@ -266,6 +266,48 @@ test("body-cut: a shot opens a body-local cut in the galleon it lands on, keeps 
   } finally { world.destroy(); }
 });
 
+test("body-cut and sails: three cuts in one tick over the rail keep the sails' anchors; the other ship's sails contact the cut hull", async () => {
+  const { Box3DWorld } = await import("../../../interaction/adapters/box3d/world");
+  const { clothStepFrames } = await import("../../../cloth/coupling");
+  galleon();
+  const scene = createBroadsideScene();
+  scene.systems = { ...scene.systems, fluid: false };
+  const plan = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities);
+  const ships = plan.document.entities.filter(e => e.kind === "broadside.ship").map(entity => ({ entity, recipe: helmRuntime.body!(entity) }));
+  const world = await Box3DWorld.create(scene, ships, 1);
+  try {
+    const docs = broadsideSailDocuments(scene), mine = docs.find(d => d.id === "kestrel-sails")!, theirs = docs.find(d => d.id === "jackdaw-sails")!;
+    const n = (d: typeof mine) => (d.geometry.kind === "inline" ? d.geometry.data.restPositions_m.length : 0) / 3;
+    const terms = clothCouplingTerms(mine, scene, new Array(n(mine)).fill(0)), other = clothCouplingTerms(theirs, scene, new Array(n(theirs)).fill(0));
+    const before = clothStepFrames(terms, world.renderBodies(), 1 / 60);
+    const kestrel = world.bodies.get("kestrel")!, pose = scene.interaction!.entities.find(e => e.id === "kestrel")!.transform;
+    // Three shots in one tick (three guns; cubes of the schema's shotRadius_m, 0.2 m), centred on the anchors of the
+    // lower course's two sheets and its yard's port end: each takes the rail (and oak) the canvas is tied to.
+    const anchors = mine.attachments!.map(a => quaternionInverseRotate(pose.orientation, { x: a.rest_m[0] - pose.position_m.x, y: a.rest_m[1] - pose.position_m.y, z: a.rest_m[2] - pose.position_m.z }));
+    const lowest = [...anchors].sort((a, b) => a.y - b.y), r = .2;
+    const centres = [lowest[0]!, lowest[1]!, anchors[0]!];
+    kestrel.description = { ...kestrel.description, cuts: [...(kestrel.description.cuts ?? []), ...centres.map(c => ({ center_m: c, halfExtents_m: { x: r, y: r, z: r }, orientation: { w: 1, x: 0, y: 0, z: 0 } }))] };
+    assert.equal(kestrel.description.cuts!.length, 3);
+    // The attachments are frame terms, not contact: the same vertices held by the same frame with the same weights, and
+    // the ship's frame (its pose, from which the anchors are taken) carries no shape and no cuts, before and after.
+    assert.deepEqual(clothCouplingTerms(mine, scene, new Array(n(mine)).fill(0)), terms, "no anchor dropped or moved");
+    const after = clothStepFrames(terms, world.renderBodies(), 1 / 60);
+    assert.deepEqual(after.ids, before.ids);
+    assert.equal(after.ids[0], "interactive:kestrel");
+    // Its pose (start and end) is untouched; only its mass and inertia drop by the oak the cuts took.
+    const { body: was, ...wasRest } = before.frames[0]!, { body: now, ...nowRest } = after.frames[0]!;
+    assert.deepEqual(nowRest, wasRest, "the attachment frame's pose and terms are untouched by the cuts");
+    assert.ok(now!.mass_kg < was!.mass_kg && now!.mass_kg > .99 * was!.mass_kg, `${now!.mass_kg} kg against ${was!.mass_kg} kg`);
+    assert.equal(after.frames[0]!.contact, false);
+    assert.equal(after.frames[0]!.shape.kind, "none");
+    assert.equal(after.frames[0]!.cuts, undefined);
+    // Jackdaw's sails contact Kestrel through its sampled field and the three cuts (uploaded as cut records only).
+    const seen = clothStepFrames(other, world.renderBodies(), 1 / 60), k = seen.ids.indexOf("interactive:kestrel");
+    assert.ok(k > 0 && seen.frames[k]!.contact && seen.frames[k]!.shape.kind === "sampled");
+    assert.deepEqual(seen.frames[k]!.cuts, kestrel.description.cuts);
+  } finally { world.destroy(); }
+});
+
 test("arena shell: the open top takes the lid away, so the native world neither wedges the galleons nor lets them leave", async () => {
   const { Box3DWorld } = await import("../../../interaction/adapters/box3d/world");
   const { sceneLatticeDimensions, solidVoxelShellForScene } = await import("../../../core/scene-lattice");

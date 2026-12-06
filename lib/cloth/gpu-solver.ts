@@ -35,7 +35,7 @@ import {
 } from './gpu-solver-wgsl';
 import { CLOTH_EXT, CLOTH_EXT_CUT_RECORDS, CLOTH_EXT_CUTS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
 import { packSolidBoxCuts, type SolidBoxCut } from '../core/solid-cuts';
-import { packSampledFluidTables } from '../core/sampled-body-gpu';
+import { packClothContactFields } from './contact-field';
 import { CLOTH_BATCH_SLOTS, type ClothBatch, type ClothBatchSlot, clothBatchCombineWGSL } from './batch';
 import { clothBatchWGSL } from './batch-wgsl';
 
@@ -141,9 +141,9 @@ export interface ClothExternalOptions {
   /** The frame contact's penalty stiffness (N/m) and radius (m): the document's own (clothContactStiffness, clothContactRadius). */
   readonly kc_N_m: number;
   readonly radius_m: number;
-  /** Sampled-volume geometry slots (lib/core/sampled-body.ts) the frames may contact: their collision distance grids
-   * (`packSampledFluidTables`, the fluid's own `distance` field) are copied once into the state buffer after the cut
-   * region. A frame of a slot not listed here is refused. */
+  /** Sampled-volume geometry slots (lib/core/sampled-body.ts) the frames may contact: their cloth contact fields
+   * (`packClothContactFields`, derived from the body's own collision distance) are written once into the state buffer
+   * after the cut region. A frame of a slot not listed here is refused. */
   readonly sampledSlots?: readonly number[];
 }
 
@@ -618,7 +618,7 @@ export class ClothGPUSolver {
   private externalFrames = 0;
   /** Whether any of the step's frames is a dynamic body (the joint step's extBodyPrep and extBodyDir run). */
   private externalDynamic = false;
-  /** The sampled geometry slots packed into the state buffer (ClothExternalOptions.sampledSlots). */
+  /** The sampled geometry slots whose contact fields are packed into the state buffer (ClothExternalOptions.sampledSlots). */
   private readonly sampledSlots: ReadonlySet<number>;
   private externalAnchorsPending = false;
   private externalNormalsPending = false;
@@ -679,16 +679,16 @@ export class ClothGPUSolver {
     };
     const stride = (bytes: number, slotAlign = 256) => batch ? Math.max(slotAlign, align(bytes, slotAlign)) : 0;
     this.positions = make('positions', 16 * this.tables.stride);
-    // With external terms the state buffer ends with the frames' cut region and the sampled bodies' distance grids
-    // (extCutBase, extSampledBase): written here and by setExternalFrames, never by uploadState (stateRecords only).
+    // With external terms the state buffer ends with the frames' cut region and the sampled bodies' cloth contact
+    // fields (extCutBase, extFieldBase; contact-field.ts): written here and by setExternalFrames, never by uploadState
+    // (stateRecords only). The fields are sized here once and never grown; a cut writes only its cut records. In a
+    // batch the region rides in the document's own state slot (every member of a batch packs the same slots).
     const sampledSlots = options.external?.sampledSlots ?? [];
-    for (const slot of sampledSlots) if (!(Number.isInteger(slot) && slot >= 0)) throw new Error(`Cloth sampled slot ${slot} is not a geometry slot`);
-    const sampled = sampledSlots.length ? packSampledFluidTables(new Set(sampledSlots), Math.max(...sampledSlots) + 1) : undefined;
-    for (const slot of sampledSlots) if (!sampled!.packed.has(slot)) throw new Error(`Cloth sampled slot ${slot} has no registered geometry`);
-    this.sampledSlots = sampled?.packed ?? new Set();
-    const tail = options.external ? CLOTH_EXT_CUT_RECORDS + (sampled ? sampled.data.length / 4 : 0) : 0;
+    const fields = sampledSlots.length ? packClothContactFields(sampledSlots, options.external!.radius_m) : undefined;
+    this.sampledSlots = new Set(sampledSlots);
+    const tail = options.external ? CLOTH_EXT_CUT_RECORDS + (fields ? fields.data.length / 4 : 0) : 0;
     this.state = make('state', 16 * (this.tables.stateRecords + tail));
-    if (sampled) writeBufferChunked(device.queue, this.state, 16 * (this.tables.stateRecords + CLOTH_EXT_CUT_RECORDS), sampled.data);
+    if (fields) writeBufferChunked(device.queue, this.state, 16 * (this.tables.stateRecords + CLOTH_EXT_CUT_RECORDS), fields.data);
     this.status = make('status', 4 * CLOTH_STATUS_WORDS);
     this.topo = make('topology', 4 * this.tables.topo.length);
     this.rest = make('rest data', 4 * this.tables.rest.length);

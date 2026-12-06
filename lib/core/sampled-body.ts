@@ -287,6 +287,65 @@ export class SampledBodyGeometry {
     const o = this.offset_m, envelope = this.gridSample(this.envelopeAt, p.x + o.x, p.y + o.y, p.z + o.z);
     return applySolidBoxCuts(Math.min(visible, Math.max(envelope, -envelope - this.spec.shell_m)), cuts, p);
   }
+  /**
+   * `distance` at the body point (x, y, z) with no cuts, the same arithmetic (bit for bit), and its gradient into `g`:
+   * the gradient of the branch the min/max picks, exact for its trilinear piece (zero where the asset reads its band
+   * or the envelope's grid is clamped, plus the outward direction past the grid). One lookup for both, no allocation:
+   * the cloth contact field's load build (lib/cloth/contact-field.ts) evaluates it millions of times.
+   */
+  distanceGradient(x: number, y: number, z: number, g: Float64Array): number {
+    const s = this.spec.scale, o = this.offset_m;
+    // The visible surface: assetDistance at the asset point, times the scale (its gradient is unitless either way).
+    let visible: number, vx = 0, vy = 0, vz = 0;
+    {
+      const px = (x + o.x) / s, py = (y + o.y) / s, pz = (z + o.z) / s;
+      const h = this.assetCell, D = this.assetDims;
+      const qx = (px - this.assetOrigin[0]) / h, qy = (py - this.assetOrigin[1]) / h, qz = (pz - this.assetOrigin[2]) / h;
+      let a = this.band;
+      if (qx >= 0 && qy >= 0 && qz >= 0 && qx <= D[0] && qy <= D[1] && qz <= D[2]) {
+        const cx = Math.min(Math.floor(qx), D[0] - 1), cy = Math.min(Math.floor(qy), D[1] - 1), cz = Math.min(Math.floor(qz), D[2] - 1);
+        const bx = cx >> 3, by = cy >> 3, bz = cz >> 3;
+        const b = this.brickIndex[bx + this.brickDims[0] * (by + this.brickDims[1] * bz)]!;
+        if (b >= 0) {
+          const v = this.nodes[b]!, lx = cx - 8 * bx, ly = cy - 8 * by, lz = cz - 8 * bz;
+          const fx = qx - cx, fy = qy - cy, fz = qz - cz, i = lx + 9 * (ly + 9 * lz);
+          const v000 = v[i]!, v100 = v[i + 1]!, v010 = v[i + 9]!, v110 = v[i + 10]!, v001 = v[i + 81]!, v101 = v[i + 82]!, v011 = v[i + 90]!, v111 = v[i + 91]!;
+          const c00 = v000 * (1 - fx) + v100 * fx, c10 = v010 * (1 - fx) + v110 * fx;
+          const c01 = v001 * (1 - fx) + v101 * fx, c11 = v011 * (1 - fx) + v111 * fx;
+          const e0 = c00 * (1 - fy) + c10 * fy, e1 = c01 * (1 - fy) + c11 * fy;
+          a = e0 * (1 - fz) + e1 * fz;
+          vx = (((v100 - v000) * (1 - fy) + (v110 - v010) * fy) * (1 - fz) + ((v101 - v001) * (1 - fy) + (v111 - v011) * fy) * fz) / h;
+          vy = ((c10 - c00) * (1 - fz) + (c11 - c01) * fz) / h;
+          vz = (e1 - e0) / h;
+        }
+      }
+      visible = a * s;
+    }
+    // The envelope: gridSample over its cell centres, plus the distance past the grid.
+    let envelope: number, ex = 0, ey = 0, ez = 0;
+    {
+      const field = this.envelopeAt, gc = this.cell_m, n = this.cells;
+      const qx = (x + o.x - this.gridOrigin[0]) / gc - 0.5, qy = (y + o.y - this.gridOrigin[1]) / gc - 0.5, qz = (z + o.z - this.gridOrigin[2]) / gc - 0.5;
+      const cx = Math.min(Math.max(qx, 0), n[0] - 1), cy = Math.min(Math.max(qy, 0), n[1] - 1), cz = Math.min(Math.max(qz, 0), n[2] - 1);
+      const ox = qx - cx, oy = qy - cy, oz = qz - cz, out = ox === 0 && oy === 0 && oz === 0 ? 0 : Math.hypot(ox, oy, oz); // (hypot is slow; inside the grid it is 0)
+      const x0 = Math.min(Math.floor(cx), n[0] - 2), y0 = Math.min(Math.floor(cy), n[1] - 2), z0 = Math.min(Math.floor(cz), n[2] - 2);
+      const fx = cx - x0, fy = cy - y0, fz = cz - z0, i = x0 + n[0] * (y0 + n[1] * z0), sY = n[0], sZ = n[0] * n[1];
+      const v000 = field[i]!, v100 = field[i + 1]!, v010 = field[i + sY]!, v110 = field[i + sY + 1]!;
+      const v001 = field[i + sZ]!, v101 = field[i + sZ + 1]!, v011 = field[i + sY + sZ]!, v111 = field[i + sY + sZ + 1]!;
+      const c00 = v000 * (1 - fx) + v100 * fx, c10 = v010 * (1 - fx) + v110 * fx;
+      const c01 = v001 * (1 - fx) + v101 * fx, c11 = v011 * (1 - fx) + v111 * fx;
+      const e0 = c00 * (1 - fy) + c10 * fy, e1 = c01 * (1 - fy) + c11 * fy;
+      envelope = e0 * (1 - fz) + e1 * fz + out * gc;
+      if (ox === 0) ex = (((v100 - v000) * (1 - fy) + (v110 - v010) * fy) * (1 - fz) + ((v101 - v001) * (1 - fy) + (v111 - v011) * fy) * fz) / gc;
+      if (oy === 0) ey = ((c10 - c00) * (1 - fz) + (c11 - c01) * fz) / gc;
+      if (oz === 0) ez = (e1 - e0) / gc;
+      if (out > 0) { ex += ox / out; ey += oy / out; ez += oz / out; }
+    }
+    const inner = -envelope - this.spec.shell_m;
+    if (inner > envelope) { envelope = inner; ex = -ex; ey = -ey; ez = -ez; }
+    if (envelope < visible) { g[0] = ex; g[1] = ey; g[2] = ez; return envelope; }
+    g[0] = vx; g[1] = vy; g[2] = vz; return visible;
+  }
   /** The surface the eye and the pointer see: the authored surface minus the cuts (the shell is collision only). */
   surfaceDistance(p: Vec3, cuts?: readonly SolidBoxCut[]): number { return applySolidBoxCuts(this.visibleDistance(p), cuts, p); }
   private field(field: SampledBodyField, cuts?: readonly SolidBoxCut[]): (p: Vec3) => number {
@@ -528,6 +587,8 @@ export class SampledBodyGeometry {
   }
   /** Where the envelope grid sits: asset-scaled metres of cell 0's corner. */
   get gridOrigin_m(): readonly [number, number, number] { return this.gridOrigin; }
+  /** The envelope's signed distance at each grid cell centre (x fastest): envelopeDistance there, uncut. Read only. */
+  get envelopeCells(): Readonly<Float32Array> { return this.envelopeAt; }
 
   /** The asset's bricks, for the raster: the dense index (-1 empty) and per-brick nodes (excluded materials masked). */
   get assetBricks(): { readonly index: Int32Array; readonly dims: readonly [number, number, number]; readonly nodes: readonly Float32Array[];
