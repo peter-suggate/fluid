@@ -384,25 +384,27 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
   let c = state[base + ${CLOTH_EXT_FRAME.end}u]; let q = state[base + ${CLOTH_EXT_FRAME.endOrientation}u]; let kc = P.extK.x; let rc = P.extK.y;
   // Lane sums: force (3), torque (3), and the 6x6 Hessian's blocks Hpp (6, symmetric), Hpt (9), Htt (6, symmetric).
   var F = vec3f(0.0); var T = vec3f(0.0); var Hpp = mat3x3f(); var Hpt = mat3x3f(); var Htt = mat3x3f();
+  // The magnitudes the force and torque sums round against (the stationarity floor below): sum |F_v| + |tau_v| / L.
+  let L = extBodyLength(f); var mag = 0.0;
   for (var v = lane; v < P.n.x; v += ${workgroup}u) {
     // (A pinned vertex is no unknown, but its attachment and contact still load the body.)
     let x = pos(v);
     if (extAttachFrame(v) == f + 1u) {
       let at = extAttach(v); let k = at.w; let r = at.xyz - c.xyz; let Fv = k * (x - at.xyz); let X = extCross(r);
-      F += Fv; T += cross(r, Fv);
+      F += Fv; T += cross(r, Fv); mag += length(Fv) + length(cross(r, Fv)) / L;
       Hpp += k * IDENTITY; Hpt -= k * X; Htt -= k * (X * X);
     }
     let ct = extContactAt(f, x);
     if (ct.w > 0.0) {
       let n = ct.xyz; let r = x - (rc - ct.w) * n - c.xyz; let rn = cross(r, n);
-      F -= kc * ct.w * n; T -= kc * ct.w * rn;
+      F -= kc * ct.w * n; T -= kc * ct.w * rn; mag += kc * ct.w * (length(n) + length(rn) / L);
       Hpp += kc * outer(n, n); Hpt += kc * outer(n, rn); Htt += kc * outer(rn, rn);
     }
   }
   extBodyRed[lane][0] = vec4f(F, T.x); extBodyRed[lane][1] = vec4f(T.yz, Hpp[0].x, Hpp[0].y);
   extBodyRed[lane][2] = vec4f(Hpp[0].z, Hpp[1].y, Hpp[1].z, Hpp[2].z); extBodyRed[lane][3] = vec4f(Hpt[0], Hpt[1].x);
   extBodyRed[lane][4] = vec4f(Hpt[1].yz, Hpt[2].xy); extBodyRed[lane][5] = vec4f(Hpt[2].z, Htt[0].x, Htt[0].y, Htt[0].z);
-  extBodyRed[lane][6] = vec4f(Htt[1].y, Htt[1].z, Htt[2].z, 0.0);
+  extBodyRed[lane][6] = vec4f(Htt[1].y, Htt[1].z, Htt[2].z, mag);
   workgroupBarrier();
   for (var stride = ${workgroup / 2}u; stride > 0u; stride >>= 1u) {
     if (lane < stride) { for (var k = 0u; k < 7u; k++) { extBodyRed[lane][k] += extBodyRed[lane + stride][k]; } }
@@ -460,9 +462,17 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
     state[base + ${CLOTH_EXT_FRAME.inverseAngular}u + j] = vec4f(inv[(j + 3u) * 6u + 3u], inv[(j + 3u) * 6u + 4u], inv[(j + 3u) * 6u + 5u], 0.0);
   }
   // Stationary: |g_l|^2 + |g_a / L|^2 within the Newton residual tolerance (the cloth's |P g|^2 test, newton1.z).
-  let L = extBodyLength(f); let unsettled = dot(gl, gl) + dot(ga, ga) / (L * L) > bitcast<f32>(P.newton1.z);
+  let r2 = dot(gl, gl) + dot(ga, ga) / (L * L); let unsettled = r2 > bitcast<f32>(P.newton1.z);
+  // Reported only (gradientAngular .w; the stop above is unchanged): unsettled past the tolerance AND past the body's
+  // f32 floor, as the cloth's vertices (nwGradient's gFloor): 4 eps (|terms| + |C| |pose|), the terms the inertia's and
+  // the summed forces' magnitudes (mag), the pose c and the rotation (a unit quaternion's, rounding at 1 rad). A heavy
+  // body's tolerance (that of the cloth's weight) lies below what f32 resolves of its momentum balance.
+  let Cpp = max(length(pp[0]), max(length(pp[1]), length(pp[2]))) + body.x * w;
+  let Ctt = max(length(tt[0]), max(length(tt[1]), length(tt[2]))) + w * max(length(Iw[0]), max(length(Iw[1]), length(Iw[2])));
+  let fl = 4.0 * EPS32 * (length(body.x * w * (c.xyz - ph)) + a[6].w + Cpp * length(c.xyz));
+  let fa = 4.0 * EPS32 * (length(w * (Iw * theta)) + Ctt) / L;
   state[base + ${CLOTH_EXT_FRAME.gradient}u] = vec4f(gl, select(0.0, 1.0, unsettled));
-  state[base + ${CLOTH_EXT_FRAME.gradientAngular}u] = vec4f(ga, 0.0);
+  state[base + ${CLOTH_EXT_FRAME.gradientAngular}u] = vec4f(ga, select(0.0, 1.0, unsettled && r2 > fl * fl + fa * fa));
   let z = extInverse(f, ExtTwist(gl, ga));
   state[base + ${CLOTH_EXT_FRAME.rhs}u] = vec4f(z.l, 0.0); state[base + ${CLOTH_EXT_FRAME.rhs + 1}u] = vec4f(z.a, 0.0);
   state[base + ${CLOTH_EXT_FRAME.step}u] = vec4f(0.0); state[base + ${CLOTH_EXT_FRAME.step + 1}u] = vec4f(0.0);

@@ -79,7 +79,7 @@ export function clothFluidSource(fluid: GPUSolverInstance): { engine: BrickEngin
 export class ClothFluidSampler {
   private constructor(private readonly pipeline: GPUComputePipeline, private readonly group: GPUBindGroup, private readonly params: GPUBuffer, private readonly n: number) {}
 
-  static async create(engine: BrickEngine, frame: { origin_m: ClothVector; h_m: number }, cloth: { origin_m: ClothVector; positions: GPUBuffer; fluid: GPUBufferBinding; vertexCount: number }, label = 'Cloth fluid sample'): Promise<ClothFluidSampler> {
+  static async create(engine: BrickEngine, frame: { origin_m: ClothVector; h_m: number }, cloth: { origin_m: ClothVector; positions: GPUBuffer | GPUBufferBinding; fluid: GPUBufferBinding; vertexCount: number }, label = 'Cloth fluid sample'): Promise<ClothFluidSampler> {
     const d = engine.device;
     const code = brickModuleCode(label, clothFluidSampleWGSL(engine.layout), brickLowerOn(engine.options.lowerDynamicWrites));
     const module = d.createShaderModule({ label, code });
@@ -98,7 +98,7 @@ export class ClothFluidSampler {
     const group = d.createBindGroup({ label, layout, entries: [
       { binding: 0, resource: { buffer: engine.buffer('set') } }, { binding: 1, resource: { buffer: engine.buffer('dir') } },
       { binding: 2, resource: { buffer: engine.buffer('phi') } }, { binding: 3, resource: { buffer: engine.buffer('vel') } },
-      { binding: 4, resource: { buffer: cloth.positions } }, { binding: 5, resource: cloth.fluid }, { binding: 6, resource: { buffer: params } }] });
+      { binding: 4, resource: 'buffer' in cloth.positions ? cloth.positions : { buffer: cloth.positions } }, { binding: 5, resource: cloth.fluid }, { binding: 6, resource: { buffer: params } }] });
     return new ClothFluidSampler(pipeline, group, params, cloth.vertexCount);
   }
 

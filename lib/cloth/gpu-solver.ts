@@ -36,6 +36,8 @@ import {
 import { CLOTH_EXT, CLOTH_EXT_CUT_RECORDS, CLOTH_EXT_CUTS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
 import { packSolidBoxCuts, type SolidBoxCut } from '../core/solid-cuts';
 import { packSampledFluidTables } from '../core/sampled-body-gpu';
+import { CLOTH_BATCH_SLOTS, type ClothBatch, type ClothBatchSlot, clothBatchCombineWGSL } from './batch';
+import { clothBatchWGSL } from './batch-wgsl';
 
 /** Storage buffers per stage the solver binds (topo counts twice, as topo and topo4); C2's contact adds three (its
  * block, the line-search filter output and the contact state). */
@@ -54,6 +56,9 @@ export interface ClothSolverContact {
   /** The detector verifies a candidate done at the end of the step (C2's radius-r query, OgcContactDetector.verifies):
    * Newton writes done 2 and the contact hook (afterNewtonStep) 1 (clean) or 0 (a missing pair, re-detection armed). */
   readonly verifies?: boolean;
+  /** Batched: the slot strides (bytes) of the detector's arenas behind `buffer` and `state`. */
+  readonly slotBytes?: number;
+  readonly stateSlotBytes?: number;
 }
 
 /** I-Cloth's proximity terms (lib/cloth/icloth): penalty repulsion and lagged friction, global terms of the Newton
@@ -121,7 +126,15 @@ export interface ClothGPUSolverOptions {
   /** The external terms (external-wgsl.ts): attachments to moving frames, contact with their shapes, drag and buoyancy.
    * Set the vertices with `setExternalVertices` and the frames each step with `setExternalFrames`. */
   readonly external?: ClothExternalOptions;
+  /** Batched (batch.ts): the document's slot of a batch whose members share every launch. A batched document steps
+   * with its batch (ClothGPUSolver.encodeBatchStep); its buffers are slots of the batch's arenas. */
+  readonly batch?: ClothBatchSlot;
 }
+
+/** Doc uniform binding of a batched solver, and its status words: the conditional kernels' pending flags (grab
+ * anchors, normals, attachment anchors) and the indirect overflow's own counts. */
+const BATCH_DOC_BINDING = 15;
+const BATCH_STATUS = { grab: 8, normals: 9, anchors: 10, own: 12 } as const;
 
 /** The external terms' constants (ClothGPUSolverOptions.external). */
 export interface ClothExternalOptions {
@@ -564,6 +577,15 @@ const RESTART_KERNELS = ['restartScan', 'onsetScan'] as const;
 /** With external terms: an attachment's anchors, and the step end's frame reactions and contact onsets. */
 const EXTERNAL_KERNELS = ['extNormals', 'extBegin', 'extEnd', 'extBodyPrep', 'extBodyDir'] as const;
 type Kernel = typeof EXTERNAL_KERNELS[number] | 'nwTrialHead' | 'nwTrialTail' | 'nwTrialHeadGate' | typeof CLOTH_MG_KERNELS[number] | 'grabBegin' | 'beginStep' | 'frameElements' | 'frame' | 'diagnose' | 'reduceDiagnostics' | 'finishStep' | typeof NEWTON_KERNELS[number] | typeof RESTART_KERNELS[number] | typeof CONTACT_NEWTON_KERNELS[number] | typeof CONTACT_LIN_KERNELS[number] | typeof CONTACT_LIN_PCG_KERNELS[number];
+/** A batch's shared launch state (ClothGPUSolver.compileBatched). */
+interface ClothSolverBatchShared {
+  readonly pipelines: Record<Kernel, GPUComputePipeline>;
+  readonly bindGroup: GPUBindGroup;
+  readonly linGroup?: GPUBindGroup;
+  readonly combine?: { readonly pipeline: GPUComputePipeline; readonly group: GPUBindGroup; readonly combined: GPUBuffer };
+  /** nwLinBuild wrote the overflow counts since the last combine (encode order). */
+  linDirty: boolean;
+}
 const KERNELS: readonly Kernel[] = ['grabBegin', 'beginStep', 'frameElements', 'frame', 'diagnose', 'reduceDiagnostics', 'finishStep', ...NEWTON_KERNELS];
 
 export class ClothGPUSolver {
@@ -604,6 +626,11 @@ export class ClothGPUSolver {
    * before it fails explicitly rather than hold its vertices to anchors never taken. */
   private externalBeginAll = false;
   private externalAttached = false;
+  /** Batched: the slot, each arena's byte offset of the slot, and the batch's shared launch state. */
+  readonly batchSlot?: ClothBatchSlot;
+  private readonly base = { positions: 0, state: 0, status: 0, topo: 0, newton: 0 };
+  private slotBytes = { positions: 0, state: 0, status: 0, topo: 0, rest: 0, newton: 0 };
+  private batched?: ClothSolverBatchShared;
 
   private constructor(private readonly device: GPUDevice, readonly model: ClothSolverModel, readonly options: ClothGPUSolverOptions) {
     const t = model.topology;
@@ -633,6 +660,9 @@ export class ClothGPUSolver {
     if (options.proximity && (options.contact || options.multigrid || this.newton.trustRegion !== 'off' || options.lazyLineSearch))
       throw new Error('Cloth proximity terms take the line-search Newton alone: no OGC contact, multigrid, hybrid trust region or lazy line search');
     this.restarts = !!options.contact || !!options.proximity?.state;
+    if (options.batch && (options.proximity || options.multigrid)) throw new Error('A batched cloth solver takes OGC contact or none (no I-Cloth proximity terms, no multigrid)');
+    if (options.batch && options.contact && !(options.contact.slotBytes && options.contact.stateSlotBytes)) throw new Error('A batched cloth solver needs a batched detector (contact.slotBytes)');
+    this.batchSlot = options.batch;
     const need = CLOTH_SOLVER_STORAGE_BUFFERS + (options.contact ? 3 : 0) + (options.proximity ? 1 : 0) + (options.proximity?.state ? 1 : 0);
     if (device.limits.maxStorageBuffersPerShaderStage < need)
       throw new Error(`Cloth solver needs ${need} storage buffers per stage; the device grants ${device.limits.maxStorageBuffersPerShaderStage}`);
@@ -640,7 +670,13 @@ export class ClothGPUSolver {
     const packed = packClothGPUTables(model, options.origin_m, options, options.solverState?.time_s ?? 0, device.limits.maxComputeWorkgroupStorageSize);
     this.tables = options.multigrid ? withClothMultigrid(packed, model, options.multigridAggregateSize, options.multigridFusedRows) : packed;
     const label = options.label ?? 'Cloth', storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const make = (name: string, bytes: number, usage = storage) => device.createBuffer({ label: `${label} ${name}`, size: Math.max(256, align(bytes, 256)), usage });
+    const batch = options.batch?.batch, slot = options.batch?.slot ?? 0;
+    const make = (name: string, bytes: number, usage = storage, slotAlign = 256) => {
+      if (!batch) return device.createBuffer({ label: `${label} ${name}`, size: Math.max(256, align(bytes, 256)), usage });
+      const a = batch.arena('solver', name, bytes, usage, slotAlign);
+      return a.buffer;
+    };
+    const stride = (bytes: number, slotAlign = 256) => batch ? Math.max(slotAlign, align(bytes, slotAlign)) : 0;
     this.positions = make('positions', 16 * this.tables.stride);
     // With external terms the state buffer ends with the frames' cut region and the sampled bodies' distance grids
     // (extCutBase, extSampledBase): written here and by setExternalFrames, never by uploadState (stateRecords only).
@@ -655,13 +691,17 @@ export class ClothGPUSolver {
     this.status = make('status', 4 * CLOTH_STATUS_WORDS);
     this.topo = make('topology', 4 * this.tables.topo.length);
     this.rest = make('rest data', 4 * this.tables.rest.length);
-    this.params = make('params', 4 * PARAM_WORDS, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+    this.params = make('params', 4 * PARAM_WORDS, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 16);
     this.newtonWork = make('newton work', 16 * this.tables.newtonRecords);
+    this.slotBytes = { positions: stride(16 * this.tables.stride), state: stride(16 * (this.tables.stateRecords + tail)), status: stride(4 * CLOTH_STATUS_WORDS),
+      topo: stride(4 * this.tables.topo.length), rest: stride(4 * this.tables.rest.length), newton: stride(16 * this.tables.newtonRecords) };
+    this.base = { positions: slot * this.slotBytes.positions, state: slot * this.slotBytes.state, status: slot * this.slotBytes.status, topo: slot * this.slotBytes.topo, newton: slot * this.slotBytes.newton };
     if (this.tables.pcg.contactLin?.overflow === 'indirect') {
       // One dimension of workgroups: the count is at most the patches.
       if (this.tables.pcg.patches > device.limits.maxComputeWorkgroupsPerDimension)
         throw new Error(`Cloth contact linearization's indirect overflow needs at most ${device.limits.maxComputeWorkgroupsPerDimension} PCG patches, got ${this.tables.pcg.patches}`);
-      this.linArgs = device.createBuffer({ label: `${label} contact linearization args`, size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+      const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+      this.linArgs = batch ? batch.arena('solver', 'contact linearization args', 16, usage).buffer : device.createBuffer({ label: `${label} contact linearization args`, size: 16, usage });
     }
     {
       const P = new Uint32Array(this.tables.params.buffer, 4 * PARAM_NEWTON, 20), F = new Float32Array(P.buffer, P.byteOffset, 20);
@@ -672,7 +712,8 @@ export class ClothGPUSolver {
     }
     // One dispatch record per PCG dispatch i = 0 .. pcgIterations: (0, N, i, 0).
     const dispatches = Math.max(this.newton.pcgIterations + 1, 2 * (this.tables.pcg.multigrid?.levels.length ?? 0) + 1);
-    this.dispatch = make('dispatch records', CLOTH_DISPATCH_STRIDE * dispatches, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+    this.dispatch = batch ? batch.sharedBuffer('solver', 'dispatch records', CLOTH_DISPATCH_STRIDE * dispatches, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+      : make('dispatch records', CLOTH_DISPATCH_STRIDE * dispatches, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     writeBufferChunked(device.queue, this.topo, 0, this.tables.topo);
     writeBufferChunked(device.queue, this.rest, 0, this.tables.rest);
     const records = new ArrayBuffer(CLOTH_DISPATCH_STRIDE * dispatches);
@@ -682,37 +723,146 @@ export class ClothGPUSolver {
   }
 
   static async create(device: GPUDevice, model: ClothSolverModel, options: ClothGPUSolverOptions): Promise<ClothGPUSolver> {
-    const solver = new ClothGPUSolver(device, model, options);
+    const b = options.batch;
+    if (b && b.batch.solvers[b.slot]) throw new Error(`Cloth batch slot ${b.slot} already holds a solver`);
+    // A batched solver's queue writes and readbacks land in its own slot of every arena.
+    const solver = new ClothGPUSolver(b ? b.batch.slotDevice(b.slot, 'solver') : device, model, options);
     await solver.compile();
+    if (b) b.batch.solvers[b.slot] = solver;
     return solver;
+  }
+
+  /** Encode one step of every active document of `batch` into `pass` (one launch each serves them all). */
+  static encodeBatchStep(batch: ClothBatch, pass: GPUComputePassEncoder, split?: (pass: GPUComputePassEncoder) => GPUComputePassEncoder): GPUComputePassEncoder {
+    const lead = batch.activeSlots.map(s => batch.solvers[s] as ClothGPUSolver)[0];
+    if (!lead) return pass;
+    return lead.encodeStepAll(pass, split);
+  }
+  /** The documents a launch of this solver serves: the batch's active members, or itself. */
+  private cohort(): ClothGPUSolver[] {
+    const b = this.batchSlot;
+    return b ? b.batch.activeSlots.map(s => b.batch.solvers[s] as ClothGPUSolver) : [this];
+  }
+  /** Byte offset of the slot in the status arena (0 unbatched): the status words a mirror copies. */
+  get statusOffset(): number { return this.base.status; }
+  /** A batched status word (the conditional kernels' pending flags). */
+  private writeBatchStatus(word: number, value: number): void {
+    if (this.batchSlot) this.device.queue.writeBuffer(this.status, 4 * word, new Uint32Array([value]));
   }
 
   get strainLimited(): boolean { return this.tables.strainLimited; }
   /** Slices other consumers bind: velocities (C2), normals and triangles (render), canonical edges (C2). */
-  get velocities(): GPUBufferBinding { return { buffer: this.state, offset: 16 * CLOTH_STATE.velocity * this.tables.stride, size: 16 * this.tables.stride }; }
-  get normals(): GPUBufferBinding { return { buffer: this.state, offset: 16 * CLOTH_STATE.normal * this.tables.stride, size: 16 * this.tables.stride }; }
-  get triangles(): GPUBufferBinding { return { buffer: this.topo, offset: 4 * this.tables.trianglesWord, size: 16 * Math.max(this.T, 1) }; }
-  get edges(): GPUBufferBinding { return { buffer: this.topo, offset: 4 * this.tables.edgesWord, size: 16 * Math.max(this.E, 1) }; }
-  get positionsBinding(): GPUBufferBinding { return { buffer: this.positions, offset: 0, size: 16 * this.tables.stride }; }
+  get velocities(): GPUBufferBinding { return { buffer: this.state, offset: this.base.state + 16 * CLOTH_STATE.velocity * this.tables.stride, size: 16 * this.tables.stride }; }
+  get normals(): GPUBufferBinding { return { buffer: this.state, offset: this.base.state + 16 * CLOTH_STATE.normal * this.tables.stride, size: 16 * this.tables.stride }; }
+  get triangles(): GPUBufferBinding { return { buffer: this.topo, offset: this.base.topo + 4 * this.tables.trianglesWord, size: 16 * Math.max(this.T, 1) }; }
+  get edges(): GPUBufferBinding { return { buffer: this.topo, offset: this.base.topo + 4 * this.tables.edgesWord, size: 16 * Math.max(this.E, 1) }; }
+  get positionsBinding(): GPUBufferBinding { return { buffer: this.positions, offset: this.base.positions, size: 16 * this.tables.stride }; }
+  /** Batched: the slot strides (bytes) of the positions, state and Newton arenas (the detector's view of them). */
+  get batchStrides(): { positions: number; state: number; newton: number } | undefined {
+    return this.batchSlot ? { positions: this.slotBytes.positions, state: this.slotBytes.state, newton: this.slotBytes.newton } : undefined;
+  }
   /** Scene time of clock step 0 (the uploaded state's clock). */
   get startTime_s(): number { return this.timeBase; }
   /** x_t of the step in flight (the positions at the start of the step); C2's detector binds it. */
-  get stepStart(): GPUBufferBinding { return { buffer: this.state, offset: 16 * CLOTH_STATE.xt * this.tables.stride, size: 16 * this.tables.stride }; }
+  get stepStart(): GPUBufferBinding { return { buffer: this.state, offset: this.base.state + 16 * CLOTH_STATE.xt * this.tables.stride, size: 16 * this.tables.stride }; }
   /** The step's inertial target y (vec4 per vertex, cloth-local metres; a pinned vertex's is its attachment target), set by the frame pass. */
-  get inertialTarget(): GPUBufferBinding { return { buffer: this.state, offset: 16 * CLOTH_STATE.y * this.tables.stride, size: 16 * this.tables.stride }; }
+  get inertialTarget(): GPUBufferBinding { return { buffer: this.state, offset: this.base.state + 16 * CLOTH_STATE.y * this.tables.stride, size: 16 * this.tables.stride }; }
   /** Newton: the direction d of the iteration in flight (vec4 per vertex), which C2's line-search filter reads. */
   get newtonDirection(): GPUBufferBinding {
-    return { buffer: this.newtonWork, offset: 16 * CLOTH_NEWTON_SEGMENTS.d * this.tables.stride, size: 16 * this.tables.stride };
+    return { buffer: this.newtonWork, offset: this.base.newton + 16 * CLOTH_NEWTON_SEGMENTS.d * this.tables.stride, size: 16 * this.tables.stride };
   }
 
   /** Newton: the control records C2's re-detection reads after each step: the first (vec4: done, PCG done, the accepted
    * step alpha, Newton iterations of the step) for its level, and control + 2 (the active set, and in .w the vertices a
    * travel bound holds at the accepted trial: the cap-aware done rule's signal for a new round). */
   get newtonControl(): GPUBufferBinding {
-    return { buffer: this.newtonWork, offset: 16 * (this.tables.newtonRecords - CLOTH_SEGMENT_ALIGN), size: 16 * 3 };
+    return { buffer: this.newtonWork, offset: this.base.newton + 16 * (this.tables.newtonRecords - CLOTH_SEGMENT_ALIGN), size: 16 * 3 };
+  }
+
+  private kernelList(): readonly Kernel[] {
+    const contact = this.options.contact;
+    return [...KERNELS, ...(this.options.lazyLineSearch ? ['nwTrialHead','nwTrialHeadGate','nwTrialTail'] as const : []), ...(this.tables.pcg.multigrid ? CLOTH_MG_KERNELS : []), ...(contact ? [...RESTART_KERNELS, ...CONTACT_NEWTON_KERNELS] : this.restarts ? RESTART_KERNELS : []), ...(this.tables.pcg.contactLin ? [...CONTACT_LIN_KERNELS, ...CONTACT_LIN_PCG_KERNELS] : []), ...(this.options.external ? EXTERNAL_KERNELS : [])];
+  }
+  private solverSource(): string {
+    const d = this.device, contact = this.options.contact, proximity = this.options.proximity;
+    const subgroups = d.features.has('subgroups') && (d.adapterInfo?.subgroupMinSize ?? 0) >= 16;
+    const baseSource = clothSolverWGSL({ contactBlock: contact?.wgsl, pcg: this.tables.pcg, subgroups, trustRegion: this.newton.trustRegion === 'hybrid', activeSet: this.newton.activeSet === 'on', verifies: !!contact?.verifies, external: !!this.options.external, ...(proximity ? { proximityBlock: proximity.wgsl, restartState: !!proximity.state } : {}) });
+    return this.options.lazyLineSearch ? withLazyClothLineSearch(baseSource, this.options.lazyLineSearch) : baseSource;
+  }
+
+  /**
+   * A batched solver's launch state, shared by the batch (built by its first member): the source rewritten for the
+   * batch's slots (batch-wgsl.ts), one bind group over the arenas, and the indirect overflow's combine.
+   */
+  private async compileBatched(): Promise<void> {
+    const b = this.batchSlot!.batch, d = this.device, B = CLOTH_BINDING, C = GPUShaderStage.COMPUTE, contact = this.options.contact;
+    const source = this.solverSource(), kernels = this.kernelList(), lin = !!this.linArgs;
+    const has = (name: string) => new RegExp(`\\bfn\\s+${name}\\s*\\(`).test(source);
+    const status = (w: number) => `atomicLoad(&status[${w}u])`;
+    const gates: Record<string, string> = {
+      grabBegin: `if (${status(BATCH_STATUS.grab)} == 0u) { return; }`,
+      beginStep: `atomicStore(&status[${BATCH_STATUS.grab}u], 0u); atomicStore(&status[${BATCH_STATUS.normals}u], 0u);`,
+      nwBeginStep: `atomicStore(&status[${BATCH_STATUS.anchors}u], 0u);`,
+      ...(this.options.external ? { extNormals: `if (${status(BATCH_STATUS.normals)} == 0u) { return; }`, extBegin: `if (${status(BATCH_STATUS.anchors)} == 0u) { return; }`, extEnd: 'if (P.ext.y == 0u) { return; }' } : {}),
+    };
+    for (const name of Object.keys(gates)) if (!has(name)) throw new Error(`Cloth batch: the solver source has no ${name}`);
+    const o = BATCH_STATUS.own;
+    const batchedSource = clothBatchWGSL(source, {
+      capacity: CLOTH_BATCH_SLOTS, docBinding: BATCH_DOC_BINDING, uniforms: { [B.params]: 4 * PARAM_WORDS },
+      arenas: { [B.positions]: { bytes: this.slotBytes.positions }, [B.state]: { bytes: this.slotBytes.state }, [B.status]: { bytes: this.slotBytes.status },
+        [B.topo]: { bytes: this.slotBytes.topo }, [B.topo4]: { bytes: this.slotBytes.topo }, [B.rest]: { bytes: this.slotBytes.rest }, [B.newton]: { bytes: this.slotBytes.newton },
+        ...(contact ? { [B.contact]: { bytes: contact.slotBytes! }, [B.contactState]: { bytes: contact.stateSlotBytes! } } : {}),
+        ...(lin ? { [`${CLOTH_CONTACT_LIN_ARGS.group}:${CLOTH_CONTACT_LIN_ARGS.binding}`]: { bytes: 256 } } : {}) },
+      gates, ...(lin ? { indirect: { pcgStepOverflow: `vec3u(${status(o)}, ${status(o + 1)}, ${status(o + 2)})` } } : {}),
+    });
+    const key = JSON.stringify({ source: batchedSource, slotBytes: this.slotBytes, N: this.N, T: this.T, E: this.E, strainLimited: this.tables.strainLimited, damped: this.tables.damped,
+      patches: this.tables.pcg.patches, newton: this.newton, restarts: this.restarts, external: !!this.options.external, sampled: [...this.sampledSlots], lin, kernels,
+      dispatch: this.dispatch.size, contact: contact ? [contact.slotBytes, contact.stateSlotBytes] : null });
+    this.batched = await b.share('solver', key, async (): Promise<ClothSolverBatchShared> => {
+      const storage = (binding: number, readOnly = false): GPUBindGroupLayoutEntry => ({ binding, visibility: C, buffer: { type: readOnly ? 'read-only-storage' : 'storage' } });
+      const entries: GPUBindGroupLayoutEntry[] = [
+        { binding: B.params, visibility: C, buffer: { type: 'uniform' } },
+        { binding: B.dispatch, visibility: C, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 32 } },
+        { binding: BATCH_DOC_BINDING, visibility: C, buffer: { type: 'uniform' } },
+        storage(B.positions), storage(B.state), storage(B.status), storage(B.topo, true), storage(B.rest, true), storage(B.topo4, true), storage(B.newton)];
+      if (contact) entries.push(storage(B.contact, true), storage(B.contactState, true));
+      const layout = d.createBindGroupLayout({ label: 'Cloth batch solver bindings', entries });
+      const buffer = (binding: number, buf: GPUBuffer, size?: number): GPUBindGroupEntry => ({ binding, resource: { buffer: buf, size } });
+      const bindGroup = d.createBindGroup({ label: 'Cloth batch solver', layout, entries: [
+        buffer(B.params, this.params), buffer(B.dispatch, this.dispatch, 32), buffer(BATCH_DOC_BINDING, b.docUniform), buffer(B.positions, this.positions), buffer(B.state, this.state),
+        buffer(B.status, this.status), buffer(B.topo, this.topo), buffer(B.rest, this.rest), buffer(B.topo4, this.topo), buffer(B.newton, this.newtonWork),
+        ...(contact ? [buffer(B.contact, contact.buffer), buffer(B.contactState, contact.state)] : [])] });
+      const module = d.createShaderModule({ label: 'Cloth batch solver', code: batchedSource });
+      const pipelineLayout = d.createPipelineLayout({ bindGroupLayouts: [layout] });
+      let linLayout = pipelineLayout, linGroup: GPUBindGroup | undefined, combine: ClothSolverBatchShared['combine'];
+      if (lin) {
+        const group1 = d.createBindGroupLayout({ label: 'Cloth batch contact linearization args', entries: [storage(CLOTH_CONTACT_LIN_ARGS.binding)] });
+        linLayout = d.createPipelineLayout({ bindGroupLayouts: [layout, group1] });
+        linGroup = d.createBindGroup({ label: 'Cloth batch contact linearization args', layout: group1, entries: [buffer(CLOTH_CONTACT_LIN_ARGS.binding, this.linArgs!)] });
+        // The overflow's dispatch: the largest count over the batch, each document's own in its status words.
+        const combined = b.sharedBuffer('solver', 'contact linearization combined args', 16, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC);
+        const code = clothBatchCombineWGSL([{ words: 64, first: 0, records: 1 }], { strideWords: this.slotBytes.status / 4, word: o, atomic: true });
+        const cm = d.createShaderModule({ label: 'Cloth batch overflow combine', code });
+        const pipeline = await d.createComputePipelineAsync({ label: 'Cloth pcgStepOverflow combine', layout: 'auto', compute: { module: cm, entryPoint: 'main' } });
+        const group = d.createBindGroup({ label: 'Cloth batch overflow combine', layout: pipeline.getBindGroupLayout(0), entries: [
+          buffer(0, this.linArgs!), buffer(1, combined), buffer(2, this.status), buffer(3, b.docUniform)] });
+        combine = { pipeline, group, combined };
+      }
+      const linKernels = new Set<Kernel>(CONTACT_LIN_KERNELS);
+      const built = await Promise.all(kernels.map(entryPoint => d.createComputePipelineAsync({ label: `Cloth ${entryPoint}`, layout: linKernels.has(entryPoint) ? linLayout : pipelineLayout, compute: { module, entryPoint } }).catch(async error => {
+        const info = await module.getCompilationInfo();
+        throw new Error(`Cloth batch ${entryPoint}: ${info.messages.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join("\n") || String(error)}`);
+      })));
+      const shared: ClothSolverBatchShared = { pipelines: Object.fromEntries(kernels.map((n, i) => [n, built[i]!])) as Record<Kernel, GPUComputePipeline>, bindGroup, ...(linGroup ? { linGroup } : {}), ...(combine ? { combine } : {}), linDirty: true };
+      b.maskListeners.add(() => { shared.linDirty = true; });
+      return shared;
+    });
+    this.pipelines = this.batched.pipelines; this.bindGroup = this.batched.bindGroup;
+    if (this.batched.linGroup) this.linArgsGroup = this.batched.linGroup;
   }
 
   private async compile(): Promise<void> {
+    if (this.batchSlot) return this.compileBatched();
     const d = this.device, B = CLOTH_BINDING, C = GPUShaderStage.COMPUTE;
     const storage = (binding: number, readOnly = false): GPUBindGroupLayoutEntry => ({ binding, visibility: C, buffer: { type: readOnly ? 'read-only-storage' : 'storage' } });
     const entries: GPUBindGroupLayoutEntry[] = [
@@ -759,6 +909,25 @@ export class ClothGPUSolver {
 
   private run(pass: GPUComputePassEncoder, name: Kernel, workgroups: number, record = 0): void {
     if (workgroups <= 0) return;
+    const batched = this.batched;
+    if (batched) {
+      const slots = this.batchSlot!.batch.slots;
+      if (!slots) return;
+      if (name === 'pcgStepOverflow') {
+        // The overflow counts nwLinBuild wrote, combined over the batch once after their last write.
+        const c = batched.combine!;
+        if (batched.linDirty) { pass.setPipeline(c.pipeline); pass.setBindGroup(0, c.group); pass.dispatchWorkgroups(1); batched.linDirty = false; }
+        pass.setPipeline(this.pipelines[name]); pass.setBindGroup(0, this.bindGroup, [CLOTH_DISPATCH_STRIDE * record]);
+        pass.dispatchWorkgroupsIndirect(c.combined, 0);
+        return;
+      }
+      pass.setPipeline(this.pipelines[name]);
+      pass.setBindGroup(0, this.bindGroup, [CLOTH_DISPATCH_STRIDE * record]);
+      if (name === 'nwLinCount' || name === 'nwLinBuild') { pass.setBindGroup(CLOTH_CONTACT_LIN_ARGS.group, this.linArgsGroup!); batched.linDirty = true; }
+      const x = Math.min(workgroups, this.device.limits.maxComputeWorkgroupsPerDimension);
+      pass.dispatchWorkgroups(x, Math.ceil(workgroups / x), slots);
+      return;
+    }
     pass.setPipeline(this.pipelines[name]);
     pass.setBindGroup(0, this.bindGroup, [CLOTH_DISPATCH_STRIDE * record]);
     if (this.linArgs) {
@@ -795,6 +964,7 @@ export class ClothGPUSolver {
     }
     writeBufferChunked(this.device.queue, this.state, 16 * CLOTH_STATE.grab * this.tables.stride, segment);
     this.grabAnchorsPending = true; this.grabHeld = true;
+    this.writeBatchStatus(BATCH_STATUS.grab, 1);
     this.moveGrab([0, 0, 0]);
   }
 
@@ -809,6 +979,7 @@ export class ClothGPUSolver {
   releaseGrab(): void {
     if (!this.grabHeld) return;
     this.grabHeld = false; this.grabAnchorsPending = false;
+    this.writeBatchStatus(BATCH_STATUS.grab, 0);
     this.device.queue.writeBuffer(this.params, 4 * PARAM_GRAB, new Float32Array(4));
   }
 
@@ -908,19 +1079,19 @@ export class ClothGPUSolver {
       this.externalFrames = frames.length;
       this.device.queue.writeBuffer(this.params, 4 * (PARAM_EXT + 1), new Uint32Array([frames.length]));
     }
-    if (pending.size) this.externalAnchorsPending = true;
+    if (pending.size) { this.externalAnchorsPending = true; this.writeBatchStatus(BATCH_STATUS.anchors, 1); }
   }
 
   /** The fluid sample segment (vec4 per vertex: fluid velocity xyz m/s, wet fraction w) a fluid sampler writes before each step. */
   get externalFluid(): GPUBufferBinding {
     this.requireExternal('fluid sample');
-    return { buffer: this.state, offset: this.externalSegment(CLOTH_EXT.fluid), size: 16 * this.tables.stride };
+    return { buffer: this.state, offset: this.base.state + this.externalSegment(CLOTH_EXT.fluid), size: 16 * this.tables.stride };
   }
 
   /** The fluid sample segment as the last sampler left it (harness reads; never a step path). */
   async readExternalFluid(): Promise<Float32Array> {
-    const b = this.externalFluid;
-    return new Float32Array(await this.readRange(this.state, b.offset!, 16 * this.N));
+    this.requireExternal('fluid sample');
+    return new Float32Array(await this.readRange(this.state, this.externalSegment(CLOTH_EXT.fluid), 16 * this.N));
   }
 
   /** Bytes of the frame table `encodeFrameReactions` copies. */
@@ -929,7 +1100,7 @@ export class ClothGPUSolver {
   /** Copy the frame table (with the last step's reactions) into `staging` at `offset`, for `decodeFrameReactions`. */
   encodeFrameReactions(encoder: GPUCommandEncoder, staging: GPUBuffer, offset = 0): void {
     this.requireExternal('frame reactions');
-    encoder.copyBufferToBuffer(this.state, 16 * this.tables.frameRecord, staging, offset, this.frameTableBytes);
+    encoder.copyBufferToBuffer(this.state, this.base.state + 16 * this.tables.frameRecord, staging, offset, this.frameTableBytes);
   }
 
   /** The frames' reactions from the copied table: impulses in world axes; a kinematic frame's torque moved to its start
@@ -970,23 +1141,38 @@ export class ClothGPUSolver {
    * step ended in.
    */
   encodeStep(pass: GPUComputePassEncoder, split?: (pass: GPUComputePassEncoder) => GPUComputePassEncoder): GPUComputePassEncoder {
-    const limited = this.tables.strainLimited, o = this.newton, W = this.threads(this.N);
-    if (this.grabAnchorsPending) { this.run(pass, 'grabBegin', W); this.grabAnchorsPending = false; }
+    if (this.batchSlot) throw new Error('A batched cloth document steps with its batch (ClothGPUSolver.encodeBatchStep)');
+    return this.encodeStepAll(pass, split);
+  }
+  /** One step of every document a launch serves (this solver, or its batch's active members). The batch's members
+   * share every dispatch: conditional kernels run when any member needs them, each member's own pending word gating
+   * its workgroups; per-member settings that change the encoded sequence must agree. */
+  private encodeStepAll(pass: GPUComputePassEncoder, split?: (pass: GPUComputePassEncoder) => GPUComputePassEncoder): GPUComputePassEncoder {
+    const limited = this.tables.strainLimited, o = this.newton, W = this.threads(this.N), cohort = this.cohort();
+    const any = (f: (s: ClothGPUSolver) => boolean) => cohort.some(f);
+    const same = <T>(f: (s: ClothGPUSolver) => T, what: string): T => {
+      const v = f(cohort[0]!);
+      if (cohort.some(s => f(s) !== v)) throw new Error(`Batched cloth documents must agree on ${what} within a step`);
+      return v;
+    };
+    const diagnostics = same(s => s.diagnostics, 'diagnostics'), encodeIterations = same(s => s.encodeIterations, 'encodeIterations');
+    const externalDynamic = same(s => s.externalDynamic, 'dynamic external frames'), externalFrames = Math.max(...cohort.map(s => s.externalFrames));
+    if (any(s => s.grabAnchorsPending)) { this.run(pass, 'grabBegin', W); for (const s of cohort) s.grabAnchorsPending = false; }
     if (this.restarts) this.run(pass, 'restartScan', W);
-    if (this.externalBeginAll) throw new Error('Cloth attachments begin in the frames of a setExternalFrames call; a step was encoded before one');
-    if (this.externalNormalsPending) { this.run(pass, 'extNormals', W); this.externalNormalsPending = false; }
+    if (any(s => s.externalBeginAll)) throw new Error('Cloth attachments begin in the frames of a setExternalFrames call; a step was encoded before one');
+    if (any(s => s.externalNormalsPending)) { this.run(pass, 'extNormals', W); for (const s of cohort) s.externalNormalsPending = false; }
     this.run(pass, 'beginStep', 1);
-    if (this.externalAnchorsPending) { this.run(pass, 'extBegin', W); this.externalAnchorsPending = false; }
+    if (any(s => s.externalAnchorsPending)) { this.run(pass, 'extBegin', W); for (const s of cohort) s.externalAnchorsPending = false; }
     if (limited || this.tables.damped) this.run(pass, 'frameElements', this.threads(Math.max(limited ? this.E : 0, this.tables.damped ? this.T : 0)));
     this.run(pass, 'frame', W);
     pass = this.hooks.afterFrame?.(pass, split) ?? pass;
     this.run(pass, 'nwBeginStep', 1);
-    const its = Math.max(1, Math.min(o.iterations, this.encodeIterations ?? o.iterations));
+    const its = Math.max(1, Math.min(o.iterations, encodeIterations ?? o.iterations));
     for (let n = 0; n < its; n++) {
       if (split) pass = split(pass);
       this.run(pass, 'nwFaces', this.threads(this.T));
       // Dynamic frames: each body's block of the joint system at this iterate (before the gradient's Schur right-hand side).
-      if (this.options.external && this.externalDynamic) this.run(pass, 'extBodyPrep', this.externalFrames);
+      if (this.options.external && externalDynamic) this.run(pass, 'extBodyPrep', externalFrames);
       this.run(pass, 'nwGradient', W);
       // The contact linearization at this iterate, compiled for every product of the iteration (pcgStep, nwModel).
       if (this.tables.pcg.contactLin) for (const name of CONTACT_LIN_KERNELS) this.run(pass, name, this.tables.pcg.patches);
@@ -1006,7 +1192,7 @@ export class ClothGPUSolver {
         if (this.tables.pcg.contactLin) this.run(pass, 'pcgStepOverflow', this.tables.pcg.patches, i);
       }
       // Dynamic frames: the body directions from the cloth's (dp = -C^-1 (g_b + B^T dx)).
-      if (this.options.external && this.externalDynamic) this.run(pass, 'extBodyDir', this.externalFrames);
+      if (this.options.external && externalDynamic) this.run(pass, 'extBodyDir', externalFrames);
       this.hooks.filter?.(pass);
       if (this.options.contact) this.run(pass, 'nwProject', this.threads(CLOTH_PROJECT_LANES * this.N));
       if(this.options.lazyLineSearch){this.run(pass,'nwTrialHead',W);this.run(pass,'nwTrialHeadGate',1);this.run(pass,'nwTrialTail',W);}
@@ -1020,13 +1206,13 @@ export class ClothGPUSolver {
       this.hooks.afterNewtonStep?.(pass, n === its - 1);
     }
     this.hooks.beforeFinish?.(pass);
-    if (this.diagnostics) {
+    if (diagnostics) {
       this.run(pass, 'diagnose', W);
       this.run(pass, 'reduceDiagnostics', 1);
     }
     this.hooks.stepEnd?.(pass);
     // The frames' reactions at the final pose, and the frame contacts' onsets (before finishStep reads the onset word).
-    if (this.options.external && this.externalFrames) this.run(pass, 'extEnd', this.externalFrames + W);
+    if (this.options.external && externalFrames) this.run(pass, 'extEnd', externalFrames + W);
     if (this.restarts) this.run(pass, 'onsetScan', W);
     // The strain limit's multipliers step once, from the step's final pose (after the diagnostics, whose residual is
     // the solve's own).
@@ -1053,6 +1239,21 @@ export class ClothGPUSolver {
   /** EXPERIMENT: Newton iterations encoded a step (at most newton.iterations): a host following the control record's
    * count keeps the early-exit dispatches of a step that stops sooner off the queue. Undefined: the cap. */
   encodeIterations?: number;
+
+  /** The gradient record (harness reads; never a step path): per vertex g.xyz at the last nwGradient and
+   * |g_v|^2 / gFloor_v^2 (0 for a zero floor), the input of clothFloorReport. */
+  async readGradientRecord(): Promise<Float32Array> {
+    return new Float32Array(await this.readRange(this.newtonWork, 16 * CLOTH_NEWTON_SEGMENTS.g * this.tables.stride, 16 * this.N));
+  }
+
+  /** Per external frame (first `frames`), whether the last step left it a dynamic body past both its Newton tolerance
+   * and its own f32 floor (extBodyPrep's report flag; harness reads, for clothFloorReport). */
+  async readUnsettledBodies(frames: number): Promise<boolean[]> {
+    this.requireExternal('frame floor flags');
+    if (!(Number.isInteger(frames) && frames >= 0 && frames <= CLOTH_EXT_FRAMES)) throw new Error(`Cloth frame count ${frames} is out of range`);
+    const f = new Float32Array(await this.readRange(this.state, 16 * this.tables.frameRecord, 16 * CLOTH_EXT_FRAME_RECORDS * Math.max(frames, 1)));
+    return Array.from({ length: frames }, (_, i) => f[4 * (CLOTH_EXT_FRAME_RECORDS * i + CLOTH_EXT_FRAME.body)]! > 0 && f[4 * (CLOTH_EXT_FRAME_RECORDS * i + CLOTH_EXT_FRAME.gradientAngular) + 3]! > 0);
+  }
 
   async readNewtonControl(): Promise<Float32Array> {
     const L = this.tables.newtonRecords - CLOTH_SEGMENT_ALIGN;
@@ -1084,8 +1285,14 @@ export class ClothGPUSolver {
       ...(args ? { overflowWorkgroups: new Uint32Array(args)[0]! } : {}) };
   }
 
-  /** Encode `steps` steps in one compute pass of `encoder`. */
+  /** Encode `steps` steps in one compute pass of `encoder` (a batched solver: steps of its whole batch). */
   encodeSteps(encoder: GPUCommandEncoder, steps = 1): void {
+    if (this.batchSlot) {
+      const pass = encoder.beginComputePass({ label: 'Cloth batch step' });
+      for (let s = 0; s < steps; s++) ClothGPUSolver.encodeBatchStep(this.batchSlot.batch, pass);
+      pass.end();
+      return;
+    }
     const pass = encoder.beginComputePass({ label: 'Cloth step' });
     for (let s = 0; s < steps; s++) this.encodeStep(pass);
     pass.end();
@@ -1152,6 +1359,7 @@ export class ClothGPUSolver {
     }
     q.writeBuffer(this.params, 0, params);
     q.writeBuffer(this.status, 0, new Uint32Array(CLOTH_STATUS_WORDS));
+    if (this.options.external) this.writeBatchStatus(BATCH_STATUS.normals, 1);
   }
 
   private read(buffer: GPUBuffer, bytes: number): Promise<ArrayBuffer> { return this.readRange(buffer, 0, bytes); }
@@ -1179,10 +1387,12 @@ export class ClothGPUSolver {
    * dx_{n-1} and pin-dual segments, the edge duals and the clock record. A pose mirror copies these to read the state
    * without a step-path readback.
    */
-  stateRanges(): readonly { readonly buffer: GPUBuffer; readonly offset: number; readonly size: number }[] {
-    const L = this.tables, seg = (k: number) => ({ buffer: this.state, offset: 16 * k * L.stride, size: 16 * this.N });
-    return [{ buffer: this.positions, offset: 0, size: 16 * this.N }, seg(CLOTH_STATE.velocity), seg(CLOTH_STATE.vPrev), seg(CLOTH_STATE.dxPrev),
-      seg(CLOTH_STATE.pinDual), { buffer: this.state, offset: 16 * L.edgeDualRecord, size: 16 * this.E }, { buffer: this.state, offset: 16 * L.clockRecord, size: 16 }];
+  stateRanges(slotRelative = false): readonly { readonly buffer: GPUBuffer; readonly offset: number; readonly size: number }[] {
+    // Absolute offsets (a mirror's copies, in its own encoder); slot-relative for this solver's own reads.
+    const L = this.tables, s = slotRelative ? 0 : this.base.state, p = slotRelative ? 0 : this.base.positions;
+    const seg = (k: number) => ({ buffer: this.state, offset: s + 16 * k * L.stride, size: 16 * this.N });
+    return [{ buffer: this.positions, offset: p, size: 16 * this.N }, seg(CLOTH_STATE.velocity), seg(CLOTH_STATE.vPrev), seg(CLOTH_STATE.dxPrev),
+      seg(CLOTH_STATE.pinDual), { buffer: this.state, offset: s + 16 * L.edgeDualRecord, size: 16 * this.E }, { buffer: this.state, offset: s + 16 * L.clockRecord, size: 16 }];
   }
 
   /** The state from the bytes of `stateRanges`, one buffer per range (save, load, undo and the edit path's pose). */
@@ -1206,7 +1416,7 @@ export class ClothGPUSolver {
 
   /** The full dynamic state for save, load and undo. */
   async readState(): Promise<ClothGPUState> {
-    return this.decodeState(await Promise.all(this.stateRanges().map(r => this.readRange(r.buffer, r.offset, r.size))));
+    return this.decodeState(await Promise.all(this.stateRanges(true).map(r => this.readRange(r.buffer, r.offset, r.size))));
   }
 
   async readStatus(): Promise<ClothStatusReport> {
@@ -1228,5 +1438,9 @@ export class ClothGPUSolver {
     return out;
   }
 
-  destroy(): void { for (const b of [this.positions, this.state, this.status, this.topo, this.rest, this.params, this.dispatch, this.newtonWork, ...(this.linArgs ? [this.linArgs] : [])]) b.destroy(); }
+  destroy(): void {
+    // A batched solver's buffers are the batch's (ClothBatch.release frees its slot).
+    if (this.batchSlot) return;
+    for (const b of [this.positions, this.state, this.status, this.topo, this.rest, this.params, this.dispatch, this.newtonWork, ...(this.linArgs ? [this.linArgs] : [])]) b.destroy();
+  }
 }

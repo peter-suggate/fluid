@@ -37,7 +37,7 @@ import type { SimulationFailure } from '../core/simulation-failure';
 import { clothDocumentsKey } from './content-stamp';
 import { ClothGPUSolver, type ClothContactLinAB, type ClothGPUState } from './gpu-solver';
 import { CLOTH_BINDING, CLOTH_STATE, CLOTH_STATUS, CLOTH_STATUS_WORDS } from './gpu-solver-wgsl';
-import { OgcContactDetector, type OgcCarriedState } from './contact/ogc-detector';
+import { OgcContactDetector, ogcBatchable, type OgcCarriedState } from './contact/ogc-detector';
 import type { ClothSolidField } from './contact/solid-field';
 import { buildClothSolverModel, type ClothInitialGuess } from './oracle';
 import type { ClothRenderSource } from './render';
@@ -55,6 +55,7 @@ import type { FluidExchange } from '../interaction/contracts';
 import { addClothReactions, clothCoupled, clothCouplingTerms, clothSampledSlots, clothStepFrames, type ClothCouplingTerms } from './coupling';
 import { ClothFluidSampler, clothFluidSource } from './fluid-sample';
 import type { ClothFrameReaction } from './gpu-solver';
+import { CLOTH_BATCH_SLOTS, ClothBatch, ClothBatchMismatchError, type ClothBatchSlot } from './batch';
 
 /** One implicit cloth step per 1/60 s frame. */
 export const CLOTH_SCENE_STEP_S = 1 / 60;
@@ -103,7 +104,7 @@ class PoseMirror {
   encode(encoder: GPUCommandEncoder): boolean {
     if (this.busy) return false;
     this.solver.stateRanges().forEach((r, k) => { if (r.size) encoder.copyBufferToBuffer(r.buffer, r.offset, this.staging, this.offsets[k]!, r.size); });
-    encoder.copyBufferToBuffer(this.solver.status, 0, this.staging, this.offsets.at(-1)!, 4 * CLOTH_STATUS_WORDS);
+    encoder.copyBufferToBuffer(this.solver.status, this.solver.statusOffset, this.staging, this.offsets.at(-1)!, 4 * CLOTH_STATUS_WORDS);
     this.busy = true;
     return true;
   }
@@ -120,8 +121,8 @@ class PoseMirror {
   }
   encodeStatus(encoder: GPUCommandEncoder): boolean {
     if (this.statusBusy) return false;
-    encoder.copyBufferToBuffer(this.solver.status, 0, this.statusStaging, 0, 4 * CLOTH_STATUS_WORDS);
-    if (this.contact) encoder.copyBufferToBuffer(this.contact.counters, CLOTH_CONTACT_STATUS_OFFSET, this.statusStaging, 4 * CLOTH_STATUS_WORDS, 4);
+    encoder.copyBufferToBuffer(this.solver.status, this.solver.statusOffset, this.statusStaging, 0, 4 * CLOTH_STATUS_WORDS);
+    if (this.contact) encoder.copyBufferToBuffer(this.contact.counters, this.contact.countersOffset + CLOTH_CONTACT_STATUS_OFFSET, this.statusStaging, 4 * CLOTH_STATUS_WORDS, 4);
     // I-Cloth's status word heads its constraint buffer.
     if (this.icloth) encoder.copyBufferToBuffer(this.icloth.cons, 0, this.statusStaging, 4 * CLOTH_STATUS_WORDS, 4);
     this.statusBusy = true;
@@ -162,6 +163,8 @@ interface Entry {
   sinceStatus: number;
   publication: ClothSurfacePublication;
   inflight?: Promise<void>;
+  /** Batched (batch.ts): the document's slot; it steps with its batch's other live members, one launch for all. */
+  readonly batch?: ClothBatchSlot;
   /** In an interactive scene: the external terms (coupling.ts), the frame table's readback, the water sampler. */
   readonly coupling?: { readonly terms: ClothCouplingTerms; readonly staging: GPUBuffer; sampler?: ClothFluidSampler };
 }
@@ -221,6 +224,30 @@ export interface ClothSystemOptions {
   readonly contactFailSafeMemory?: number;
   /** Benchmark A/B only: the compiled contact linearization's pieces (ClothGPUSolverOptions.contactLinearizationAB). */
   readonly contactLinearizationAB?: ClothContactLinAB;
+  /**
+   * Exact batching (batch.ts). Every Newton document that takes the batched form (not multigrid, not the per-query
+   * candidate cache, not the lean contact experiments) runs the batched shaders, alone in a batch of one or with the
+   * other documents of its structure (`clothBatchKey`), whose steps then share every launch; its results are the same
+   * either way. 'auto' (default) groups documents of one structure; 'off' gives each its own batch of one (A/B). A
+   * document whose compiled configuration still differs from its batch's runs in a batch of its own.
+   */
+  readonly batching?: 'auto' | 'off';
+}
+
+/**
+ * The structure documents must share to be batched: everything the compiled solver and detector are built from apart
+ * from positions and frames (settings, materials, scripts, topology, attachment layout). Documents with the same key
+ * are built into one batch; a remaining difference (a solid field of another size) is found when the document's
+ * buffers or kernels are made (ClothBatchMismatchError) and that document then runs in a batch of its own.
+ */
+export function clothBatchKey(document: ClothDocument): string {
+  const data = document.geometry.kind === 'inline' ? document.geometry.data : undefined;
+  // Bodies by first occurrence: two ships' sails share a layout though they ride different hulls.
+  const bodies = [...new Set((document.attachments ?? []).map(a => a.body))];
+  return JSON.stringify({ solver: document.solver ?? null, materials: document.materials, scripts: document.scripts ?? [],
+    attachments: (document.attachments ?? []).map(a => [bodies.indexOf(a.body), a.radius_m, a.weight ?? 1]), pendingSolids: (document.pendingSolids ?? []).length,
+    vertices: data ? data.restPositions_m.length / 3 : -1, triangles: data ? Array.from(data.triangles) : [], triangleMaterials: data?.triangleMaterials ? Array.from(data.triangleMaterials) : [],
+    seams: data ? JSON.stringify({ ...data, restPositions_m: undefined, initialPositions_m: undefined, initialVelocities_m_s: undefined, solverState: undefined, triangles: undefined, triangleMaterials: undefined }) : '' });
 }
 
 export class ClothSystem {
@@ -230,6 +257,8 @@ export class ClothSystem {
    * detector's roundCap and envelopeCap (it took its authored cap), so the scene's diagnostics show them. */
   readonly notes = new Map<string, number>();
   private readonly entries = new Map<string, Entry>();
+  /** The batches documents of each structure (`clothBatchKey`) join while one has a free slot ('auto'). */
+  private readonly batches = new Map<string, ClothBatch[]>();
   private readonly building = new Map<string, { key: string; ready: Promise<void> }>();
   private readonly statusInterval: number;
   private poseRead?: Promise<void>;
@@ -259,8 +288,18 @@ export class ClothSystem {
 
   static async create(device: GPUDevice, scene: SceneDescription, options: ClothSystemOptions = {}): Promise<ClothSystem> {
     const system = new ClothSystem(device, scene, options);
-    const entries = await Promise.all((scene.cloth ?? []).map(d => system.build(d, sceneClothSurface(scene, d.id)?.topologyRevision ?? 0)));
-    for (const e of entries) system.entries.set(e.document.id, e);
+    // 'auto': one batch per structure, with a spare slot for an edited document's rebuild (build makes more as needed).
+    const counts = new Map<string, number>();
+    if ((options.batching ?? 'auto') === 'auto') for (const d of scene.cloth ?? []) {
+      if (!system.batchable(d)) continue;
+      const key = clothBatchKey(d);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const [key, n] of counts) system.batches.set(key, [new ClothBatch(device, Math.min(n + 1, CLOTH_BATCH_SLOTS), `${options.label ?? 'Cloth'} batch`)]);
+    let entries: Entry[];
+    try { entries = await Promise.all((scene.cloth ?? []).map(d => system.build(d, sceneClothSurface(scene, d.id)?.topologyRevision ?? 0))); }
+    catch (error) { system.destroy(); throw error; }
+    for (const e of entries) { system.entries.set(e.document.id, e); system.install(e); }
     return system;
   }
 
@@ -309,7 +348,7 @@ export class ClothSystem {
    * Build a document's entry. `start` (an edit of the moving solid only) starts it from that accepted pose, with
    * its BDF2 history, duals and clock, instead of the document's initial state.
    */
-  private async build(document: ClothDocument, topologyRevision: number, frame?: ClothVector, start?: ClothSurfacePublication): Promise<Entry> {
+  private async build(document: ClothDocument, topologyRevision: number, frame?: ClothVector, start?: ClothSurfacePublication, alone = false): Promise<Entry> {
     const settings = document.solver ?? {};
     if (document.geometry.kind !== 'inline') throw new Error(`Cloth document '${document.id}' has an unsupported geometry kind`);
     const data = document.geometry.data, topology = prepareClothTopology(data, document.materials);
@@ -344,6 +383,8 @@ export class ClothSystem {
     const witnesses=this.options.contactConflictWitnesses ?? execution.conflictWitnesses;
     const solidWitnesses=this.options.contactConflictWitnessSolids ?? (witnesses && execution.solidWitnesses);
     const prediction = this.options.contactPrediction ?? 'target';
+    // The document's buffers are a slot of a batch's: one of its structure with a free slot, or a batch of its own.
+    const slot = this.batchable(document) ? this.reserveSlot(document, alone) : undefined;
     const contact = await createClothSceneContact(this.device, model, document, origin, field,
       CLOTH_SCENE_STEP_S, gravity, bodyField, true, this.options.contactLocality, candidateCache,
       this.options.contactSeparationCulling ?? execution.separationCulling,
@@ -357,8 +398,54 @@ export class ClothSystem {
       this.options.contactMandatoryRedoCap ?? execution.mandatoryRedoCap,
       this.options.contactMacroCacheCapacity ?? (this.options.contactBroadphase === undefined && !candidateCache ? execution.macroCacheCapacity : undefined),
       this.options.contactMacroSpecialize, this.options.contactBvhVerify, this.options.contactMacroWholeStep, this.options.contactMacroSampleGeometry, this.options.contactDatPathEarlyExit, this.options.contactPairGeometryBuckets, this.options.contactPairDecisions, prediction,
-      this.options.contactFailSafeMemory ?? execution.failSafeMemory);
+      this.options.contactFailSafeMemory ?? execution.failSafeMemory, slot).catch((error: unknown) => {
+      if (slot) slot.batch.release(slot.slot);
+      // A structure the batch's buffers do not match after all (a solid field of another size): a batch of its own.
+      if (slot && error instanceof ClothBatchMismatchError && !alone) return undefined;
+      throw error;
+    });
+    if (!contact) return this.build(document, topologyRevision, frame, start, true);
+    if (slot) {
+      try { return await this.buildSolver(document, topologyRevision, origin, model, field, fieldKey, body, bodyField, gravity, label, execution, terms, r, prediction, contact, start, slot); }
+      catch (error) {
+        slot.batch.release(slot.slot);
+        // A structure the batch's compiled configuration does not match after all: a batch of its own.
+        if (error instanceof ClothBatchMismatchError && !alone) return this.build(document, topologyRevision, frame, start, true);
+        throw error;
+      }
+    }
+    return this.buildSolver(document, topologyRevision, origin, model, field, fieldKey, body, bodyField, gravity, label, execution, terms, r, prediction, contact, start);
+  }
 
+  /** Whether a document runs the batched form (batch.ts): a Newton document without multigrid, the per-query candidate
+   * cache or the lean contact experiments. Any other runs the solver's own unbatched form. */
+  private batchable(document: ClothDocument): boolean {
+    const execution = clothExecutionSettings(document.solver ?? {}, this.options.liveOptimizations);
+    if (execution.method !== 'newton' || (this.options.multigrid ?? execution.multigrid)) return false;
+    const candidateCache = this.options.contactCandidateCache ?? (this.options.contactBroadphase === undefined ? execution.candidateCache : undefined);
+    return ogcBatchable(!!candidateCache);
+  }
+
+  /** A slot for `document`: in a batch of its structure with a free one ('auto'), else in a new batch ('auto': with a
+   * spare slot for a rebuild; 'off' or `alone`: a batch of one). */
+  private reserveSlot(document: ClothDocument, alone: boolean): ClothBatchSlot {
+    const label = `${this.options.label ?? 'Cloth'} batch`;
+    if (alone || this.options.batching === 'off') return new ClothBatch(this.device, 1, label).reserve()!;
+    const key = clothBatchKey(document), list = (this.batches.get(key) ?? []).filter(b => !b.destroyed);
+    this.batches.set(key, list);
+    for (const b of list) { const slot = b.reserve(); if (slot) return slot; }
+    const batch = new ClothBatch(this.device, 2, label);
+    list.push(batch);
+    return batch.reserve()!;
+  }
+
+  /** The solver around a built detector (`build`), bound to it, and the entry. */
+  private async buildSolver(document: ClothDocument, topologyRevision: number, origin: ClothVector, model: ReturnType<typeof buildClothSolverModel>, field: ClothSolidField, fieldKey: string,
+    body: RigidBodyDescription | undefined, bodyField: ClothSolidField | undefined, gravity: [number, number, number], label: string, execution: ReturnType<typeof clothExecutionSettings>,
+    terms: ClothCouplingTerms | undefined, r: number, prediction: 'target' | 'guess' | 'none', contact: OgcContactDetector, start?: ClothSurfacePublication, slot?: ClothBatchSlot): Promise<Entry> {
+    const settings = document.solver ?? {}, data = document.geometry.kind === 'inline' ? document.geometry.data : undefined;
+    if (!data) throw new Error(`Cloth document '${document.id}' has an unsupported geometry kind`);
+    const newton = execution.newton;
     const hooks = contact.stepHooks;
     let solver: ClothGPUSolver;
     try {
@@ -375,9 +462,11 @@ export class ClothSystem {
         ...(this.options.contactLinearizationAB ? { contactLinearizationAB: this.options.contactLinearizationAB } : {}),
         // The world's bodies meet the cloth at the scene contact's radius and stiffness.
         ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r, sampledSlots: clothSampledSlots(this.scene, terms.bodies) } } : {}),
+        ...(slot ? { batch: slot } : {}),
       });
       if (terms) solver.setExternalVertices(terms.vertices);
-      contact.bind({ positions: solver.positions, velocities: solver.velocities, stepStart: solver.stepStart, ...(prediction === 'target' ? { target: solver.inertialTarget } : {}), direction: solver.newtonDirection, control: solver.newtonControl });
+      const inputs = { positions: solver.positionsBinding, velocities: solver.velocities, stepStart: solver.stepStart, ...(prediction === 'target' ? { target: solver.inertialTarget } : {}), direction: solver.newtonDirection, control: solver.newtonControl };
+      if (slot) await contact.bindBatched(inputs, solver.batchStrides!); else contact.bind(inputs);
       contact.setSolidField(field);
       if (bodyField) contact.setBodyField(bodyField);
       // The detector continues from the state carried with the pose (an undo, a load, a moving solid's edit).
@@ -388,7 +477,7 @@ export class ClothSystem {
     const velocities = start ? start.velocities_m_s : data.initialVelocities_m_s, solverState = start ? start.solverState : data.solverState;
     const coupling = terms ? { terms, staging: this.device.createBuffer({ label: `${label} frame reactions`, size: solver.frameTableBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }) } : undefined;
     const entry: Entry = { document, key: this.entryKey(document), documentKey: clothDocumentsKey([document]), solver, mirror: new PoseMirror(this.device, solver, label, contact), contact, field, fieldKey, body, origin,
-      revision: ++renderRevisions, topologyRevision, steps: 0, sinceStatus: 0, ...(coupling ? { coupling } : {}),
+      revision: ++renderRevisions, topologyRevision, steps: 0, sinceStatus: 0, ...(coupling ? { coupling } : {}), ...(slot ? { batch: slot } : {}),
       publication: { documentId: document.id, topology: data, positions_m: positions,
         ...(velocities ? { velocities_m_s: Float64Array.from(velocities) } : {}),
         ...(solverState ? { solverState } : {}),
@@ -460,6 +549,7 @@ export class ClothSystem {
       ? new ClothFrameTimer(this.device, raw) : undefined;
     const encoder = timer?.encoder ?? raw, timed: Entry[] = [];
     let stepped = false, steps = 0;
+    const plans: { e: Entry; owed: number }[] = [];
     for (const e of this.entries.values()) {
       // An interactive scene's documents step with the world's (stepCoupled), never on the clock alone.
       if (e.coupling) continue;
@@ -474,25 +564,17 @@ export class ClothSystem {
           return false;
         }
       }
+      plans.push({ e, owed });
+    }
+    // A batch's live members step together (one launch serves them all); an unbatched document alone.
+    for (const members of this.frameGroups(plans)) {
       // The moving solid's poses at this frame's step boundaries, uploaded before the frame's commands run.
-      if (e.body) (e.contact ?? e.icloth!).setBodyPoses(clothBodyPoses(e.body, e.origin, this.entryTime(e), owed, CLOTH_SCENE_STEP_S));
-      // The frame's passes: the detector's frame statistics restart, then the steps (its hooks run inside each).
-      // A timed frame splits the pass at each stage change (ClothStagePasses), so each stage carries its own timestamps.
-      // Untimed, the frame is submitted in chunks at the steps' stage boundaries (ClothGPUSolver.encodeStep's split):
-      // the GPU runs one while the next is encoded. Every chunk's queue writes (setBodyPoses, above) precede it as before.
-      let chunk = timer ? encoder : this.device.createCommandEncoder({ label: 'Cloth step chunk' });
-      let pass = timer ? new ClothStagePasses(encoder).pass : chunk.beginComputePass({ label: 'Cloth step' });
-      const split = timer ? undefined : (p: GPUComputePassEncoder) => {
-        p.end(); this.device.queue.submit([chunk.finish()]);
-        chunk = this.device.createCommandEncoder({ label: 'Cloth step chunk' });
-        return chunk.beginComputePass({ label: 'Cloth step' });
-      };
-      if (e.contact) e.contact.encodeFrameBegin(pass); else e.icloth!.encodeFrameBegin();
-      for (let s = 0; s < owed; s++) pass = e.solver.encodeStep(pass, split);
-      pass.end();
-      if (!timer) this.device.queue.submit([chunk.finish()]);
-      e.steps += owed; e.sinceStatus += owed; stepped = true; steps += owed; timed.push(e);
-      if (e.sinceStatus >= this.statusInterval && e.mirror.encodeStatus(encoder)) { e.sinceStatus = 0; watched.push(e); }
+      for (const { e, owed } of members) if (e.body) (e.contact ?? e.icloth!).setBodyPoses(clothBodyPoses(e.body, e.origin, this.entryTime(e), owed, CLOTH_SCENE_STEP_S));
+      this.encodeFrame(members, encoder, !!timer, !timer);
+      for (const { e, owed } of members) {
+        e.steps += owed; e.sinceStatus += owed; stepped = true; steps += owed; timed.push(e);
+        if (e.sinceStatus >= this.statusInterval && e.mirror.encodeStatus(encoder)) { e.sinceStatus = 0; watched.push(e); }
+      }
     }
     if (!stepped) { if (timer) timer.resolve(raw); return false; }
     const sampled = !!timer && timer.resolve(raw);
@@ -500,6 +582,59 @@ export class ClothSystem {
     for (const e of watched) void this.watch(e);
     if (sampled) void this.publishTiming(timer!, timed, steps, now);
     return true;
+  }
+
+  /** Frame groups of `plans`: each batch's members together, in the order of their first member; others alone. */
+  private frameGroups<T extends { e: Entry }>(plans: readonly T[]): T[][] {
+    const groups = new Map<ClothBatch | Entry, T[]>();
+    for (const p of plans) {
+      const key = p.e.batch?.batch ?? p.e, group = groups.get(key);
+      if (group) group.push(p); else groups.set(key, [p]);
+    }
+    return [...groups.values()];
+  }
+
+  /**
+   * Encode a frame of `members` (`owed` steps each): one document alone, or a batch's live members, whose steps share
+   * every launch. The detector's frame statistics restart, then the steps (its hooks run inside each). A timed frame
+   * splits the pass at each stage change (ClothStagePasses), so each stage carries its own timestamps. `chunked`: the
+   * frame is submitted in chunks at the steps' stage boundaries (ClothGPUSolver.encodeStep's split), so the GPU runs one
+   * while the next is encoded (the queue writes made before the call precede it); else it is encoded into `encoder`.
+   * A batch's members that owe fewer steps than others (or none: not live, or not stepping now) are masked out of the
+   * launches of the steps they do not take (ClothBatch.encodeMask). `before` runs in the frame's first pass.
+   */
+  private encodeFrame(members: readonly { e: Entry; owed: number }[], encoder: GPUCommandEncoder, timed: boolean, chunked: boolean, before?: (pass: GPUComputePassEncoder) => void): void {
+    const lead = members[0]!.e, batch = lead.batch?.batch;
+    let chunk = chunked ? this.device.createCommandEncoder({ label: 'Cloth step chunk' }) : encoder;
+    const begin = () => timed ? new ClothStagePasses(chunk).pass : chunk.beginComputePass({ label: 'Cloth step' });
+    const split = chunked ? (p: GPUComputePassEncoder) => {
+      p.end(); this.device.queue.submit([chunk.finish()]);
+      chunk = this.device.createCommandEncoder({ label: 'Cloth step chunk' });
+      return chunk.beginComputePass({ label: 'Cloth step' });
+    } : undefined;
+    const active = batch?.activeSlots ?? [];
+    const stepping = (s: number) => {
+      const slots = members.filter(m => m.owed > s).map(m => m.e.batch!.slot).sort((a, b) => a - b);
+      return slots.length === active.length ? undefined : slots;
+    };
+    let mask = batch ? stepping(0) : undefined;
+    if (batch) for (const m of members) if (!batch.isActive(m.e.batch!.slot)) throw new Error(`Cloth document '${m.e.document.id}' steps in a batch it is not live in`);
+    if (mask) batch!.encodeMask(chunk, mask);
+    let pass = begin();
+    before?.(pass);
+    if (batch) OgcContactDetector.encodeBatchFrameBegin(batch, pass);
+    else if (lead.contact) lead.contact.encodeFrameBegin(pass); else lead.icloth!.encodeFrameBegin();
+    const owed = Math.max(...members.map(m => m.owed));
+    for (let s = 0; s < owed; s++) {
+      if (batch && s > 0) {
+        const next = stepping(s);
+        if (String(next) !== String(mask)) { pass.end(); batch.encodeMask(chunk, next); mask = next; pass = begin(); }
+      }
+      pass = batch ? ClothGPUSolver.encodeBatchStep(batch, pass, split) : lead.solver.encodeStep(pass, split);
+    }
+    pass.end();
+    if (mask) batch!.encodeMask(chunk, undefined);
+    if (chunked) this.device.queue.submit([chunk.finish()]);
   }
 
   private releaseCoupling(e: Entry): void {
@@ -545,20 +680,23 @@ export class ClothSystem {
     const timer = this.timing && !this.timingPending && now - this.lastTimingAt_ms >= CLOTH_TIMING_INTERVAL_MS && ClothFrameTimer.supported(this.device)
       ? new ClothFrameTimer(this.device, raw) : undefined;
     const encoder = timer?.encoder ?? raw;
-    for (const e of live) {
-      if (this.entries.get(e.document.id) !== e) continue;
-      const c = e.coupling!, { frames, ids } = clothStepFrames(c.terms, request.bodies, CLOTH_SCENE_STEP_S, [this.scene.fluid.gravity_m_s2.x, this.scene.fluid.gravity_m_s2.y, this.scene.fluid.gravity_m_s2.z]);
-      e.solver.setExternalFrames(frames);
-      if (e.body) e.contact!.setBodyPoses(clothBodyPoses(e.body, e.origin, this.entryTime(e), 1, CLOTH_SCENE_STEP_S));
-      let pass = timer ? new ClothStagePasses(encoder).pass : encoder.beginComputePass({ label: 'Cloth coupled step' });
-      c.sampler?.encode(pass);
-      e.contact!.encodeFrameBegin(pass);
-      pass = e.solver.encodeStep(pass);
-      pass.end();
-      e.solver.encodeFrameReactions(encoder, c.staging);
-      e.steps++; e.sinceStatus++;
-      if (e.sinceStatus >= this.statusInterval && e.mirror.encodeStatus(encoder)) { e.sinceStatus = 0; watched.push(e); }
-      stepped.push({ e, ids });
+    const plans = live.filter(e => this.entries.get(e.document.id) === e).map(e => ({ e, owed: 1 }));
+    // A batch's live members step together (one launch serves them all); an unbatched document alone.
+    for (const members of this.frameGroups(plans)) {
+      const ids = new Map<Entry, string[]>();
+      for (const { e } of members) {
+        const c = e.coupling!, step = clothStepFrames(c.terms, request.bodies, CLOTH_SCENE_STEP_S, [this.scene.fluid.gravity_m_s2.x, this.scene.fluid.gravity_m_s2.y, this.scene.fluid.gravity_m_s2.z]);
+        e.solver.setExternalFrames(step.frames); ids.set(e, step.ids);
+        if (e.body) e.contact!.setBodyPoses(clothBodyPoses(e.body, e.origin, this.entryTime(e), 1, CLOTH_SCENE_STEP_S));
+      }
+      // The water at each document, sampled in the frame's first pass, before its step.
+      this.encodeFrame(members, encoder, !!timer, false, pass => { for (const { e } of members) e.coupling!.sampler?.encode(pass); });
+      for (const { e } of members) {
+        e.solver.encodeFrameReactions(encoder, e.coupling!.staging);
+        e.steps++; e.sinceStatus++;
+        if (e.sinceStatus >= this.statusInterval && e.mirror.encodeStatus(encoder)) { e.sinceStatus = 0; watched.push(e); }
+        stepped.push({ e, ids: ids.get(e)! });
+      }
     }
     if (!stepped.length) { if (timer) timer.resolve(raw); return out; }
     const sampled = !!timer && timer.resolve(raw);
@@ -717,6 +855,7 @@ export class ClothSystem {
         if (this.destroyed || this.building.get(document.id)?.key !== key) { this.retire(entry); return; }
         const old = this.entries.get(document.id);
         this.entries.set(document.id, entry); this.building.delete(document.id);
+        this.install(entry);
         if (old) this.retire(old);
       }, error => {
         if (this.building.get(document.id)?.key !== key) return;
@@ -755,9 +894,19 @@ export class ClothSystem {
     while (this.building.size || this.solidUpdate) await Promise.all([...this.building.values()].map(b => b.ready).concat(this.solidUpdate ?? []));
   }
 
+  /** A built entry goes live: a batched one joins its batch's launches (the other members' slots are untouched). */
+  private install(e: Entry): void {
+    if (e.batch) e.batch.batch.activate(e.batch.slot);
+  }
+
   private retire(e: Entry): void {
+    // A batched entry leaves its batch's launches at once; its slot is freed once the work already submitted is done.
+    if (e.batch) e.batch.batch.deactivate(e.batch.slot);
     // The renderer rebinds before its next draw; work already submitted finishes first.
-    void this.device.queue.onSubmittedWorkDone().then(() => { e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); this.releaseCoupling(e); }, () => undefined);
+    void this.device.queue.onSubmittedWorkDone().then(() => {
+      e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); this.releaseCoupling(e);
+      if (e.batch) e.batch.batch.release(e.batch.slot);
+    }, () => undefined);
   }
 
   /**
@@ -785,8 +934,13 @@ export class ClothSystem {
 
   destroy(): void {
     this.destroyed = true;
-    for (const e of this.entries.values()) { e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); this.releaseCoupling(e); }
-    this.entries.clear(); this.building.clear();
+    for (const e of this.entries.values()) {
+      e.solver.destroy(); e.mirror.destroy(); e.contact?.destroy(); e.icloth?.destroy(); this.releaseCoupling(e);
+      if (e.batch) { e.batch.batch.deactivate(e.batch.slot); e.batch.batch.release(e.batch.slot); }
+    }
+    // A batch with a document still being built goes with that document's last slot (retire).
+    for (const list of this.batches.values()) for (const batch of list) if (batch.empty) batch.destroy();
+    this.entries.clear(); this.building.clear(); this.batches.clear();
   }
 }
 

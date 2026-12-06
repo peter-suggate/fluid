@@ -2,6 +2,9 @@ import { pairGeometryLayout, pairGeometryResetWGSL } from './pair-geometry-cache
 import { ogcPairGeometryBoundsWGSL, OGC_LEAN_WGSL, OGC_REARM_WGSL } from './ogc-detector-wgsl';
 import { OGC_HV_CACHE, OGC_LEAN, OGC_LEAN_LEVEL } from './ogc-wgsl';
 const LEAN_UNTANGLE = Number(typeof process !== 'undefined' && process.env?.CLOTH_UNTANGLE || 0);
+/** Whether a detector of this configuration takes the batched form (batch.ts): not the lean experiments, not the
+ * per-query candidate cache. */
+export function ogcBatchable(candidateCache: boolean): boolean { return !(OGC_LEAN || OGC_LEAN_LEVEL || LEAN_UNTANGLE || candidateCache); }
 const LEAN_REDOS = Number(typeof process !== 'undefined' && process.env?.CLOTH_LEAN_REDOS || 6);
 const LEAN_RELIST: number[] = (typeof process !== 'undefined' && process.env?.CLOTH_LEAN_RELIST || '2').split(',').map(Number);
 import { macroCacheLayout, macroCacheResetWGSL } from './macro-cache';
@@ -57,6 +60,8 @@ import {
   type OgcTruncationMode,
 } from "./ogc-wgsl";
 import { writeBufferChunked } from "../../methods/uniform/uniform-chunked-upload";
+import { CLOTH_BATCH_SLOTS, type ClothBatch, type ClothBatchSlot, clothBatchCombineWGSL } from "../batch";
+import { clothBatchWGSL } from "../batch-wgsl";
 import { SOLID_HEADER_WORDS, SOLID_SAMPLE_WORDS, clothSolidSampleEdges, clothSolidSampleFacets, clothSolidSamples, type ClothSolidField } from "./solid-field";
 import { OGC_NONE } from "./ogc-topology";
 
@@ -418,7 +423,16 @@ export interface OgcFrameCounters {
   verifies: number; verifyMissing: number; missingPairs: number; lagPairs: number; lagSteps: number; uncovered: number;
 }
 
-interface Kernel { pipeline: GPUComputePipeline; bindGroup?: GPUBindGroup; bindings: number[]; override?: Record<number, "positions"> }
+interface Kernel { pipeline: GPUComputePipeline; bindGroup?: GPUBindGroup; bindings: number[]; override?: Record<number, "positions">; code?: string; writesArgs?: boolean }
+/** A batched detector's doc uniform binding (batch.ts, batch-wgsl.ts). */
+const BATCH_DOC_BINDING = 30;
+/** A batch's shared launch state (OgcContactDetector.compileBatched). */
+interface OgcBatchShared {
+  readonly kernels: Map<string, Kernel & { bindGroup: GPUBindGroup }>;
+  readonly combine: { readonly pipeline: GPUComputePipeline; readonly group: GPUBindGroup; readonly combined: GPUBuffer };
+  /** An args, planes or verify record was written since the last combine (encode order). */
+  dirty: boolean;
+}
 
 const WG = 64;
 /** Each round kernel's indirect-argument slot; the query's roles share the query's. */
@@ -488,8 +502,16 @@ export class OgcContactDetector {
   readonly gammaR: number; readonly sepEps: number;
 
   private inputs?: OgcSolverInputs;
+  /** Batched: the slot, the arenas' slot strides by name, and the batch's shared launch state. */
+  readonly batchSlot?: ClothBatchSlot;
+  private readonly slotBytes = new Map<GPUBuffer, number>();
+  private batched?: OgcBatchShared;
+  /** Words of the args, planes and verify records (the combined buffer's layout; own copies in counters at OGC_COUNTER_WORDS). */
+  private readonly argsWords: number;
 
-  private constructor(private readonly device: GPUDevice, topology: OgcTopology, readonly config: OgcContactConfig, coordinateScale: number, restPositions?: Float32Array) {
+  private constructor(private readonly device: GPUDevice, topology: OgcTopology, readonly config: OgcContactConfig, coordinateScale: number, restPositions?: Float32Array, batch?: ClothBatchSlot) {
+    this.batchSlot = batch;
+    if (batch && (OGC_LEAN || OGC_LEAN_LEVEL || LEAN_UNTANGLE || config.candidateCache)) throw new Error("OGC: a batched detector takes neither the lean experiments nor the per-query candidate cache");
     const L = topology.layout;
     this.topology = topology;
     this.N = L.vertexCount; this.T = L.triangleCount; this.E = L.edgeCount;
@@ -532,7 +554,14 @@ export class OgcContactDetector {
     this.gammaR = gammaR; this.sepEps = sepEps;
     if (2 * config.pairCapacity * 16 > device.limits.maxStorageBufferBindingSize) throw new Error("OGC: pairCapacity exceeds one storage binding");
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const mk = (label: string, bytes: number, u = usage) => device.createBuffer({ label: `ogc ${label}`, size: Math.max(16, Math.ceil(bytes / 16) * 16), usage: u });
+    const mk = (label: string, bytes: number, u = usage) => {
+      if (!batch) return device.createBuffer({ label: `ogc ${label}`, size: Math.max(16, Math.ceil(bytes / 16) * 16), usage: u });
+      // A uniform's slots are its WGSL array's (16 B padded); a storage arena's are 256 B aligned (binding offsets).
+      const a = batch.batch.arena('detector', label, Math.max(16, Math.ceil(bytes / 16) * 16), u, label === "params" ? 16 : 256);
+      this.slotBytes.set(a.buffer, a.stride);
+      return a.buffer;
+    };
+    this.argsWords = OGC_ARGS_WORDS + (config.edgeStageCapacity ? 6 : 0);
     this.params = mk("params", 4 * OGC_PARAM_WORDS, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     this.topo = mk("topology", 4 * topology.words.length);
     if (config.redoRounds !== undefined && (!Number.isSafeInteger(config.redoRounds) || config.redoRounds < 1 || config.redoRounds > OGC_REDO_ROUNDS)) throw new Error(`OGC: redo rounds must be an integer from 1 to ${OGC_REDO_ROUNDS}`);
@@ -636,7 +665,8 @@ export class OgcContactDetector {
     this.contacts = mk("contacts", 16 * (contactVec4s + (this.hvCacheBase ? N * (1 + 8 * OGC_HV_CACHE) : 0)));
     if (this.contacts.size > device.limits.maxStorageBufferBindingSize) throw new Error("OGC: the contact buffer exceeds one storage binding");
     this.pairs = mk("dat pairs", 32 * config.pairCapacity);
-    this.counters = mk("counters", 4 * OGC_COUNTER_WORDS);
+    // Batched: each document's own indirect records follow its counters (the combine copies them there).
+    this.counters = mk("counters", 4 * (OGC_COUNTER_WORDS + (batch ? this.argsWords + 6 : 0)));
     this.args = mk("args", 4 * (OGC_ARGS_WORDS + (config.edgeStageCapacity ? 6 : 0)), GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     this.planesArgs = mk("planes args", 12, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     this.verifyArgs = mk("verify args", 12, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
@@ -908,14 +938,20 @@ export class OgcContactDetector {
    * constructor). Without inputs, `bind` attaches the solver's buffers later:
    * the solver itself is built around `solverBuffer`.
    */
-  static async create(device: GPUDevice, mesh: OgcMeshTopology, restPositions: Float32Array, config: OgcContactConfig, inputs?: OgcSolverInputs): Promise<OgcContactDetector> {
+  static async create(device: GPUDevice, mesh: OgcMeshTopology, restPositions: Float32Array, config: OgcContactConfig, inputs?: OgcSolverInputs, batch?: ClothBatchSlot): Promise<OgcContactDetector> {
     let scale = 1;
     for (const c of restPositions) scale = Math.max(scale, Math.abs(c));
-    const d = new OgcContactDetector(device, buildOgcTopology(mesh, restPositions), config, scale, restPositions);
+    if (batch && batch.batch.detectors[batch.slot]) throw new Error(`OGC: batch slot ${batch.slot} already holds a detector`);
+    // A batched detector's queue writes and readbacks land in its own slot of every arena; it compiles at bindBatched,
+    // once the solver's arenas (its inputs) exist.
+    const d = new OgcContactDetector(batch ? batch.batch.slotDevice(batch.slot, 'detector') : device, buildOgcTopology(mesh, restPositions), config, scale, restPositions, batch);
+    if (batch) { batch.batch.detectors[batch.slot] = d; return d; }
     await d.compile();
     if (inputs) d.bind(inputs);
     return d;
   }
+  /** Byte offset of the slot in the counters arena (0 unbatched): where a mirror copies the status word from. */
+  get countersOffset(): number { return this.batchSlot ? this.batchSlot.slot * this.slotBytes.get(this.counters)! : 0; }
 
   /** The buffer the solver kernel binds for ogcVertexBlockWGSL. */
   get solverBuffer(): GPUBuffer { return this.contacts; }
@@ -930,11 +966,12 @@ export class OgcContactDetector {
    * (newton.contactEnergyDifference) adds ogcContactEnergyDeltasOwnedLanes, the entries' energy changes formed from the
    * trial moves (the solver defines OGC_NEWTON_TRIALS, ogcXBase and ogcMove); 'absolute' (the default) leaves it out.
    */
-  solverContact(binding: number, newton = false, options: { energyDifference?: "absolute" | "move" } = {}): { wgsl: string; buffer: GPUBuffer; verifies: boolean } {
+  solverContact(binding: number, newton = false, options: { energyDifference?: "absolute" | "move" } = {}): { wgsl: string; buffer: GPUBuffer; verifies: boolean; slotBytes?: number; stateSlotBytes?: number } {
     const metric = newton && this.config.projectionMetric === "hvv" ? { metric: "nwVertexInv" } : {};
     const travel = newton && this.config.travelBound === "off" ? { travelBound: false } : {};
     const difference = options.energyDifference === undefined ? {} : { energyDifference: options.energyDifference };
-    return { wgsl: ogcVertexBlockWGSL({ group: 0, binding, newton, ...metric, ...travel, ...difference }), buffer: this.contacts, verifies: !OGC_LEAN && newton && this.verifies };
+    return { wgsl: ogcVertexBlockWGSL({ group: 0, binding, newton, ...metric, ...travel, ...difference }), buffer: this.contacts, verifies: !OGC_LEAN && newton && this.verifies,
+      ...(this.batchSlot ? { slotBytes: this.slotBytes.get(this.contacts)!, stateSlotBytes: this.slotBytes.get(this.contactState)! } : {}) };
   }
 
   /**
@@ -988,6 +1025,18 @@ export class OgcContactDetector {
   }
 
   private async compile() {
+    const specs = this.kernelSpecs();
+    await Promise.all(specs.map(async ([name, code, bindings, override]) => {
+      const module = this.device.createShaderModule({ label: `ogc ${name}`, code });
+      const pipeline = await this.device.createComputePipelineAsync({ label: `ogc ${name}`, layout: "auto", compute: { module, entryPoint: "main" } }).catch(async error => {
+        const info = await module.getCompilationInfo();
+        throw new Error(`ogc ${name}: ${info.messages.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join("\n") || String(error)}`);
+      });
+      this.kernels.set(name, { pipeline, bindings, override });
+    }));
+  }
+
+  private kernelSpecs(): [string, string, number[], Record<number, "positions">?][] {
     const specs: [string, string, number[], Record<number, "positions">?][] = [
       ["prep", OGC_PREP_WGSL, [0, 2, 3, 4, 5, 8, 9, 13, 14, 15, 17]],
       ["cell", OGC_CELL_WGSL, [0, 9]],
@@ -1086,25 +1135,139 @@ export class OgcContactDetector {
       specs.push(["witnessProbe",(this.config.conflictWitnessSolids ? ogcSolidWitnessProbeWGSL : ogcWitnessProbeWGSL)(loc,!!this.config.separationCulling),[0,4,8,9,10,14,...(loc.geometry?[25]:[5])]],
         ["witnessGate",OGC_WITNESS_GATE_WGSL,[9,10]]);
     }
-    await Promise.all(specs.map(async ([name, code, bindings, override]) => {
-      const module = this.device.createShaderModule({ label: `ogc ${name}`, code });
-      const pipeline = await this.device.createComputePipelineAsync({ label: `ogc ${name}`, layout: "auto", compute: { module, entryPoint: "main" } }).catch(async error => {
-        const info = await module.getCompilationInfo();
-        throw new Error(`ogc ${name}: ${info.messages.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join("\n") || String(error)}`);
-      });
-      this.kernels.set(name, { pipeline, bindings, override });
-    }));
+    return specs;
   }
 
-  /** Attach the solver's positions and step-start velocities (once, at setup). */
-  bind(inputs: OgcSolverInputs) {
+  /** Word (relative to the own copies at OGC_COUNTER_WORDS, and to the combined buffer) of an indirect kernel's record. */
+  private indirectWord(name: string): number | undefined {
+    if (name === "querySampleCached") return 21;
+    if (name === "edgeStageConsume" || name === "vertexStageConsume") return 27;
+    if (name === "edgeStageFallback" || name === "vertexStageFallback") return 30;
+    if (name === "planes" || name === "filterPlanes" || name === "filterRecords") return this.argsWords;
+    if (name === "verify") return this.argsWords + 3;
+    const k = ({ ...DISPATCH, ...LOC_DISPATCH } as Record<string, number>)[name];
+    return k === undefined ? undefined : 3 * k;
+  }
+
+  /**
+   * A batched detector's launch state, shared by the batch (built by its first member, after the solver's arenas
+   * exist): every kernel rewritten for the batch's slots (batch-wgsl.ts) and bound once over the arenas, the indirect
+   * kernels gated by their own records, and the combine that forms each indirect launch's counts.
+   */
+  async bindBatched(inputs: OgcSolverInputs, strides: { positions: number; state: number; newton: number }) {
+    const b = this.batchSlot!.batch, slot = this.batchSlot!.slot, d = this.device;
     if (this.inputs) throw new Error("OGC: the detector is already bound to a solver");
+    this.validateInputs(inputs);
+    this.inputs = inputs;
+    b.setSolverStrides(strides.positions, strides.state, strides.newton);
+    const res = (x: GPUBuffer | GPUBufferBinding): GPUBufferBinding => ("buffer" in x ? x : { buffer: x });
+    // A solver input as the whole arena from slot 0's view: its offset within the slot, to the arena's end.
+    const view = (x: GPUBuffer | GPUBufferBinding, stride: number): GPUBufferBinding => {
+      const r = res(x), offset = (r.offset ?? 0) - slot * stride;
+      if (offset < 0 || offset >= stride) throw new Error("OGC: a batched solver input lies outside its slot");
+      return { buffer: r.buffer, offset, size: r.buffer.size - offset };
+    };
+    const own = (x: GPUBuffer): GPUBufferBinding => ({ buffer: x });
+    const input = { positions: [view(inputs.positions, strides.positions), strides.positions] as const,
+      velocities: [view(inputs.velocities, strides.state), strides.state] as const,
+      stepStart: inputs.stepStart ? [view(inputs.stepStart, strides.state), strides.state] as const : undefined,
+      direction: inputs.direction ? [view(inputs.direction, strides.newton), strides.newton] as const : undefined,
+      target: inputs.target ? [view(inputs.target, strides.state), strides.state] as const : undefined,
+      control: inputs.control ? [view(inputs.control, strides.newton), strides.newton] as const : undefined };
+    const slots = (x: GPUBuffer) => this.slotBytes.get(x)!;
+    const all: Record<number, readonly [GPUBufferBinding, number] | undefined> = {
+      0: [own(this.params), slots(this.params)], 1: [own(this.topo), slots(this.topo)], 2: input.positions, 3: input.velocities, 4: [own(this.det), slots(this.det)], 5: [own(this.work), slots(this.work)],
+      6: [own(this.counts), slots(this.counts)], 7: [own(this.grid), slots(this.grid)], 8: [own(this.contacts), slots(this.contacts)], 9: [own(this.counters), slots(this.counters)],
+      10: [own(this.args), slots(this.args)], 11: [own(this.pairs), slots(this.pairs)], 12: [own(this.planesArgs), slots(this.planesArgs)],
+      13: input.stepStart ?? input.positions, 14: [own(this.pred), slots(this.pred)], 15: input.direction ?? input.positions, 16: [own(this.alpha), slots(this.alpha)],
+      17: input.target ?? input.positions, 18: [own(this.contactState), slots(this.contactState)], 19: input.control ?? [own(this.alpha), slots(this.alpha)],
+      20: [own(this.verifyArgs), slots(this.verifyArgs)],
+      24: this.locBuffer ? [own(this.locBuffer), slots(this.locBuffer)] : undefined, 25: this.geoBuffer ? [own(this.geoBuffer), slots(this.geoBuffer)] : undefined,
+    };
+    // arrayLength(&nwctl) (binding 19) as the unbatched binding has it: the control record, or the alpha placeholder.
+    const controlLength = Math.floor((inputs.control ? inputs.control.size ?? 48 : Math.max(16, Math.ceil((this.config.newton ? 4 * (this.N + 1) : 4) / 16) * 16)) / 16);
+    this.setLevelOn(inputs);
+    const CW = OGC_COUNTER_WORDS, AW = this.argsWords;
+    const specs = this.kernelSpecs();
+    // The intersection count's scans run direct: their ungated twins.
+    for (const name of ["scan1", "scan2", "scan3"]) { const sp = specs.find(x => x[0] === name); if (sp) specs.push([`direct:${name}`, sp[1], [...sp[2]]]); }
+    const key = JSON.stringify({ specs: specs.map(x => [x[0], x[1], x[2], x[3] ?? null]), slots: [...this.slotBytes.values()], strides, controlLength, AW, rounds: this.roundKernels,
+      N: this.N, T: this.T, E: this.E, bvh: this.bvhLayout ? { levels: this.bvhLayout.levels, fusedTop: this.bvhLayout.fusedTop, macro: this.bvhLayout.macroCache ?? null, pair: this.bvhLayout.pairGeometry ?? null } : null,
+      config: { ...this.config, body: this.config.body ?? null } });
+    this.batched = await b.share("detector", key, async (): Promise<OgcBatchShared> => {
+      const kernels = new Map<string, Kernel & { bindGroup: GPUBindGroup }>();
+      await Promise.all(specs.map(async ([name, source, bindingList, override]) => {
+        const bindings = [...bindingList];
+        let code = source;
+        const word = name.startsWith("direct:") ? undefined : this.indirectWord(name);
+        let ownExpr: string | undefined;
+        if (word !== undefined) {
+          // The kernel's own counts, from the copies the combine left after its counters.
+          let counters = /@binding\(\s*9\s*\)\s*var\s*<[^>]*>\s*(\w+)\s*:\s*array\s*<\s*atomic/.exec(code)?.[1];
+          if (!counters) {
+            if (/@binding\(\s*9\s*\)/.test(code)) throw new Error(`OGC batch: kernel ${name} binds 9 as something other than the atomic counters`);
+            counters = "ogcBatchCounters";
+            code += `\n@group(0) @binding(9) var<storage, read_write> ${counters}: array<atomic<u32>>;\n`;
+            bindings.push(9);
+          }
+          const at = (k: number) => `atomicLoad(&${counters}[${CW + word + k}u])`;
+          ownExpr = `vec3u(${at(0)}, ${at(1)}, ${at(2)})`;
+        }
+        const arenas: Record<string, { bytes: number; length?: number }> = {};
+        for (const i of bindings) if (!all[i]) throw new Error(`OGC batch: kernel ${name} binds ${i}, which a batched detector does not have`);
+        for (const i of bindings) {
+          if (i === 0) continue;
+          const [, stride] = override?.[i] === "positions" ? all[2]! : all[i]!;
+          arenas[i] = { bytes: stride, ...(i === 19 ? { length: controlLength } : {}) };
+        }
+        const batched = clothBatchWGSL(code, { capacity: CLOTH_BATCH_SLOTS, docBinding: BATCH_DOC_BINDING, uniforms: bindings.includes(0) ? { 0: 4 * OGC_PARAM_WORDS } : {}, arenas, ...(ownExpr ? { indirect: { main: ownExpr } } : {}) });
+        const module = d.createShaderModule({ label: `ogc batch ${name}`, code: batched });
+        const pipeline = await d.createComputePipelineAsync({ label: `ogc ${name.replace(/^direct:/, '')}`, layout: "auto", compute: { module, entryPoint: "main" } }).catch(async error => {
+          const info = await module.getCompilationInfo();
+          throw new Error(`ogc batch ${name}: ${info.messages.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join("\n") || String(error)}`);
+        });
+        const entries: GPUBindGroupEntry[] = bindings.map(i => ({ binding: i, resource: override?.[i] === "positions" ? all[2]![0] : all[i]![0] }));
+        entries.push({ binding: BATCH_DOC_BINDING, resource: { buffer: b.docUniform } });
+        const bindGroup = d.createBindGroup({ label: `ogc batch ${name}`, layout: pipeline.getBindGroupLayout(0), entries });
+        // A kernel binding an indirect record writable may have written it: the next indirect launch combines first.
+        const writesArgs = [10, 12, 20].some(i => new RegExp(`@binding\\(\\s*${i}\\s*\\)\\s*var\\s*<\\s*storage\\s*,\\s*read_write`).test(code));
+        kernels.set(name, { pipeline, bindings, ...(override ? { override } : {}), bindGroup, writesArgs });
+      }));
+      const combined = b.sharedBuffer("detector", "combined args", 4 * (AW + 6), GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC);
+      const code = clothBatchCombineWGSL([{ words: slots(this.args) / 4, first: 0, records: AW / 3 }, { words: slots(this.planesArgs) / 4, first: 0, records: 1 }, { words: slots(this.verifyArgs) / 4, first: 0, records: 1 }],
+        { strideWords: slots(this.counters) / 4, word: CW, atomic: true });
+      const cm = d.createShaderModule({ label: "ogc batch combine", code });
+      const pipeline = await d.createComputePipelineAsync({ label: "ogc combine", layout: "auto", compute: { module: cm, entryPoint: "main" } });
+      const group = d.createBindGroup({ label: "ogc batch combine", layout: pipeline.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: this.args } }, { binding: 1, resource: { buffer: this.planesArgs } }, { binding: 2, resource: { buffer: this.verifyArgs } },
+        { binding: 3, resource: { buffer: combined } }, { binding: 4, resource: { buffer: this.counters } }, { binding: 5, resource: { buffer: b.docUniform } }] });
+      const shared: OgcBatchShared = { kernels, combine: { pipeline, group, combined }, dirty: true };
+      b.maskListeners.add(() => { shared.dirty = true; });
+      return shared;
+    });
+  }
+  /** Mark the batch's combined records stale (a membership change, a CPU write of a record). */
+  markBatchDirty(): void { if (this.batched) this.batched.dirty = true; }
+
+  /** Attach the solver's positions and step-start velocities (once, at setup). */
+  private validateInputs(inputs: OgcSolverInputs) {
     if (this.config.newton && !inputs.direction) throw new Error("OGC: a newton detector needs the solver's direction buffer");
     if (!this.config.newton && inputs.direction) throw new Error("OGC: a direction is bound only with the newton config");
     if (!this.config.newton && inputs.control) throw new Error("OGC: a Newton control record is bound only with the newton config");
     if (this.prediction === "guess" && !inputs.stepStart) throw new Error('OGC: prediction "guess" needs the solver\'s stepStart (x_t) with the guess in positions');
     if (this.prediction === "target" && !(inputs.stepStart && inputs.target)) throw new Error('OGC: prediction "target" needs the solver\'s stepStart (x_t) and its inertial target y');
     if (this.prediction !== "target" && inputs.target) throw new Error('OGC: a target is bound only with prediction "target"');
+  }
+  private setLevelOn(inputs: OgcSolverInputs) {
+    // Levelled re-detection: with the solver's control, for planar predicted DAT (held or isotropic rounds predict 0).
+    const levelOn = !!inputs.control && this.paramWords[OGC_PARAM.mode] === OGC_TRUNCATION.planar && this.paramWords[OGC_PARAM.predict] !== 0;
+    this.paramWords[OGC_PARAM.levelOn] = levelOn ? 1 : 0;
+    this.device.queue.writeBuffer(this.params, 4 * OGC_PARAM.levelOn, new Uint32Array([this.paramWords[OGC_PARAM.levelOn]!]));
+  }
+  bind(inputs: OgcSolverInputs) {
+    if (this.batchSlot) throw new Error("OGC: a batched detector binds its solver with bindBatched");
+    if (this.inputs) throw new Error("OGC: the detector is already bound to a solver");
+    this.validateInputs(inputs);
     this.inputs = inputs;
     const res = (b: GPUBuffer | GPUBufferBinding): GPUBufferBinding => ("buffer" in b ? b : { buffer: b });
     const all: Record<number, GPUBufferBinding> = {
@@ -1114,10 +1277,7 @@ export class OgcContactDetector {
       15: res(inputs.direction ?? inputs.positions), 16: res(this.alpha), 17: res(inputs.target ?? inputs.positions),
       18: res(this.contactState), 19: res(inputs.control ?? this.alpha), 20: res(this.verifyArgs),
     };
-    // Levelled re-detection: with the solver's control, for planar predicted DAT (held or isotropic rounds predict 0).
-    const levelOn = !!inputs.control && this.paramWords[OGC_PARAM.mode] === OGC_TRUNCATION.planar && this.paramWords[OGC_PARAM.predict] !== 0;
-    this.paramWords[OGC_PARAM.levelOn] = levelOn ? 1 : 0;
-    this.device.queue.writeBuffer(this.params, 4 * OGC_PARAM.levelOn, new Uint32Array([this.paramWords[OGC_PARAM.levelOn]!]));
+    this.setLevelOn(inputs);
     if (this.locBuffer) all[24] = res(this.locBuffer);
     if (this.geoBuffer) all[25] = res(this.geoBuffer);
     for (const [name, k] of this.kernels) {
@@ -1135,10 +1295,47 @@ export class OgcContactDetector {
   }
 
   private run(pass: GPUComputePassEncoder, name: string, workgroups: number) {
+    if (this.batched) return this.runBatched(pass, name, workgroups);
     const k = this.kernel(name);
     pass.setPipeline(k.pipeline); pass.setBindGroup(0, k.bindGroup); pass.dispatchWorkgroups(workgroups);
   }
+  /** A batched launch: direct with the batch's slots in z, or indirect from the combined records (formed first when a
+   * record was written since the last combine); each document's workgroups gate on its own record. */
+  private runBatched(pass: GPUComputePassEncoder, name: string, workgroups?: number) {
+    const B = this.batched!, k = B.kernels.get(name), slots = this.batchSlot!.batch.slots;
+    if (!k) throw new Error(`OGC batch: no kernel ${name}`);
+    if (!slots) return;
+    if (workgroups === undefined) {
+      const word = this.indirectWord(name);
+      if (word === undefined) throw new Error(`OGC batch: ${name} has no indirect record`);
+      if (B.dirty) { pass.setPipeline(B.combine.pipeline); pass.setBindGroup(0, B.combine.group); pass.dispatchWorkgroups(1); B.dirty = false; }
+      pass.setPipeline(k.pipeline); pass.setBindGroup(0, k.bindGroup); pass.dispatchWorkgroupsIndirect(B.combine.combined, 4 * word);
+    } else {
+      if (workgroups <= 0) return;
+      pass.setPipeline(k.pipeline); pass.setBindGroup(0, k.bindGroup); pass.dispatchWorkgroups(workgroups, 1, slots);
+    }
+    if (k.writesArgs) B.dirty = true;
+  }
+  /** Encode the frame begin of every active document of `batch` (one launch serves them all). */
+  static encodeBatchFrameBegin(batch: ClothBatch, pass: GPUComputePassEncoder) {
+    const cohort = batch.activeSlots.map(s => batch.detectors[s] as OgcContactDetector);
+    if (!cohort.length) return;
+    for (const d of cohort) if (d.bodyField && !d.posesPending) throw new Error("OGC: a frame with a moving solid needs its poses (setBodyPoses) before it begins");
+    if (cohort.some(d => !!d.bodyField !== !!cohort[0]!.bodyField)) throw new Error("OGC: batched detectors must agree on a moving solid");
+    for (const d of cohort) d.posesPending = false;
+    // Membership may have changed since the last frame: the next indirect launch combines afresh.
+    cohort[0]!.markBatchDirty();
+    cohort[0]!.run(pass, "frameBegin", 1);
+  }
   private runIndirect(pass: GPUComputePassEncoder, name: RoundKernel) {
+    if (this.batched) {
+      // The direct round kernels keep their direct counts (the same for every document of the batch).
+      if (name === 'pairGeometryBounds') return this.run(pass, name, Math.ceil(this.N / WG));
+      if (name === 'macroBounds') return this.run(pass, name, Math.ceil(this.bvhLayout!.macroCache!.vertices / WG));
+      if (name === 'witnessProbe' || name === 'witnessGate' || name === 'edgeStageReset' || name === 'edgeStageArgs' || name === 'bvhTop') return this.run(pass, name, 1);
+      if (name.startsWith('bvh')) return this.run(pass, name, Math.ceil(this.bvhLayout!.levels[Number(name.slice(3))]!.count / WG));
+      return this.runBatched(pass, name);
+    }
     if(name==='querySampleCached'){const k=this.kernel(name);pass.setPipeline(k.pipeline);pass.setBindGroup(0,k.bindGroup);pass.dispatchWorkgroupsIndirect(this.args,84);return;}
     if(name==='pairGeometryBounds'){this.run(pass,name,Math.ceil(this.N/WG));return;}
     if(name==='macroBounds'){this.run(pass,name,Math.ceil(this.bvhLayout!.macroCache!.vertices/WG));return;}
@@ -1156,6 +1353,7 @@ export class OgcContactDetector {
 
   /** Reset the per-frame statistics (status and peaks persist). */
   encodeFrameBegin(pass: GPUComputePassEncoder) {
+    if (this.batchSlot) throw new Error("OGC: a batched detector's frame begins with its batch (OgcContactDetector.encodeBatchFrameBegin)");
     if (this.bodyField && !this.posesPending) throw new Error("OGC: a frame with a moving solid needs its poses (setBodyPoses) before it begins");
     this.posesPending = false;
     this.run(pass, "frameBegin", 1);
@@ -1196,6 +1394,7 @@ export class OgcContactDetector {
   /** The truncation's two kernels, one at a time (profiling only). */
   encodeTruncateKernel(pass: GPUComputePassEncoder, name: "planes" | "apply") {
     if (name === "apply") { this.run(pass, "apply", Math.ceil(this.N / WG)); return; }
+    if (this.batched) return this.runBatched(pass, "planes");
     const k = this.kernel("planes");
     pass.setPipeline(k.pipeline); pass.setBindGroup(0, k.bindGroup); pass.dispatchWorkgroupsIndirect(this.planesArgs, 0);
   }
@@ -1209,6 +1408,7 @@ export class OgcContactDetector {
   encodeDecide(pass: GPUComputePassEncoder) { this.run(pass, "decide", 1); }
   /** Truncate the accumulated displacement x - x_det of every vertex: division planes (indirect), then apply. */
   encodeTruncate(pass: GPUComputePassEncoder) {
+    if (this.batched) { this.runBatched(pass, "planes"); this.run(pass, "apply", Math.ceil(this.N / WG)); return; }
     const k = this.kernel("planes");
     pass.setPipeline(k.pipeline); pass.setBindGroup(0, k.bindGroup); pass.dispatchWorkgroupsIndirect(this.planesArgs, 0);
     this.run(pass, "apply", Math.ceil(this.N / WG));
@@ -1229,6 +1429,7 @@ export class OgcContactDetector {
     this.run(pass, "filterBegin", 1);
     for (const name of ["filterPlanes", "filterAlloc", "filterRecords"] as const) {
       if (name === "filterAlloc") { this.run(pass, name, Math.ceil(this.N / 256)); continue; }
+      if (this.batched) { this.runBatched(pass, name); continue; }
       const k = this.kernel(name);
       pass.setPipeline(k.pipeline); pass.setBindGroup(0, k.bindGroup); pass.dispatchWorkgroupsIndirect(this.planesArgs, 0);
     }
@@ -1254,6 +1455,7 @@ export class OgcContactDetector {
    */
   encodeVerify(pass: GPUComputePassEncoder, last = false) {
     this.run(pass, last ? "verifyArgsLast" : "verifyArgs", 1);
+    if (this.batched) { this.runBatched(pass, "verify"); return; }
     const k = this.kernel("verify");
     pass.setPipeline(k.pipeline); pass.setBindGroup(0, k.bindGroup); pass.dispatchWorkgroupsIndirect(this.verifyArgs, 0);
   }
@@ -1266,7 +1468,8 @@ export class OgcContactDetector {
   encodeIntersectionCount(pass: GPUComputePassEncoder) {
     const H = this.config.bucketCount, B1 = Math.ceil(H / 1024), B2 = Math.ceil(B1 / 1024), wgT = Math.ceil(this.T / WG);
     this.run(pass, "xCount", Math.max(1, wgT));
-    this.run(pass, "scan1", B1); this.run(pass, "scan2", B2); this.run(pass, "scan3", 1);
+    const scan = this.batched ? "direct:scan" : "scan";
+    this.run(pass, `${scan}1`, B1); this.run(pass, `${scan}2`, B2); this.run(pass, `${scan}3`, 1);
     this.run(pass, "xInsert", Math.max(1, wgT)); this.run(pass, "xTest", Math.max(1, wgT));
   }
 
@@ -1276,8 +1479,13 @@ export class OgcContactDetector {
    * lattice of four points per cell along the longest edge, every face), in their own submission.
    */
   async countIntersections(): Promise<{ intersections: number; solidIntersections: number; solidHit?: { face: number; body: boolean; phi: number } }> {
-    const enc = this.device.createCommandEncoder(), pass = enc.beginComputePass();
+    const enc = this.device.createCommandEncoder();
+    // Batched: this document's slot alone (its batch-mates' grids and counters are left as they are).
+    const b = this.batchSlot;
+    if (b) b.batch.encodeMask(enc, [b.slot]);
+    const pass = enc.beginComputePass();
     this.encodeIntersectionCount(pass); pass.end();
+    if (b) b.batch.encodeMask(enc, undefined);
     this.device.queue.submit([enc.finish()]);
     const c = await this.readCounters();
     const u = new Uint32Array(await this.readBuffer(this.counters, 4 * OGC_COUNTER.solidHitFace, 8)), w = u[0]!;
@@ -1466,6 +1674,8 @@ export class OgcContactDetector {
   }
 
   destroy() {
+    // A batched detector's buffers are the batch's (ClothBatch.release frees its slot).
+    if (this.batchSlot) return;
     for (const buffer of [this.params, this.topo, this.det, this.pred, this.work, this.counts, this.grid, this.contacts, this.pairs, this.counters, this.args, this.planesArgs, this.verifyArgs, this.alpha, this.contactState]) buffer.destroy();
     this.locBuffer?.destroy(); this.geoBuffer?.destroy();
   }

@@ -1,3 +1,4 @@
+import type { ClothBatchSlot } from './batch';
 import type { OgcCandidateCacheOptions } from './contact/candidate-cache-wgsl';
 /**
  * Scene contact for the cloth system: lane C2's OGC detector attached to each
@@ -230,7 +231,7 @@ function meshOf(model: ClothSolverModel, origin: ClothVector): { mesh: OgcMeshTo
  * the field.
  */
 export async function createClothSceneContact(device: GPUDevice, model: ClothSolverModel, document: ClothDocument, origin: ClothVector,
-  field: ClothSolidField, dt_s: number, gravity_m_s2: readonly [number, number, number], bodyField?: ClothSolidField, newton = false, locality?: string, candidateCache?: OgcCandidateCacheOptions, separationCulling?: boolean, broadphase?: "grid" | "bvh", bvhLeafSize?: number, uniqueEdgePairs?: boolean, bvhEdgePruning?: boolean, edgeStageCapacity?: number, edgeStageWorkgroupSize?: 32 | 64 | 128 | 256, edgeStageBlockSize?: 1 | 4 | 16, edgeStagePacket?: boolean, conflictWitnesses?: boolean, vertexStage?: boolean, vertexStagePacket?: boolean, conflictWitnessSolids?: boolean, contactEntryCapacity?: number, mandatoryRedoCap?: number, macroCacheCapacity?: number, macroSpecialize?: boolean, bvhVerify?: boolean, macroWholeStep?: boolean, macroSampleGeometry?: boolean, datPathEarlyExit?: boolean, pairGeometryBuckets?: number, pairDecisions?: boolean, prediction: 'target' | 'guess' | 'none' = 'target', failSafeMemory?: number): Promise<OgcContactDetector> {
+  field: ClothSolidField, dt_s: number, gravity_m_s2: readonly [number, number, number], bodyField?: ClothSolidField, newton = false, locality?: string, candidateCache?: OgcCandidateCacheOptions, separationCulling?: boolean, broadphase?: "grid" | "bvh", bvhLeafSize?: number, uniqueEdgePairs?: boolean, bvhEdgePruning?: boolean, edgeStageCapacity?: number, edgeStageWorkgroupSize?: 32 | 64 | 128 | 256, edgeStageBlockSize?: 1 | 4 | 16, edgeStagePacket?: boolean, conflictWitnesses?: boolean, vertexStage?: boolean, vertexStagePacket?: boolean, conflictWitnessSolids?: boolean, contactEntryCapacity?: number, mandatoryRedoCap?: number, macroCacheCapacity?: number, macroSpecialize?: boolean, bvhVerify?: boolean, macroWholeStep?: boolean, macroSampleGeometry?: boolean, datPathEarlyExit?: boolean, pairGeometryBuckets?: number, pairDecisions?: boolean, prediction: 'target' | 'guess' | 'none' = 'target', failSafeMemory?: number, batch?: ClothBatchSlot): Promise<OgcContactDetector> {
   const r = clothContactRadius(document), { mesh, rest } = meshOf(model, origin), C = CLOTH_SCENE_CONTACT;
   const { vertexCount: N, faceCount: T, edgeCount: E } = model.topology;
   const edge = buildOgcTopology(mesh, rest).layout.maxEdgeLength;
@@ -257,5 +258,6 @@ export async function createClothSceneContact(device: GPUDevice, model: ClothSol
     ...(bodyField ? { body: { capacityWords: bodyField.words.length, sampleCapacity: sampleCapacity(bodyField, r, edge),
       poseCapacity: CLOTH_BODY_POSES_PER_FRAME } } : {}),
   };
-  return OgcContactDetector.create(device, mesh, rest, config);
+  // Batched: the detector's buffers are its slot of the batch's; it compiles when bound (bindBatched).
+  return OgcContactDetector.create(device, mesh, rest, config, undefined, batch);
 }
