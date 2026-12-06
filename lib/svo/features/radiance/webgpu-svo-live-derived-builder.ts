@@ -136,6 +136,13 @@ export const LIVE_SVO_DERIVED_BUDGET = Object.freeze({
    * farthest step (`distanceCells`, in floor texels) over a page's interior.
    */
   feedbackReachPages: Math.ceil(54 / SVO_NODE_MIP_LAYOUT.interiorSize),
+  /**
+   * `stampWindows`: 256 workgroups of 64, grid-striding every stamped page's
+   * neighbourhood, so a frame's stamps run side by side rather than one
+   * (2 * reach + 1)^3 sweep a thread.
+   */
+  stampWorkgroups: 256,
+  stampThreads: 256 * 64,
 } as const);
 
 /**
@@ -493,7 +500,17 @@ export const LIVE_SVO_DERIVED_QUEUE = Object.freeze({
   marginWord: 20,
   /** Latest rotation any page's feedback window ends at: no rotation starts once none could select a page. */
   windowCycleWord: 21,
+  /** Floor pages built since the last frame opened whose neighbourhoods `stampWindows` owes a window. */
+  stampCountWord: 22,
   stateWords: 32,
+  /**
+   * The stamp list follows the state words: page xyz and a spare word per
+   * stamp, a frame's allowance deep. The rings' headers follow it.
+   */
+  stampListWord: 32,
+  stampWords: 4,
+  stampCapacity: LIVE_SVO_DERIVED_BUDGET.pagesPerFrame,
+  ringsWord: 32 + LIVE_SVO_DERIVED_BUDGET.pagesPerFrame * 4,
   ringHeaderWords: 4,
   ringTailWord: 0,
   ringHeadWord: 1,
@@ -554,7 +571,8 @@ const Q_CLOCK:u32=${QUEUE.clockWord}u;const Q_CYCLE:u32=${QUEUE.cycleWord}u;cons
 const Q_JOURNAL_CURSOR:u32=${QUEUE.journalCursorWord}u;const Q_SETTLED:u32=${QUEUE.settledWord}u;const Q_REVISION:u32=${QUEUE.revisionWord}u;const Q_SWEEP_RING:u32=${QUEUE.sweepRingWord}u;
 const Q_SWEEP_REMAINING:u32=${QUEUE.sweepRemainingWord}u;const Q_ALLOWANCE:u32=${QUEUE.allowanceWord}u;const Q_FIRE:u32=${QUEUE.fireWord}u;const Q_WINDOW_CLOCK:u32=${QUEUE.windowClockWord}u;
 const Q_GLOBAL_CLOCK:u32=${QUEUE.globalClockWord}u;const Q_GLOBAL_CYCLE:u32=${QUEUE.globalCycleWord}u;const Q_OVERFLOW:u32=${QUEUE.overflowWord}u;const Q_BUILT:u32=${QUEUE.builtWord}u;
-const Q_GENERATION:u32=${QUEUE.generationWord}u;const Q_FRAME_FLAGS:u32=${QUEUE.frameFlagsWord}u;const Q_LAPPED:u32=${QUEUE.lappedWord}u;const Q_FIRE_CLOCK:u32=${QUEUE.fireClockWord}u;const Q_MARGIN:u32=${QUEUE.marginWord}u;const Q_WINDOW_CYCLE:u32=${QUEUE.windowCycleWord}u;const Q_RINGS:u32=${QUEUE.stateWords}u;const RING_WORDS:u32=${QUEUE.ringHeaderWords}u;
+const Q_GENERATION:u32=${QUEUE.generationWord}u;const Q_FRAME_FLAGS:u32=${QUEUE.frameFlagsWord}u;const Q_LAPPED:u32=${QUEUE.lappedWord}u;const Q_FIRE_CLOCK:u32=${QUEUE.fireClockWord}u;const Q_MARGIN:u32=${QUEUE.marginWord}u;const Q_WINDOW_CYCLE:u32=${QUEUE.windowCycleWord}u;const Q_RINGS:u32=${QUEUE.ringsWord}u;
+const Q_STAMP_COUNT:u32=${QUEUE.stampCountWord}u;const Q_STAMPS:u32=${QUEUE.stampListWord}u;const STAMP_WORDS:u32=${QUEUE.stampWords}u;const STAMP_CAPACITY:u32=${QUEUE.stampCapacity}u;const STAMP_THREADS:u32=${LIVE_SVO_DERIVED_BUDGET.stampThreads}u;const RING_WORDS:u32=${QUEUE.ringHeaderWords}u;
 const SLOT_WORDS:u32=${QUEUE.slotWords}u;const QUEUED:u32=${QUEUE.queuedFlag}u;const WINDOW:u32=${QUEUE.windowFlag}u;
 const SEED_RING:u32=${QUEUE.seedRing}u;const ANCESTOR_RING:u32=${QUEUE.ancestorRing}u;
 const MODE_ALL_LEAVES:u32=${QUEUE.allLeavesMode}u;const MODE_JOURNAL:u32=${QUEUE.journalMode}u;
@@ -632,15 +650,38 @@ ${COARSE_LEAF_PAGES === "extent" ? /* wgsl */ ` let cellMaximum=(brickOrigin+vec
 // A rebuilt floor page changes what every page within one gather's reach
 // receives, and nothing farther in the first bounce. Each of those pages keeps
 // its own window, so feedback runs over the neighbourhood of the edit and stops.
-fn stampWindows(page:vec3u){
+// \`resolve\` only lists the page: the neighbourhood is (2 * reach + 1)^3 pages,
+// and swept by the thread that built the page it held a round's resolve for
+// milliseconds after an edit. The windows are read by nothing before the next
+// frame's \`selectFeedback\`, so \`stampWindows\` opens them at the head of that
+// frame, every listed page's neighbourhood at once. The frame-wide latest
+// window is raised here, as before, for \`prepareFrame\` to read.
+fn listStamp(page:vec3u){
  let clockEnd=atomicLoad(&queue[Q_CLOCK])+params.limits.z;let cycleEnd=atomicLoad(&queue[Q_CYCLE])+params.limits.w;
  atomicMax(&queue[Q_WINDOW_CLOCK],clockEnd);atomicMax(&queue[Q_WINDOW_CYCLE],cycleEnd);
- let reach=vec3u(params.frame.w);let lowest=max(page,reach)-reach;let highest=page+reach;let floorLevel=params.domain.z;
- for(var z=lowest.z;z<=highest.z;z+=1u){for(var y=lowest.y;y<=highest.y;y+=1u){for(var x=lowest.x;x<=highest.x;x+=1u){
-  let neighbour=vec3u(x,y,z);let slot=tableSlot(floorLevel,neighbour);if(slot==INVALID||slot>=params.limits.y){continue;}
+ let index=atomicAdd(&queue[Q_STAMP_COUNT],1u);
+ // More stamps than a frame can build — rounds run with no frame between them.
+ // Open the window everywhere instead: a superset of the windows the stamps
+ // would have opened, never fewer.
+ if(index>=STAMP_CAPACITY){atomicMax(&queue[Q_GLOBAL_CLOCK],clockEnd);atomicMax(&queue[Q_GLOBAL_CYCLE],cycleEnd);return;}
+ let entry=Q_STAMPS+index*STAMP_WORDS;atomicStore(&queue[entry],page.x);atomicStore(&queue[entry+1u],page.y);atomicStore(&queue[entry+2u],page.z);
+}
+// First dispatch of a lighting frame: every floor slot within reach of a page
+// the last frame listed takes that frame's window. One thread a (page,
+// neighbour) pair; the clock and rotation have not moved since the stamps were
+// listed, so each window ends where the listing frame's would have.
+@compute @workgroup_size(64) fn stampWindows(@builtin(global_invocation_id) gid:vec3u){
+ let count=min(atomicLoad(&queue[Q_STAMP_COUNT]),STAMP_CAPACITY);if(count==0u){return;}
+ let clockEnd=atomicLoad(&queue[Q_CLOCK])+params.limits.z;let cycleEnd=atomicLoad(&queue[Q_CYCLE])+params.limits.w;
+ let reach=params.frame.w;let side=2u*reach+1u;let cube=side*side*side;let floorLevel=params.domain.z;
+ for(var item=gid.x;item<count*cube;item+=STAMP_THREADS){
+  let entry=Q_STAMPS+(item/cube)*STAMP_WORDS;let page=vec3u(atomicLoad(&queue[entry]),atomicLoad(&queue[entry+1u]),atomicLoad(&queue[entry+2u]));
+  let offset=item%cube;let reached=page+vec3u(offset%side,(offset/side)%side,offset/(side*side));
+  if(any(reached<vec3u(reach))){continue;}
+  let neighbour=reached-vec3u(reach);let slot=tableSlot(floorLevel,neighbour);if(slot==INVALID||slot>=params.limits.y){continue;}
   let base=slot*SLOT_WORDS;
-  atomicStore(&slots[base+${QUEUE.slotLevelWord}u],floorLevel+1u);atomicStore(&slots[base+${QUEUE.slotPageWord}u],x);atomicStore(&slots[base+${QUEUE.slotPageWord + 1}u],y);atomicStore(&slots[base+${QUEUE.slotPageWord + 2}u],z);
-  atomicMax(&slots[base+${QUEUE.slotWindowClockWord}u],clockEnd);atomicMax(&slots[base+${QUEUE.slotWindowCycleWord}u],cycleEnd);}}}
+  atomicStore(&slots[base+${QUEUE.slotLevelWord}u],floorLevel+1u);atomicStore(&slots[base+${QUEUE.slotPageWord}u],neighbour.x);atomicStore(&slots[base+${QUEUE.slotPageWord + 1}u],neighbour.y);atomicStore(&slots[base+${QUEUE.slotPageWord + 2}u],neighbour.z);
+  atomicMax(&slots[base+${QUEUE.slotWindowClockWord}u],clockEnd);atomicMax(&slots[base+${QUEUE.slotWindowCycleWord}u],cycleEnd);}
 }
 fn writeRecord(record:u32,slot:u32,level:u32,page:vec3u){batch[record]=slot;
  // One layout at every level now: slot, page coordinate, eight children.
@@ -666,6 +707,8 @@ fn writeRecord(record:u32,slot:u32,level:u32,page:vec3u){batch[record]=slot;
 // still landing, the allowance — and decides whether a feedback rotation starts.
 @compute @workgroup_size(1) fn prepareFrame(){
  let clock=atomicLoad(&queue[Q_CLOCK])+1u;atomicStore(&queue[Q_CLOCK],clock);
+ // \`stampWindows\` has just opened the last frame's windows.
+ atomicStore(&queue[Q_STAMP_COUNT],0u);
  let generation=generationState[params.source.y];atomicStore(&queue[Q_GENERATION],generation);
  let flags=params.frame.z;atomicStore(&queue[Q_FRAME_FLAGS],flags);
  let requested=source[params.scene.x];let settled=requested==source[params.scene.y];
@@ -779,7 +822,7 @@ fn writeRecord(record:u32,slot:u32,level:u32,page:vec3u){batch[record]=slot;
  // The seed ring, because it may be a new page nothing else will light first.
  if(tableSlot(keyLevel-1u,page)!=slot){return;}
  if(keyLevel-1u!=level){enqueue(slot,keyLevel-1u,page,SEED_RING,flags&(QUEUED|WINDOW));return;}
- if(level==params.domain.z&&(flags&WINDOW)!=0u&&(atomicLoad(&queue[Q_FRAME_FLAGS])&GLOBAL_WINDOW)==0u){stampWindows(page);}
+ if(level==params.domain.z&&(flags&WINDOW)!=0u&&(atomicLoad(&queue[Q_FRAME_FLAGS])&GLOBAL_WINDOW)==0u){listStamp(page);}
  if(level+1u<params.domain.y){
   let parent=page>>vec3u(1u);let parentSlot=tableSlot(level+1u,parent);
   if(parentSlot!=INVALID&&parentSlot<params.limits.y){enqueue(parentSlot,level+1u,parent,ANCESTOR_RING,select(QUEUED,QUEUED|WINDOW,level+1u==params.domain.z));}}
@@ -1920,6 +1963,7 @@ interface LiveSvoDerivedPlannerPipelineState {
   stepSources: readonly GPUBindGroup[];
   prepareRound: LiveSvoDerivedStage;
   resolve: LiveSvoDerivedStage;
+  stampWindows: LiveSvoDerivedStage;
 }
 
 /**
@@ -1987,7 +2031,7 @@ export class WebGpuLiveSvoDerivedWorklistPlanner {
     // rings back to back. A record is one slot, so the whole queue is a few
     // megabytes where the per-level worklists it replaces were 48 B a page.
     const sectionOffsetWords: number[] = [];
-    let queueWords = QUEUE.stateWords + QUEUE.ringHeaderWords * 2 * levelCount;
+    let queueWords = QUEUE.ringsWord + QUEUE.ringHeaderWords * 2 * levelCount;
     this.queueHeaderBytes = queueWords * 4;
     for (const capacity of capacities) { sectionOffsetWords.push(queueWords); queueWords += capacity * 2; }
     const batchCapacity = Math.min(LIVE_SVO_DERIVED_BUDGET.pagesPerFrame, Math.max(...capacities));
@@ -2084,8 +2128,8 @@ export class WebGpuLiveSvoDerivedWorklistPlanner {
     const plannerModule = device.createShaderModule({ label: `${label} shader`, code: liveSvoDerivedWorklistWGSL });
     const entry = (entryPoint: string) => device.createComputePipelineAsync({ label: `${label} ${entryPoint} pipeline`, layout: "auto",
       compute: { module: plannerModule, entryPoint } });
-    const [prepareFramePipeline, selectFeedbackPipeline, populatePipeline, prepareRoundPipeline, resolvePipeline] = await Promise.all([
-      entry("prepareFrame"), entry("selectFeedback"), entry("populate"), entry("prepareRound"), entry("resolve"),
+    const [prepareFramePipeline, selectFeedbackPipeline, populatePipeline, prepareRoundPipeline, resolvePipeline, stampWindowsPipeline] = await Promise.all([
+      entry("prepareFrame"), entry("selectFeedback"), entry("populate"), entry("prepareRound"), entry("resolve"), entry("stampWindows"),
     ]);
     if (this.destroyed) throw new Error("Live SVO derived worklist planner was destroyed during pipeline initialization");
     // A pipeline's automatic layout holds only the bindings its entry point
@@ -2123,6 +2167,8 @@ export class WebGpuLiveSvoDerivedWorklistPlanner {
         layout: prepareRoundPipeline.getBindGroupLayout(0), entries: [queue, params(this.frameParams.dirty), batch] }) },
       resolve: { pipeline: resolvePipeline, bindGroup: device.createBindGroup({
         layout: resolvePipeline.getBindGroupLayout(0), entries: [control, topology, pageTable, slots, queue, params(this.frameParams.dirty), batch] }) },
+      stampWindows: { pipeline: stampWindowsPipeline, bindGroup: device.createBindGroup({
+        layout: stampWindowsPipeline.getBindGroupLayout(0), entries: [pageTable, slots, queue, params(this.frameParams.dirty)] }) },
     };
   }
 
@@ -2137,15 +2183,17 @@ export class WebGpuLiveSvoDerivedWorklistPlanner {
   }
 
   /**
-   * Open a lighting frame: latch its state, start a feedback rotation if one is
-   * due, and queue the pages whose voxels changed. `stepSources` adds the
-   * lists a solver step has just rewritten.
+   * Open a lighting frame: open the feedback windows the last frame's floor
+   * builds owe, latch its state, start a feedback rotation if one is due, and
+   * queue the pages whose voxels changed. `stepSources` adds the lists a
+   * solver step has just rewritten.
    */
   encodeFrame(pass: GPUComputePassEncoder, mode: LiveSvoDerivedFrameMode, stepSources: boolean): void {
     if (this.destroyed) return;
     const state = this.pipelineState;
     if (!state) throw new Error("Live SVO derived worklist planner pipelines are not initialized");
     const groups = LIVE_SVO_DERIVED_BUDGET.plannerWorkgroups;
+    pass.setPipeline(state.stampWindows.pipeline); pass.setBindGroup(0, state.stampWindows.bindGroup); pass.dispatchWorkgroups(LIVE_SVO_DERIVED_BUDGET.stampWorkgroups);
     pass.setPipeline(state.prepareFramePipeline); pass.setBindGroup(0, state.prepareFrame[mode]); pass.dispatchWorkgroups(1);
     pass.setPipeline(state.selectFeedback.pipeline); pass.setBindGroup(0, state.selectFeedback.bindGroup); pass.dispatchWorkgroups(groups);
     pass.setPipeline(state.populatePipeline);
