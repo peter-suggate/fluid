@@ -400,7 +400,6 @@ export class SimulationController {
         tool.begin(label);
         return publishSolidPatches(tool, base, patches);
       },
-      applyRuntimeControl: patch => this.applyRuntimeControl(patch, paneId),
       fluid: () => this.runtime(paneId).interactionFluid,
       revert: () => { this.revertScene(paneId); },
       open: sceneId => this.loadPreset(sceneId, paneId),

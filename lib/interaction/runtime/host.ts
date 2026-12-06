@@ -5,10 +5,10 @@ import type { ActionSample, BehaviorEvent, BehaviorRecord, BehaviorRuntime, Came
 import { Box3DWorld } from '../adapters/box3d/world';
 import { configurationImpact, duplicateEntities } from '../authoring';
 import type { UpdateImpact } from '../../framework/composition';
-import { EMPTY_INTERACTIONS, fluidStepResult, type FluidVolumeProbe, type InteractionFluidDriver, type SensorContact } from './physics';
+import { EMPTY_INTERACTIONS, fluidStepResult, type FluidInflowGate, type FluidVolumeProbe, type InteractionFluidDriver, type SensorContact } from './physics';
 import { sceneClothCoupled } from '../../cloth/coupling';
 import { ensureSampledBodies } from '../../core/sampled-body-loader';
-import { BODY_CUT_CAPABILITY, BOX3D_CAPABILITY, CLOTH_CAPABILITY, FLUID_VOLUME_CAPABILITY, KIT_CAPABILITY_COMMANDS, bodyCutCommand, fluidVolumeCommand, type BodyCutShot, type HostCapabilityBindings } from './capabilities';
+import { BODY_CUT_CAPABILITY, BOX3D_CAPABILITY, CLOTH_CAPABILITY, FLUID_SOURCE_CAPABILITY, FLUID_VOLUME_CAPABILITY, KIT_CAPABILITY_COMMANDS, bodyCutCommand, fluidSourceCommand, fluidVolumeCommand, type BodyCutShot, type HostCapabilityBindings } from './capabilities';
 export interface InteractionHostOptions {
   commitScene?(scene: SceneDescription, label: string, impact: UpdateImpact): void;
   transport?(action: 'play' | 'pause' | 'reset'): void;
@@ -49,6 +49,9 @@ export class SceneInteractionHost implements InteractionHost {
   private volumes = new Map<string, Record<string, number>>();
   /** body-cut shots' results (BodyCutHit), delivered on the shooter's next tick. */
   private bodyCuts = new Map<string, JsonValue[]>();
+  /** The fluid-source inflow gate: this world's run state, carried on every fluid step from the one that follows the
+   * command. Never the document (FluidInflowGate); a rebuilt world starts on the authored inflow. */
+  private inflow?: FluidInflowGate;
   readonly ready: Promise<void>;
   constructor(private scene: SceneDescription, private options: InteractionHostOptions = {}) {
     this.view = { generation: 0, documentRevision: 0, document: scene.interaction ?? EMPTY_INTERACTIONS, readiness: { state: 'preparing', reasons: [] }, running: false, context: 'edit', controlCandidates: [] };
@@ -105,7 +108,7 @@ export class SceneInteractionHost implements InteractionHost {
     this.world?.destroy(); for (const r of this.runtimes.values()) r.dispose();
     this.world = built.world; this.runtimes = built.runtimes; this.plan = built.plan; this.scene = scene;
     this.generation++; this.solidRevision++; this.commandIds.clear(); this.lastSequence = -1; this.clearInput(); this.events = []; this.sensors = [];
-    this.publications.clear(); this.volumes.clear(); this.bodyCuts.clear(); this.pointer = undefined; this.camera = undefined;
+    this.publications.clear(); this.volumes.clear(); this.bodyCuts.clear(); this.inflow = undefined; this.pointer = undefined; this.camera = undefined;
     this.publish({ publications: [], generation: this.generation, document: built.plan.document, snapshot: undefined, documentRevision: this.revision, readiness: { state: 'preparing', reasons: [] }, running: false, controlledEntityId: undefined,
       controlCandidates: built.plan.document.entities.filter(e => e.behaviors.some(b => interactionCatalog.behaviorType(b.type)?.provides?.includes("controllable"))).map(e => ({ entityId: e.id, availability: { available: true as const } })), target: undefined });
     this.updateReadiness(); this.publishSnapshot(0, 0);
@@ -269,7 +272,7 @@ export class SceneInteractionHost implements InteractionHost {
           if(inspection.unavailable.length){
             if(command.kind!=='import'&&command.kind!=='remove')throw new Error('Resolve missing plugins before editing their configuration');
             this.world?.destroy();this.world=undefined;for(const runtime of this.runtimes.values())runtime.dispose();this.runtimes.clear();this.plan=undefined;
-            this.scene={...this.scene,interaction:inspection.document};this.generation++;this.revision++;this.clearInput();this.commandIds.clear();this.lastSequence=-1;this.events=[];this.sensors=[];
+            this.scene={...this.scene,interaction:inspection.document};this.generation++;this.revision++;this.clearInput();this.commandIds.clear();this.lastSequence=-1;this.events=[];this.sensors=[];this.inflow=undefined;
             this.publish({generation:this.generation,documentRevision:this.revision,document:inspection.document,snapshot:undefined,running:false,controlledEntityId:undefined,target:undefined,controlCandidates:[],readiness:{state:'unavailable',reasons:inspection.unavailable.map(x=>x.reason)}});
             this.options.commitScene?.(this.scene,`Interactive ${command.kind}`,'reset');
             this.options.published?.([],{generation:this.generation,tick:0,solidRevision:this.solidRevision,time_s:0,bodies:[]});
@@ -351,6 +354,13 @@ export class SceneInteractionHost implements InteractionHost {
         const validate = KIT_CAPABILITY_COMMANDS[c.capability];
         if (validate) validate(c.command, c.payload);
         if (c.capability === BODY_CUT_CAPABILITY) { shots.push({ key: `${entity.id}/${behavior.id}`, shot: bodyCutCommand(c.command, c.payload) }); return; }
+        if (c.capability === FLUID_SOURCE_CAPABILITY && c.command === 'inflow') {
+          // Run state on the steps, not a document write: the authored inflow, the history and the address stay put.
+          const gate = fluidSourceCommand(c.command, c.payload) as Extract<ReturnType<typeof fluidSourceCommand>, { command: 'inflow' }>;
+          if (!this.scene.fluid.inflow) throw new Error('Host capability fluid-source: the scene has no inflow to gate');
+          this.inflow = { enabled: gate.enabled, ...(gate.center_m ? { center_m: gate.center_m } : {}) };
+          return;
+        }
         if (c.capability === FLUID_VOLUME_CAPABILITY) {
           if (stepped) throw new Error('Host capability fluid-volume: probes are requested before physics (intent or before-physics)');
           const probe = fluidVolumeCommand(c.command, c.payload), key = `${entity.id}/${behavior.id}`, id = `${key}/${probe.id}`;
@@ -399,7 +409,7 @@ export class SceneInteractionHost implements InteractionHost {
         world.ensureCoverage();
         run('intent'); run('before-physics'); for (const command of commands) world.command(command, dt_s); commands.length = 0; flushHost();
         if (this.scene.systems?.fluid !== false) {
-          const result = fluidStepResult(await this.options.fluid!.step({ ...identity, time_s, dt_s, bodies: world.renderBodies(), bodyGenerations:world.fluidBodyGenerations(), ...(probes.length ? { volumeProbes: probes } : {}) }));
+          const result = fluidStepResult(await this.options.fluid!.step({ ...identity, time_s, dt_s, bodies: world.renderBodies(), bodyGenerations:world.fluidBodyGenerations(), ...(probes.length ? { volumeProbes: probes } : {}), ...(this.inflow ? { inflow: this.inflow } : {}) }));
           world.applyFluid(result.exchanges, identity);
           if (probes.length) {
             const measured = new Map<string, Record<string, number>>();

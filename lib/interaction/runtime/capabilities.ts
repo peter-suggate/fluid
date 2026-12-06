@@ -10,7 +10,8 @@
  *
  * - `solid-edit`: a local voxel stroke through the shared voxel-editor path (sessionToolHost + publishSolidPatches),
  *   so digging cuts exactly the surface that is drawn and keeps everything outside the stroke (AGENTS.md).
- * - `fluid-source`: the scene's inflow gate and aim (a live control on both engines), and adding a ball of liquid.
+ * - `fluid-source`: the scene's inflow gate and aim, run state the interaction host carries on its fluid steps
+ *   (FluidStepRequest.inflow, never the document), and a ball of liquid added through the owner's binding.
  * - `scene`: revert to the authored scene (a round's reset) or open another scene of the catalog (a level).
  * - `fluid-volume`: the liquid volume (m^3) inside authored boxes, measured by the fluid step itself; results come
  *   back as the behavior's `observations["fluid-volume"]`, by probe id.

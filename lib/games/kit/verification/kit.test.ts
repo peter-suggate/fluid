@@ -144,7 +144,7 @@ test('solid edits asked for while one is being accepted are merged into the next
   let finish!: () => void;
   const bindings = interactionCapabilityBindings({
     scene: () => s, publishSolid: (_label, _base, patches) => { published.push(patches.length); return new Promise<void>(resolve => { finish = resolve; }); },
-    applyRuntimeControl: () => undefined, fluid: () => undefined, revert: () => undefined, open: () => undefined, sceneExists: () => true,
+    fluid: () => undefined, revert: () => undefined, open: () => undefined, sceneExists: () => true,
     fail: reason => { throw new Error(reason); },
   });
   const dig = { operation: 'clear', center_m: { x: 0, y: 1, z: 0 }, radius_m: 0.2 };
@@ -152,7 +152,7 @@ test('solid edits asked for while one is being accepted are merged into the next
   assert.deepEqual(published, [1]);
   finish(); await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(published, [1, 2]);
-  assert.throws(() => bindings['fluid-source']!.execute('inflow', { enabled: true }), /no inflow/);
+  assert.throws(() => bindings['fluid-source']!.execute('inflow', { enabled: true }), /interaction host carries the inflow gate/, 'the river gate is run state on the steps, never a document write');
   assert.throws(() => bindings['scene']!.execute('rewind', {}), /unknown command/);
 });
 

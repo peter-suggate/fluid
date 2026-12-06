@@ -1,4 +1,4 @@
-import type { Quaternion, RigidBodyDescription, SceneDescription, Vec3 } from '../../core/model';
+import type { FluidInflow, Quaternion, RigidBodyDescription, SceneDescription, Vec3 } from '../../core/model';
 import { initializeRigidBody, quaternionMultiply, quaternionRotate, type RigidBodyState } from '../../core/rigid-body';
 import type { BehaviorRuntimeFactory, BodySnapshot, EntityRecord, FluidExchange, PreviewPrimitive, TickIdentity } from '../contracts';
 export interface BodyRecipe {
@@ -47,6 +47,21 @@ export interface FluidStepRequest extends TickIdentity {
   bodies: import('../../core/rigid-body').RigidBodyState[];
   /** Boxes whose liquid volume the step reports after it completes (the `fluid-volume` host capability). */
   volumeProbes?: readonly FluidVolumeProbe[];
+  /** The inflow this step runs (the `fluid-source` capability's gate and aim); absent, the authored inflow as written. */
+  inflow?: FluidInflowGate;
+}
+/**
+ * The scene's inflow as a step runs it: run state the interaction host holds for its world and carries on every fluid
+ * step, never the document. The authored inflow stays as written (enabled, so an engine sizes its nozzle at build),
+ * so a game's river switching on and off neither rebuilds the solver nor rewrites the scene, its history or its URL.
+ */
+export interface FluidInflowGate { readonly enabled: boolean; readonly center_m?: Vec3 }
+/** The authored inflow under a step's gate (its switch and, when the gate aims it, its nozzle centre): the authored
+ * object itself when the gate changes nothing, so a gate that agrees with the document is no difference to adopt. */
+export function gatedInflow(authored: FluidInflow, gate: FluidInflowGate | undefined): FluidInflow {
+  const c = gate?.center_m, a = authored.center_m;
+  if (!gate || (gate.enabled === (authored.enabled !== false) && (!c || (c.x === a.x && c.y === a.y && c.z === a.z)))) return authored;
+  return { ...authored, enabled: gate.enabled, ...(c ? { center_m: { x: c.x, y: c.y, z: c.z } } : {}) };
 }
 export interface FluidVolumeProbe { readonly id: string; readonly min_m: Vec3; readonly max_m: Vec3 }
 /** A step's exchange, and the liquid volume (m^3) in each requested probe box, by probe id. A bare array is a step

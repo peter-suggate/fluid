@@ -6,8 +6,10 @@
  *   path a pen stroke and a Broadside impact take: the renderer preflights it live, the document records it, and the
  *   interaction host folds the new solids into Box3D (replaceScene's solid-only path). Strokes asked for while one is
  *   still being accepted are merged into the next publish, so a held dig never queues a backlog.
- * - fluid-source: the scene's inflow gate and aim as a runtime control (no reset, no history), or a live ball of
- *   liquid through the fluid driver.
+ * - fluid-source: a live ball of liquid through the fluid driver. The inflow gate and aim never come here: the
+ *   interaction host carries them on its fluid steps (FluidStepRequest.inflow). Written into the document, a game's
+ *   river toggle became a scene override in the URL that a reload baked in (the river off at t = 0), a solver built
+ *   from it had to rebuild to switch the river back on, and it refused any game edit still being accepted.
  * - scene: revert to the authored scene (the round's reset) or open another catalog scene (the next level), after
  *   the step that asked has finished.
  */
@@ -40,7 +42,6 @@ export interface InteractionCapabilityHost {
   scene(): SceneDescription;
   /** Publish patches as one recorded solid edit (sessionToolHost + publishSolidPatches); resolves when written. */
   publishSolid(label: string, base: SceneDescription, patches: readonly SolidWorldVoxelPatch[]): Promise<unknown>;
-  applyRuntimeControl(patch: Partial<SceneDescription>): void;
   fluid(): InteractionFluidDriver | undefined;
   revert(): void;
   open(sceneId: string): void;
@@ -74,10 +75,7 @@ export function interactionCapabilityBindings(host: InteractionCapabilityHost): 
             error => host.fail(`Fluid source failed: ${error instanceof Error ? error.message : String(error)}`));
         return;
       }
-      const scene = host.scene(), inflow = scene.fluid.inflow;
-      if (!inflow) throw new Error("Host capability fluid-source: the scene has no inflow to gate");
-      const next = { ...inflow, enabled: c.enabled, ...(c.center_m ? { center_m: c.center_m } : {}) };
-      if (JSON.stringify(next) !== JSON.stringify(inflow)) host.applyRuntimeControl({ fluid: { ...scene.fluid, inflow: next } });
+      throw new Error("Host capability fluid-source: the interaction host carries the inflow gate on its fluid steps");
     } },
     [SCENE_CAPABILITY]: { execute: (command, payload) => {
       const c = sceneCommand(command, payload);

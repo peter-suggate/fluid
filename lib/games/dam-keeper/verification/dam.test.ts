@@ -196,10 +196,14 @@ test('in play: the river runs in waves, leaks open as local box cuts, and Bub pa
     exchanges: r.bodies.map(b => ({ generation: r.generation, tick: r.tick, solidRevision: r.solidRevision, bodyId: b.description.id,
       bodyGeneration: r.bodyGenerations?.[b.description.id] ?? 0, linearImpulse_N_s: zero, angularImpulse_N_m_s: zero, displacedVolume_m3: 0,
       fluidVelocity_m_s: zero, policy: 'pressure-traction' as const })),
-    volumes: Object.fromEntries((r.volumeProbes ?? []).map(p => [p.id, 0])) }) };
+    volumes: (() => {
+      // The river's gate rides on the steps (run state), each change once; it never reaches the binding.
+      if (r.inflow && JSON.stringify(r.inflow) !== JSON.stringify(inflow.at(-1))) inflow.push(r.inflow);
+      return Object.fromEntries((r.volumeProbes ?? []).map(p => [p.id, 0]));
+    })() }) };
   const h = new SceneInteractionHost(scene, { fluid, capabilities: {
     'solid-edit': { execute: (command, payload) => { edits.push({ command, payload }); } },
-    'fluid-source': { execute: (_command, payload) => { inflow.push(payload); } },
+    'fluid-source': { execute: command => { throw new Error(`the binding was handed ${command}`); } },
     scene: { execute: () => undefined },
   } });
   let seq = 0;

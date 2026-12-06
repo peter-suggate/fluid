@@ -6,7 +6,7 @@ import { SCULPT_ARENA_WORDS } from "../../svo/features/scene-publication/svo-scu
 import { packSvoSculptCuts } from "../../svo/features/scene-publication/svo-sculpt-cuts";
 import { SCULPT_COLLISION_MAGIC } from "../../core/sculpt-collision.wgsl";
 import { UniformSpatialPerformance, UNIFORM_SPATIAL_PERFORMANCE } from "./uniform-spatial-performance";
-import type { FluidStepRequest } from "../../interaction/runtime/physics";
+import { gatedInflow, type FluidStepRequest } from "../../interaction/runtime/physics";
 import type { FluidExchange } from "../../interaction/contracts";
 import { proceduralSolidField, proceduralSolidKey, PROCEDURAL_SOLID_MAGIC } from "../../core/procedural-solid";
 import { gpuInitializationDevice } from "../../core/gpu-initialization-device";
@@ -3087,6 +3087,10 @@ export class WebGPUUniformReferenceSolver implements GPUSolverInstance {
     if (!this.scene.interaction?.entities.length) throw new Error("External body authority requires an interactive scene");
     if (this.externalStepPending) throw new Error("External fluid step already pending");
     if (request.volumeProbes?.length) throw new Error("The uniform engine has no fluid-volume sensor; interactive scenes that measure liquid run on the brick engine");
+    const inflow = this.scene.fluid.inflow;
+    if (request.inflow && (!inflow || gatedInflow(inflow, request.inflow) !== inflow)) {
+      throw new Error("The uniform engine does not gate its inflow while it runs; interactive scenes that switch their inflow run on the brick engine");
+    }
     if (!this.rigidCoupling) throw new Error("Interactive scenes require fluid/body coupling");
     if (Math.abs(request.time_s - this.lastTime - request.dt_s) > 1e-7) throw new Error("Fluid and interactive clocks disagree");
     this.externalStepPending = true;

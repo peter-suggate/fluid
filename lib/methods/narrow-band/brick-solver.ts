@@ -51,7 +51,7 @@ import type { SceneDescription } from "../../core/model";
 import type { GPURigidBodyPick, GPURigidBodyPose } from "../../core/webgpu-rigid-body";
 import { BrickRigidBodies } from "./bodies-host";
 import { BrickVolumeProbe } from "./brick-volume-probe";
-import type { FluidStepRequest, FluidStepResult } from "../../interaction/runtime/physics";
+import { gatedInflow, type FluidInflowGate, type FluidStepRequest, type FluidStepResult } from "../../interaction/runtime/physics";
 import type { FluidExchange } from "../../interaction/contracts";
 import { GPU_RIGID_EXCHANGE_BYTES } from "../../core/webgpu-eulerian";
 import { solidWorldForFluidLattice } from "../../core/solid-world";
@@ -156,6 +156,8 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
   info: GPUEulerianInfo;
   /** The document the running state follows: the scene it was built from, then each live voxel edit taken. */
   private scene?: SceneDescription;
+  /** The inflow the nozzle runs (JSON) when it is not the document's: an interactive step's gate over it. */
+  private runningInflow?: string;
   /** The procedural boundary's image the engine holds (a live edit moves its validity words). */
   private boundary?: Uint32Array<ArrayBuffer>;
   /** The particle layer's frame (ParticleFrame: lattice cells, h, the lattice corner in world metres), written once. */
@@ -383,6 +385,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     const rigid = this.rigidBodies;
     if (request.bodies.length && !rigid) throw new Error("Brick engine: the interactive bodies were not in the scene the solver was built from");
     if (rigid && !rigid.coupled) throw new Error("Interactive scenes require fluid/body coupling");
+    this.gateInflow(request.inflow);
     const probes = request.volumeProbes ?? [];
     const probe = probes.length ? await (this.volumeProbe ??= BrickVolumeProbe.create(this.brickEngine, this.brickPresentation,
       { origin_m: this.options.setup.origin_m, h_m: this.options.setup.h_m, cells: this.options.setup.presentCells ?? this.options.setup.lattice })) : undefined;
@@ -408,6 +411,29 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
       });
       return { exchanges, ...(probes.length ? { volumes: Object.fromEntries(probes.map((p, i) => [p.id, volumes[i]!])) } : {}) };
     } finally { this.externalStepPending = false; }
+  }
+
+  /**
+   * Run the nozzle under an interactive step's gate (FluidStepRequest.inflow: a game's river on or off, or aimed): the
+   * nozzle the engine sized at build, switched for the steps that follow, the document untouched. No gate runs the
+   * document's inflow as written. An inflow authored off was sized no delivery budget, so it cannot be switched on.
+   */
+  private gateInflow(gate: FluidInflowGate | undefined) {
+    const scene = this.scene, authored = scene?.fluid.inflow;
+    if (!authored) {
+      if (gate) throw new Error("Brick engine: an inflow gate needs an authored inflow");
+      return;
+    }
+    const inflow = gatedInflow(authored, gate), key = inflow === authored ? undefined : JSON.stringify(inflow);
+    if (key === this.runningInflow) return;
+    const setup = this.options.setup;
+    if (!setup.sources?.inflow || setup.sources.inflow.inflow.enabled === false) {
+      throw new Error("Brick engine: the inflow was authored off, so no nozzle was sized to switch on; author it on and gate it while the scene runs");
+    }
+    const nozzle = brickSources({ ...scene!, fluid: { ...scene!.fluid, inflow } }, setup)?.inflow;
+    if (!nozzle) throw new Error("Brick engine: the gated inflow has no nozzle");
+    this.brickEngine.setInflow(nozzle);
+    this.runningInflow = key;
   }
 
   async awaitFrameCompletion() {
@@ -512,6 +538,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
         const nozzle = brickSources(scene, setup)?.inflow;
         if (!nozzle) return false;
         this.brickEngine.setInflow(nozzle);
+        this.runningInflow = undefined;
       }
       this.scene = scene;
       return;

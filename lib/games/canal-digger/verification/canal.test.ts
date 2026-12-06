@@ -78,10 +78,14 @@ test('the gate runs in waves whose pauses shrink, and is always open without a d
 
 test('the possessed digger turns a held button and the pointer surface into solid-edit strokes', async () => {
   const scene = createCanalDiggerScene(1), edits: { command: string; payload: any }[] = [], inflow: unknown[] = [];
-  const fluid = { isReady: () => true, step: async (r: FluidStepRequest) => ({ exchanges: [], volumes: Object.fromEntries((r.volumeProbes ?? []).map(p => [p.id, 0])) }) };
+  // The spring's gate rides on the steps (run state), each change once; it never reaches the binding.
+  const fluid = { isReady: () => true, step: async (r: FluidStepRequest) => {
+    if (r.inflow && JSON.stringify(r.inflow) !== JSON.stringify(inflow.at(-1))) inflow.push(r.inflow);
+    return { exchanges: [], volumes: Object.fromEntries((r.volumeProbes ?? []).map(p => [p.id, 0])) };
+  } };
   const h = new SceneInteractionHost(scene, { fluid, capabilities: {
     'solid-edit': { execute: (command, payload) => { edits.push({ command, payload }); } },
-    'fluid-source': { execute: (_command, payload) => { inflow.push(payload); } },
+    'fluid-source': { execute: command => { throw new Error(`the binding was handed ${command}`); } },
     scene: { execute: () => undefined },
   } });
   let seq = 0;
