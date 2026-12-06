@@ -446,3 +446,6 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   As of 5b14a64e neither has landed.
 - After attaching, measure the whole Broadside frame once in the app loop (pipelined mode) and record it. If it is
   well over 37 ms, report it to the coordinator rather than cutting physics.
+- 2026-12-07, coordinator: keep the sails off, even after the C1 field lands. Lane N's batching (e749626a) measures
+  the pair at 14.2 ms batched, not 6-7 ms: a game step of 35.3 ms with sails, about 55 ms a frame with the render.
+  The coordinator is reconciling this with lane N and will take it to the user before the sails are attached.
