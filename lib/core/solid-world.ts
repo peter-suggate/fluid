@@ -854,6 +854,8 @@ function applySolidWorldPatches(
   base: SolidWorld,
   patches: readonly SolidWorldVoxelPatch[],
   cloneBase = true,
+  /** Only these pages are composed, each as the whole patch list leaves it (composeSolidPatch's page range). */
+  onlyPages?: readonly SolidWorldCoordinate[],
 ): SolidWorld {
   const ground = base.ground;
   // Pages this call has written. Every other page of the result is the base's own.
@@ -888,7 +890,8 @@ function applySolidWorldPatches(
   };
   for (const patch of patches) {
     validateSolidPatch(patch);
-    composeSolidPatch(patch, store);
+    if (!onlyPages) composeSolidPatch(patch, store);
+    else for (const c of onlyPages) composeSolidPatch(patch, store, { minimum: c, maximumExclusive: [c[0] + 1, c[1] + 1, c[2] + 1] });
   }
   const ordered = [...written.values()].sort((left, right) =>
     solidWorldPageOrder(left.page.coordinate, right.page.coordinate));
@@ -1003,8 +1006,56 @@ export function solidWorldForFluidLattice(scene: SceneDescription): SolidWorld {
   if (padding.length === 0) return world;
   const key = `${cells.join(":")}:${lattice.join(":")}:${scene.container.top}`, held = fluidLatticeSolidWorlds.get(world);
   if (held?.key === key) return held.world;
-  const padded = applySolidWorldPatches(world, padding);
+  const padded = carryFluidLatticePadding(world, padding, key) ?? applySolidWorldPatches(world, padding);
   fluidLatticeSolidWorlds.set(world, { key, world: padded });
+  fluidLatticePaddedByPages.set(world.pages, { key, world: padded });
+  return padded;
+}
+
+/** fluidLatticeSolidWorlds by the source world's page list, so a stroke's world finds its predecessor's through the page deltas. */
+const fluidLatticePaddedByPages = new WeakMap<readonly SolidWorldPage[], { readonly key: string; readonly world: SolidWorld }>();
+
+/**
+ * The padding over `world`, carried from the padded world of a world it was composed from by strokes. A page composes
+ * from its own cells and the patch alone (composeSolidPatch), so where the strokes left the source's page alone the
+ * predecessor's padded page is this one's, and where a stroke wrote, the padding is composed again over the source's
+ * own page. The pages hold exactly what composing the padding over `world` gives; the page delta is from the
+ * predecessor's padded world, so a consumer that folds padded worlds in by page (SolidOccupancyMask) pays for the
+ * stroke, not for every page the padding writes. Undefined when no padded predecessor is held within the walk budget.
+ */
+function carryFluidLatticePadding(world: SolidWorld, padding: readonly SolidWorldVoxelPatch[], key: string): SolidWorld | undefined {
+  const strokes: (readonly SolidWorldCoordinate[])[] = [];
+  let pages = world.pages, movesSolid = false, visited = 0, previous: SolidWorld | undefined;
+  while (!previous && strokes.length < MAX_PAGE_DELTA_STROKES) {
+    const delta = pageDeltas.get(pages), base = delta?.base.deref();
+    if (!delta || !base || (visited += delta.changed.length) > world.pages.length + base.length) return undefined;
+    strokes.push(delta.changed); movesSolid ||= delta.movesSolid; pages = base;
+    const held = fluidLatticePaddedByPages.get(base);
+    if (held?.key === key && held.world.ground === world.ground) previous = held.world;
+  }
+  if (!previous) return undefined;
+  const changed = strokes.flat().sort(solidWorldPageOrder);
+  let kept = 0;
+  for (const coordinate of changed) if (kept === 0 || solidWorldPageOrder(changed[kept - 1]!, coordinate) !== 0) changed[kept++] = coordinate;
+  changed.length = kept;
+  // The predecessor's padded pages, with the source's own page (or none) at each coordinate a stroke changed.
+  const at = (list: readonly SolidWorldPage[], c: SolidWorldCoordinate) => {
+    const index = pageLowerBound(list, c[0], c[1], c[2]), q = list[index]?.coordinate;
+    return { index, held: q !== undefined && q[0] === c[0] && q[1] === c[1] && q[2] === c[2] };
+  };
+  const hybrid: SolidWorldPage[] = [];
+  let cursor = 0;
+  for (const c of changed) {
+    const old = at(previous.pages, c);
+    for (; cursor < old.index; cursor += 1) hybrid.push(previous.pages[cursor]!);
+    if (old.held) cursor += 1;
+    const own = at(world.pages, c);
+    if (own.held) hybrid.push(world.pages[own.index]!);
+  }
+  for (; cursor < previous.pages.length; cursor += 1) hybrid.push(previous.pages[cursor]!);
+  const padded = applySolidWorldPatches({ pages: hybrid, directory: new SolidWorldDirectory(hybrid), ground: world.ground, patches: world.patches },
+    padding, true, changed);
+  pageDeltas.set(padded.pages, { base: new WeakRef(previous.pages), changed, movesSolid });
   return padded;
 }
 
