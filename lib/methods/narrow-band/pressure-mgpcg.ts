@@ -95,6 +95,7 @@ import { P_FLAG, P_WALL_C, pressureCompositeKernels, pressureResolveBox } from "
 import { NP_K } from "./pressure-rows.wgsl";
 import { DEEP16_PRES_WGSL, DEEP16_SPLIT, deep16CoreWGSL } from "./pressure-deep16.wgsl";
 import { pressureFloatingPlacements } from "./pressure-floating.wgsl";
+import { FL_GO, FL_WORDS, pressureFloatingCompositePlacements } from "./pressure-floating-composite.wgsl";
 import { BODIES_RO, BODY_CUTS_RO, BODY_MOTORS_RO, PB_MOTOR_WGSL, pbBrickBodiesWGSL, type BrickBodiesFrame } from "./bodies-binding.wgsl";
 import { pbBodyCoupleWGSL } from "./bodies-shapes.wgsl";
 import { GPU_RIGID_BODY_CAPACITY } from "../../core/rigid-capacity";
@@ -122,7 +123,10 @@ export const MG_GATE = { F: ARGS.LANE_P, C: ARGS.LANE_P + 3, ONE: ARGS.LANE_P + 
   BZ: ARGS.LANE_P + 96, BF: ARGS.LANE_P + 99,
   /** The native smoothers' pages (pmgCoarsenTop's lists, pmgTop NLP and NLS): NP the pages whose native rows touch no
    * seam (the kernels built without the seam sums), NS those that do; no workgroup when the slot is closed. */
-  NP: ARGS.LANE_P + 90, NS: ARGS.LANE_P + 93 } as const;
+  NP: ARGS.LANE_P + 90, NS: ARGS.LANE_P + 93,
+  /** The floating components' launch (pressure-floating-composite.wgsl.ts; pmgSetupClear): C_ALL's pages, then the
+   * setup's row bricks. */
+  FL: ARGS.LANE_P + 102 } as const;
 /** P's header words (set 128..191). */
 export const MG_HEADER = {
   OPEN: 128, RMAX: 129, RZ: 130, ALPHA: 131, ITERATIONS: 132, CAPPED: 133, RMAX0: 134, TOTAL: 135,
@@ -265,6 +269,9 @@ export function mgTopLayout(C: number, F: number, top: MGTop = mgTop([0, 0, 0]))
      * neither: pmgDeepPost runs it.
      */
     NLN: take(2), NLP: take(C), NLS: take(C),
+    /** The floating components (pressure-floating-composite.wgsl.ts FL_WORDS): the setup's row bricks (pmgListArgs on the
+     * live path), then the step's floating components, their rows, the components held by separated walls alone. */
+    FL: take(FL_WORDS),
   };
   // T >= 8: the direct tables IX_l (L6 .. LT; a level's bounded coordinates, x fastest: NONE, or the row) and the
   // counts N_l of L8 .. LT (the header holds N5 .. N7).
@@ -1104,9 +1111,17 @@ var<workgroup> mbG:array<f32,6>;var<workgroup> mbCount:u32;${init ? "" : "var<wo
 }`);
 
   // ---- setup ---------------------------------------------------------------
-  const setupClear = kernel("pmgSetupClear", [CFG, setRW, redRW], [], /* wgsl */`
+  // The floating components' launch (brick engine: pressure-floating-composite.wgsl.ts), C_ALL's pages then the setup's
+  // row bricks (HB's count from pmgListArgs, or F_ALL's), and their counters zeroed.
+  const floating = !L.detail;
+  const setupClear = kernel("pmgSetupClear", [CFG, setRW, redRW, ...(floating ? [argsRW, topRW] : [])], [], /* wgsl */`
 @compute @workgroup_size(128) fn pmgSetupClear(@builtin(local_invocation_index) lid:u32){
-  if(lid<8u){pmgRed[lid]=0.0;}
+  if(lid<8u){pmgRed[lid]=0.0;}${floating ? `
+  if(lid>0u&&lid<=${FL_GO}u){pmgTop[T_FL+lid]=0u;}
+  if(lid==0u){
+    let n=nbListCount(NB_LIST_C_ALL)+${live ? "pmgTop[T_FL]" : "nbListCount(NB_LIST_F_ALL)"};${live ? "" : "pmgTop[T_FL]=nbListCount(NB_LIST_F_ALL);"}
+    args[P_GATE_FL]=min(n,NB_FOLD);args[P_GATE_FL+1u]=max(1u,(n+NB_FOLD-1u)/NB_FOLD);args[P_GATE_FL+2u]=1u;
+  }` : ""}
   if(lid==0u){
     atomicStore(&nbSet[PH_RMAX],0u);atomicStore(&nbSet[PH_ALPHA],0u);atomicStore(&nbSet[PH_RZ],0u);
     atomicStore(&nbSet[PH_ITERATIONS],0u);atomicStore(&nbSet[PH_OPEN],0u);
@@ -1292,6 +1307,7 @@ fn pOcH(carry:bool)->f32{return select(P_OC,P_OCCH,carry);}
     if(n>NB_FCAP){nbFail(NB_FAIL_LIST,0x50000000u|(k<<24u)|min(n,0xffffffu));n=NB_FCAP;}
     if(k==3u){pmgF[P_RLN]=f32(n);continue;}
     let a=P_GATE_HB+3u*k;args[a]=min(n,NB_FOLD);args[a+1u]=max(1u,(n+NB_FOLD-1u)/NB_FOLD);args[a+2u]=1u;
+    if(k==0u){atomicStore(&pmgTop[T_FL],n);}
   }
   atomicStore(&pmgTop[T_DRYN],0u);
 }`);
@@ -2922,7 +2938,9 @@ var<workgroup> wGo:u32;var<workgroup> wAlpha:f32;var<workgroup> wFlips:atomic<u3
   let alpha=workgroupUniformLoad(&wAlpha);
   let l=lid;let lc=nbLocalCoord(l);let c=o+lc;let at=NB_STRIDE*slot+l;let h=nbRingF(cfg.x,NB_RING_H);
   var r=${guessAt ? "0.0" : "pres[NB_PRES_F_R+at]"};
-  if(pDiag(slot,l)>0.0){
+  // A FROZEN row (a component no hard anchor holds: pressure-floating-composite.wgsl.ts; the flag holds only while this
+  // step's GO is set, which pmgFloatCFix's rewrite of every row's flag follows) keeps the guess's walls.
+  if(pDiag(slot,l)>0.0${!guessAt && !audit && !L.detail ? `&&(pmgTop[T_FL+${FL_GO}u]==0u||(phi[NB_PHI_F_FLAGS+at]&${P_FLAG.FROZEN}u)==0u)` : ""}){
     let x=${guessAt ? "pres[NB_PRES_F_Z+at]" : "pres[NB_PRES_F_X+at]+alpha*pres[NB_PRES_F_D+at]"};
     var dd=0.0;var db=0.0;var flips=0u;
     ${cuts ? `// The cuts: every face of the row, the box's and a static solid's (option (b): the static cut bricks), by its
@@ -2968,7 +2986,7 @@ ${guessAt ? "" : `
   const wallsF = wallsFKernel(false);
   // The native rows' walls (rowsC's root wall slot, c = 4 0.5, lift = sign 4h US; N_HELD, rootPhi < -4, never
   // separates), a page a workgroup, a lane a tile.
-  const wallsCKernel = (audit: boolean) => kernel(audit ? "pmgAuditC" : "pmgWallsC", [...CBP, redRW, phiRW, velRO], ["pres", "cstage", "reduce", "red"], wallSign + /* wgsl */`
+  const wallsCKernel = (audit: boolean) => kernel(audit ? "pmgAuditC" : "pmgWallsC", [...CBP, redRW, phiRW, velRO, ...(!audit && !L.detail ? [topRW] : [])], ["pres", "cstage", "reduce", "red"], wallSign + /* wgsl */`
 var<workgroup> wGo:u32;var<workgroup> wAlpha:f32;var<workgroup> wFlips:atomic<u32>;var<workgroup> wAud:array<atomic<u32>,2>;
 @compute @workgroup_size(512) fn ${audit ? "pmgAuditC" : "pmgWallsC"}(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){${pageHead("native")}
   if(lid==0u){
@@ -2984,7 +3002,7 @@ var<workgroup> wGo:u32;var<workgroup> wAlpha:f32;var<workgroup> wFlips:atomic<u3
   var r=0.0;
   if(pTileIn(T)&&!nbTileH(cs,lid)&&pP(NB_PRES_C_DIAG,cs,lid)>0.0){
     r=pres[NB_PRES_C_R+at];
-    if(!(pres[NB_PRES_C_PPHI+at]< -4.0)){
+    if(!(pres[NB_PRES_C_PPHI+at]< -4.0)${!audit && !L.detail ? `&&(pmgTop[T_FL+${FL_GO}u]==0u||(phi[NB_PHI_C_FLAGS+at]&${P_FLAG.FROZEN}u)==0u)` : ""}){
       let x=pres[NB_PRES_C_X+at]+alpha*pres[NB_PRES_C_D+at];
       var dd=0.0;var db=0.0;var flips=0u;
       for(var a=0u;a<3u;a++){
@@ -3147,6 +3165,11 @@ fn pKnown(par:u32,cs:u32,step:u32)->bool{
       // A detail engine's floating components (pressure-floating.wgsl.ts): compatible data and the parent's gauge on
       // each component no Dirichlet face reaches, from the decided rows, before setupF forms r and the aggregates.
       ...pressureFloatingPlacements(L, { live, hbl: M.HBL, dispatch: fRows }),
+      // The brick engine's (pressure-floating-composite.wgsl.ts): the h and C rows' components no Dirichlet face reaches
+      // take compatible data and their root's pin to its start X; the rows of a component no hard anchor holds are
+      // FROZEN (the walls' slot re-decision keeps the guess's state).
+      ...pressureFloatingCompositePlacements(L, { live, hbl: M.HBL, fl: T.FL, gate: MG_GATE.FL, cuts, ...(cuts ? { fc: M.FC } : {}), deep16: options.deep16 === true,
+        ...(bodies ? { bodies: { wgsl: MB + mbBodies, bindings: [bRW, BODIES_RO, BODY_CUTS_RO, ...MB_M], capacity: NB } } : {}) }),
       ...(bodyZ0 && bodyFold0 ? [{ kernel: bodyZ0, dispatch: list(LIST.F_BODY) }, { kernel: bodyFold0, dispatch: { direct: [NB, 1, 1] as [number, number, number] } }] : []),
       { kernel: setupF, dispatch: fRows },
       { kernel: coarsenC, dispatch: list(LIST.C_ALL) },

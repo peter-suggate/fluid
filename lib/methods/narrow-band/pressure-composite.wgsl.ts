@@ -73,7 +73,7 @@ const RO_FAR_CELLS = 16;
  * re-decides. After project it is the old umRelease of the face (lane E's released walls): not held, the
  * projection's wall ghost <= 0, and -sign U dt > 1e-4 width h.
  */
-export const P_FLAG = { WARM: 1 << 7, WALL0: 1 << 8, WALLS: 7 << 8 } as const;
+export const P_FLAG = { WARM: 1 << 7, WALL0: 1 << 8, WALLS: 7 << 8, FROZEN: 1 << 11 } as const;
 /** The separating wall's coupling in the slot units: an h row's K_WALL (npBandFace, V 0.5), a native row's 4·0.5. */
 export const P_WALL_C = { F: 0.5, C: 2 } as const;
 

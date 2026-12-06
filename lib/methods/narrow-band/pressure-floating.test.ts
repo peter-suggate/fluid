@@ -7,7 +7,8 @@
  *   converges to the Neumann problem's solution (A x = b - mean b on the original rows) with x_root = g, a second
  *   gauge moves it by a constant only, and an anchored component's rows and solution are untouched;
  * - the schedule: a detail layout's setup runs the four kernels between the walls' guess decision and setupF; a
- *   parent layout's setup has none, and the allocator stores the parent's tile pressure a slot.
+ *   parent layout's setup runs the composite rows' four (pmgFloatC*) there instead, and the allocator stores the
+ *   parent's tile pressure a slot.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -94,8 +95,14 @@ test("floating components: the detail layout's setup, between the guess's walls 
   const fine = labels(new BrickLayout({ ...base, detail })), parent = labels(new BrickLayout(base));
   const at = fine.indexOf("pmgWallsG");
   assert.deepEqual(fine.slice(at, at + 6), ["pmgWallsG", "pmgFloatInit", "pmgFloatHook", "pmgFloatSum", "pmgFloatFix", "pmgSetupF"]);
-  assert.ok(!parent.some(l => l.startsWith("pmgFloat")));
-  assert.deepEqual(parent, fine.filter(l => !l.startsWith("pmgFloat")));
+  // A parent (brick engine) layout runs the composite rows' four (pressure-floating-composite.wgsl.ts) in the same place.
+  const pat = parent.indexOf("pmgWallsG");
+  assert.deepEqual(parent.slice(pat, pat + 6), ["pmgWallsG", "pmgFloatCLocal", "pmgFloatCHook", "pmgFloatCSum", "pmgFloatCFix", "pmgSetupF"]);
+  assert.ok(!fine.some(l => l.startsWith("pmgFloatC")) && !parent.some(l => /^pmgFloat(Init|Hook|Sum|Fix)$/.test(l)));
+  const other = (l: string) => !l.startsWith("pmgFloat");
+  assert.deepEqual(parent.filter(other), fine.filter(other));
+  for (const p of poolMGPCG(new BrickLayout(base), { walls: true }).setup.filter(p => p.kernel.label.startsWith("pmgFloatC")))
+    assert.ok(p.kernel.bindings.filter(b => b.kind !== "uniform").length <= MAX_STORAGE_BINDINGS);
   for (const p of poolMGPCG(new BrickLayout({ ...base, detail }), { walls: true }).setup.filter(p => p.kernel.label.startsWith("pmgFloat")))
     assert.ok(p.kernel.bindings.filter(b => b.kind !== "uniform").length <= MAX_STORAGE_BINDINGS);
   const s = brickDetailSrc(detail);
