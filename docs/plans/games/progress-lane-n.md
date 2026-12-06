@@ -312,6 +312,45 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
   132 truncated vertices, 0 missing pairs, 0 uncovered vertices and 0 intersections. 40 of 40 end-of-step
   verifications were clean. No later frame hit the cap. Closed.
 
+## Broadside GPU memory with the sails (2026-12-07)
+
+Lane B saw the run's GPU memory peak rise 1.26 GB (3.13 to 4.39 GB) when the sails were attached. Most of that was the
+gauge, not the sails: they add 103 MiB of live allocations.
+
+- **Method:** a census of live GPU allocations, by label: createBuffer and createTexture minus destroy, in a copy of
+  game-play (`fluid-scratch/games/game-play-mem-n.mts`). Lane B's snapshots sails-off and sails-attach, 120 ticks
+  each, check mode, 0 GPU errors. Logs: `fluid-scratch/games/duck-net/mem/`.
+- **Live peak:** 1267.0 MiB without the sails, 1370.0 MiB with them (+103 MiB).
+- **The gauge is not a per-feature measure.** fluid-gpu-run's figure is IOAccelerator "In use system memory": the whole
+  machine, sampled once a second. On these same two runs it read 9.60 GB without the sails and 2.96 GB with them.
+
+| + | Allocation | Owner |
+| ---: | --- | --- |
+| 32.00 MiB | texture "Cached shadow maps under moving casters" (created only with moving casters) | renderer |
+| 29.69 MiB | Cloth batch detector grid | lane N |
+| 18.46 MiB | Cloth batch detector dat pairs | lane N |
+| 14.42 MiB | Cloth batch solver state (holds both C1 fields, 2 x 4.9 MB) | lane N |
+| about 8 MiB | the smaller cloth arenas | lane N |
+
+- The arenas hold 3 slots: the 2 sails plus 1 spare, so an edited document can rebuild while its old self stays live
+  (`ClothSystem.create`, `min(n + 1, 16)`).
+- The detector pools are per-primitive worst cases (scene-contact.ts: 840 pair slots a vertex, 32 grid entries a
+  primitive). Sizing them from measured peaks would save at most about 45 MiB. That is the whole of what the cloth
+  side can give. Not done: it needs a ruling (below).
+- The candidates the coordinator listed, checked against the census:
+  - **16 slots:** no, a batch holds n + 1.
+  - **Pools per slot:** yes, but that is 3 x 16 MiB, not GB.
+  - **Newton work duplicated:** 1.2 MiB.
+  - **Old fluid grids beside C1:** gone since 3cbad6c6.
+
+**C1 offload (verified, not landed).**
+- The galleon's field is baked with the asset (agent patch `fluid-scratch/games/duck-net/c1-offload.patch`). On a
+  fresh HEAD snapshot with the bake: 14/14 tests pass.
+- The bake is the runtime CF=1 build bit for bit. It loads in 161 ms, against a 3.68 s build.
+- It needs the asset `public/assets/galleons/sailing-galleon.cloth-field.bin.gz` on HEAD first: 13.75 MB, sha256
+  55b0ce2a...1a26, in `fluid-scratch/games/duck-net/snap-c1o/public/assets/galleons/`.
+- That file is Codex's to land. Without it, Broadside's load fails explicitly ("has not loaded").
+
 ## Sail cost reconciled, and the floor stop (2026-12-07)
 
 **One exclusive run at HEAD** (`fluid-gpu-run.sh timing`, idle GPU before and after; Broadside, 960 x 540, game-play
