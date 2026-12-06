@@ -449,3 +449,8 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
 - 2026-12-07, coordinator: keep the sails off, even after the C1 field lands. Lane N's batching (e749626a) measures
   the pair at 14.2 ms batched, not 6-7 ms: a game step of 35.3 ms with sails, about 55 ms a frame with the render.
   The coordinator is reconciling this with lane N and will take it to the user before the sails are attached.
+- 2026-12-07, coordinator: the hold is lifted. Lane N's exclusive run at HEAD measures the Broadside frame at
+  37.3 ms with batched sails, 36.3 ms with the floor stop, and 30.6 ms without sails. That matches the ~37 ms the
+  user accepted; the 55 ms figure double-counted the render.
+- The condition is back to the earlier one: attach once lane N's C1 contact field is on HEAD and passes the hull-cut
+  tests, then measure the whole frame once in pipelined mode. As of 7e54035b the C1 field has not landed.
