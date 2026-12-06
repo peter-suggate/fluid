@@ -26,6 +26,28 @@ shared pieces. `lib/games/kit/verification/controls.test.ts` checks every game s
 - A result card ignores keys for its first second, so a fire key still held from the last shot cannot skip it.
 - While a game runs, it receives every key. Editor shortcuts never fire mid-game.
 
+## The game screen
+
+While a game's HUD is up (its intro, play, pause and result), the game owns the screen:
+
+- The editor's chrome is hidden: the scene header, the transport card, the tool and view rails, the mode chip, the
+  instrument panels and the scale overlay. A simulation failure still shows.
+- A card (intro, pause, result) sits over a dim backdrop that keeps clicks and the wheel off the scene behind it.
+- **Edit the scene instead** on the intro card, or **Leave the game to edit the scene** on the pause card, hands the
+  screen back to the editor. Running the scene again brings the game back.
+- While the scene prepares, the intro card says what it is waiting on (the pane's activity: the same lines and
+  progress bar as the transport card) and its button reads Loading….
+- **Again** on the result card, and **Restart** on the pause card, revert the scene and play it straight away. The
+  intro card does not show again. Next level opens the next scene at its own intro card.
+- A round that is playing pauses when the window loses focus or the tab is hidden.
+- A game keeps score only when something in its document feeds the HUD source's `score` port. A duel decided by its
+  outcome, such as Broadside, draws no points.
+- A scored game keeps its best score in this browser, per scene. The intro card shows it; the result card says
+  "New best!" or the best so far.
+
+`lib/features/interactive/game-hud.tsx` draws all of this for any game. `lib/features/interactive/verification/game-hud.test.tsx`
+checks the cards, the backdrop, the loading state, the score rule and best scores.
+
 ## The legend
 
 The round's `controls` text is the legend. The intro card, the pause card and the strip at the bottom of the screen

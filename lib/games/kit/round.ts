@@ -11,7 +11,7 @@
 import type { ActionSample, BehaviorPlugin, BehaviorTickContext, EntityKindPlugin, JsonObject, JsonValue } from "../../interaction/contracts";
 import type { PhysicsBehaviorFactory } from "../../interaction/runtime/physics";
 import { SCENE_CAPABILITY } from "../../interaction/runtime/capabilities";
-import { GAME_HUD_REPRESENTATION, type GameHudState, type GameObjective } from "./hud";
+import { GAME_HUD_REPRESENTATION, HUD_SCORE_PORT, type GameHudState, type GameObjective } from "./hud";
 import { gameEditor, gameSchema, num, str, type SettingRule } from "./schema";
 
 export const ROUND_KIND = "game.round";
@@ -30,7 +30,7 @@ const rules: Record<string, SettingRule> = {
 const schema = gameSchema({ title: "Game", intro: "", controls: "", durationS: 120, target: 0, win: "score", next: "", won: "Well done!", lost: "Out of time." }, rules);
 
 export const roundPorts = {
-  score: { id: "score", representation: SCORE_REPRESENTATION, lifetime: "frame" as const },
+  score: { id: HUD_SCORE_PORT, representation: SCORE_REPRESENTATION, lifetime: "frame" as const },
   objective: { id: "objective", representation: OBJECTIVE_REPRESENTATION, lifetime: "frame" as const },
   outcome: { id: "outcome", representation: OUTCOME_REPRESENTATION, lifetime: "frame" as const },
   phase: { id: "phase", representation: PHASE_REPRESENTATION, lifetime: "frame" as const },

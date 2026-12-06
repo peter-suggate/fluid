@@ -3,9 +3,19 @@
  * of this representation, and the interactive UI draws it with the round's static config (title, intro, controls).
  * Any behavior can publish it; the UI knows the representation, never the game.
  */
-import type { JsonObject, JsonValue } from "../../interaction/contracts";
+import type { InteractionDocument, JsonObject, JsonValue } from "../../interaction/contracts";
 
 export const GAME_HUD_REPRESENTATION = "game.hud";
+/** The input a HUD publisher adds points on (the round's `score` port). */
+export const HUD_SCORE_PORT = "score";
+
+/**
+ * Whether anything in the document feeds a HUD publisher's score. A game nothing scores in, such as a two-player duel
+ * decided by its outcome, keeps no score, so the HUD draws none rather than "0 pts".
+ */
+export function scoreFed(document: InteractionDocument, entity: string, behavior: string): boolean {
+  return document.connections.some(c => c.target.entity === entity && c.target.behavior === behavior && c.target.port === HUD_SCORE_PORT);
+}
 
 export interface GameObjective { readonly id: string; readonly label: string; readonly value: number; readonly target: number; readonly unit?: string; readonly done: boolean }
 export interface GameHudState {
