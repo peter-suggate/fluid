@@ -849,6 +849,32 @@ which draws the frame from the previous tick's bodies. That changes the frames, 
 fully hidden, the floor is GPU busy: Dam 16.06 sits at the 16.7 ms line with no margin and Broadside 30.82 is far over.
 The serial Dam p50 is above the trace's 23 ms wall because the 2400-tick plan includes the heavier late phases.
 
+### Step vs render inside GPU busy (asked by the coordinator, from the same captures, no new GPU run)
+
+Scratch reducer `xt/split.mts`. A command buffer counts as step if any of its encoders carries an `nb-brick` label,
+else as render. Busy is the union of each class's GPU intervals per frame (part2 to part2).
+
+| Capture (tree) | Frames | Busy p50 | Step p50 (p90) | Render p50 (p90) |
+|---|---|---|---|---|
+| Broadside (g-head11 = ee2ba7d8) | 399 | 30.87 | 11.37 (11.94) | 19.42 (20.59) |
+| Broadside, imported meshes not drawn | 400 | 25.94 | 11.24 | 14.66 |
+| Dam | 509 | 15.56 | 9.46 | 6.17 |
+| Canal 2 | 499 | 13.31 | 8.60 | 4.25 (p90 25.6: dig frames) |
+
+Scenery build. ee2ba7d8 contains the scenes agent's Dec 6 finish (49502ae5: warm lighting, editable scenery, material
+cleanup, new Broadside cove assets) and lane B's pools, sails and arena (0465dcda, 270336c6, 36d783cd). The only later
+Broadside change on HEAD is gameplay (9b96d2b5). Lane B's body coupling (6a9421c1) is not in it. The trace window is
+the whole 400-tick stepping phase, the same plan and tick count as the pipelined timing run.
+
+So, of the three candidates: the step is not heavier (11.4 ms here, matching lane B's 11.6 before 6a9421c1, about 10.9
+after). The window matches. The extra is the render, 19.4 ms rather than 9. By the per-pass table it is two halves of
+about 10 ms each. Water optics: composite 5.21, reflections 3.40, isosurface 1.43, interfaces 0.79. Opaque scenery:
+mesh raster 4.05, deferred dry lighting 2.85, shade history copy 1.15, AO and visibility producers 2.2. The per-pass
+sum is 21.1, above the 19.4 union, because passes overlap on the GPU. The review's 8.8 ms "opaque" figure is roughly
+the opaque half. The ocean covering most of the frame adds the water half. Not drawing the imported meshes removes
+4.8 ms of render, mostly from the shading of the pixels they cover. Projected for HEAD with 6a9421c1: busy about
+30.3 ms, app wall about 33 ms (about 30 fps).
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
