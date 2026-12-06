@@ -485,3 +485,27 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   - GPU memory peak rises by 1.26 GB with the sails. That is much more than the 4.9 MB C1 field, so it is probably
     the field's build at load or cloth scratch. Reported to lane N, not investigated here.
   - Reported to the coordinator rather than cutting physics.
+- Why the frame grows over the round (coordinator, 2026-12-07), from data already recorded: **the render grows, not
+  the step.**
+  - In the pipelined harness, `stepMs` waits on the step's readback, which queues behind the previous frame's
+    render. So it includes the render (lane N 7a915fa3 (b)).
+  - The serial check-mode rounds of the same plan time the fluid and Box3D step alone (`sink/broadside`,
+    `sink/sail`, laden ships, repo17). Their ships follow the same trajectory: Jackdaw at (2.37, -2.08) at tick 599
+    and (3.14, -2.00) at tick 719, in both runs.
+  - 120-tick medians of `stepMs`:
+
+    | run | 60 | 180 | 300 | 420 | 540 | 660 | 780 |
+    |---|---|---|---|---|---|---|---|
+    | pipelined, no sails | 31.1 | 31.0 | 31.5 | 32.3 | 34.3 | 34.4 | 34.9 |
+    | pipelined, sails | 35.9 | 36.1 | 36.6 | 38.6 | 40.2 | 39.7 | 38.8 |
+    | serial step, broadside plan | 12.7 | 12.7 | 12.5 | 12.6 | 12.8 | 12.3 | 12.3 |
+    | serial step, sail plan (no shots) | 12.5 | 12.4 | 12.3 | 12.6 | 12.6 | 12.9 | 12.7 |
+
+    The serial step stays flat (to tick 1800). The growth is the render's.
+  - Not flooding: no shot holed a hull in these rounds (holds 0-50 L). Not Box3D contacts: the ships sit at x ±3.15,
+    z ±2.0, far from the 12 × 9 m cove's walls, and the serial step would show either.
+  - From tick 420 the ships sail toward the camera. In the final frame Jackdaw's hull and sails fill the left third.
+    That matches lane G's camera curve: render cost scales with the water and hull pixels in view. The lever is
+    render cost per pixel, or a camera that keeps the ships farther off (Codex's camera, lane G's render).
+  - Caveat: the serial runs are at an older HEAD (pre-C1, pre-b38d312e), and the ships' poses there are the same plan
+    rather than the same bits. A single serial run at HEAD would confirm it if needed.
