@@ -344,10 +344,36 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
        (3.15 ms), beats the two base runs (3.21 and 3.67 ms) beyond noise.
      - pcgSolve's Metal thread cap is 384 (offline compile), above its 256 lanes, so it does not spill.
      - Without the coupling term PCG was 1.05 ms, so the term costs about 2.3 ms a step (about 14 us an iteration).
-       The inverse and the partials are not where that goes. Still unattributed.
+       The inverse and the partials are not where that goes.
+     - Cost probes (not exact; each drops one piece and keeps the rest), two interleaved rounds, PCG ms a step:
+       base 3.87 / 4.26, no coupling 1.57 / 1.57, no apply (sums kept) 2.62 / 2.69, no sums (apply kept)
+       3.21 / 3.15. So the apply is about 1.4 ms and the frames' simd_sum sums about 0.9 ms. Dawn emits native
+       `simd_sum`.
+     - Folding the coupling into the row's one contact projection, with the projection cached per solve (one
+       projection an iteration instead of two): PCG 3.93 / 3.47 against base 3.80 / 3.47. No gain, so the apply's
+       cost is not the second projection. Not exact (max |dx| 4.9 mm over the probe), dropped.
+     - xctrace's shader-profiler table comes back empty from a CLI launch capture, so there is no per-line
+       attribution. The term-level variants are exhausted; the remaining levers are structural (below).
    - redo rounds: landed, S = 3 for the net (`contactRedoRounds: 2`). Detection went from 3.02 to 2.23 ms a step
      (net probe, exclusive timing), 418 + 107 launches down to 310 + 77, bit-identical (max |dx| 0 over the probe);
-   - then batching the two documents' launches.
+   - direct banded solve: NO-GO, priced on a fixed matrix (`fluid-scratch/games/duck-net/band/band.mts`).
+     - The setup is a cloth-shaped SPD system: row-major grid, 3 DOFs a vertex, neighbours two rows away (bending
+       hinges), half-band 77. The kernel is a right-looking LDL^T in one 256-lane workgroup: a rolling window in
+       workgroup memory, one barrier a step, forward substitution folded in, back substitution in a subgroup.
+     - Exact (relative residual 8e-7 against Float64). Exclusive timing: 1.22 ms a solve at the net's size (12 x 14)
+       and 1.76 ms at the sails' (12 x 20), against pcgSolve's 0.87 ms a Newton solve (40 iterations, coupling
+       included).
+     - Attribution: factor 1.03 ms, back substitution 0.19 ms. Of the factor, the trailing update is 0.7 ms, bound
+       by one core's workgroup-memory traffic (3003 read-modify-writes a step). The other 0.35 ms is the step floor:
+       barrier, column store and row load. A bare barrier costs about 0.17 us a step; with a device store, about 0.45 us.
+     - A 3 x 3 blocked form (168 steps, packed rank-3 update) is estimated at about 0.6 ms, level with PCG, before
+       the dynamic bodies' border rows. Off-band self-contact would need PCG anyway. Not worth building.
+   - batching documents, priced: pcgSolve dispatched as 1, 2 or 4 workgroups (duplicate solves, net probe,
+     exclusive timing) costs 3.47, 3.60 and 3.67 ms a step. Four one-patch documents' PCG costs 6% more than one.
+     Detection is launch-bound (about 5 us a launch, mostly empty ones), so documents sharing launches pay about
+     one document's launches. The estimate: N one-patch documents batched cost about 1.1 to 1.3 times one document.
+     That is the remaining structural lever; it needs a coordinator decision (engine refactor: shared buffers with
+     per-document offsets, one workgroup per document in the single-workgroup kernels).
 2. Lane B's tear: `cut` { path_m, radius_m, document? }, a swept sphere against the live pose, reported as
    observations.cloth.cut. Measure six cuts in a tick (one re-topology a document) against 16 ms. Parked until the
    sails fit.
