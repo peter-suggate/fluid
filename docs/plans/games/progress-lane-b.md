@@ -402,3 +402,18 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
 - `tools/blender/broadside.py` setting (sky, cove).
 - Box3D's wall colliders do not open with a breach (cannonballs are not Box3D bodies, so only ship-ship contact sees
   this), and a breach does not reduce Box3D's mass (about 1% of the shell per hole).
+
+## 2026-12-06: sail cost from lane N, and the tear request
+
+- Lane N measured the two sail documents at about 6.5 ms of step each, 13 ms for the pair: step 29.1 → 42.0 ms on
+  Broadside, 960×540, timing mode, contended at about 17% GPU. Detect and the one-workgroup PCG dominate.
+  - The cost is fixed per document: about 520 dispatches each. Iteration counts are not where the time goes.
+  - Lane N is cutting it exactly: direct early-return launches, the PCG body coupling, and redo slots (awaiting the
+    coordinator's ruling).
+- The sails stay authored but unattached until the pair costs ≤ about 3 ms. Keep two documents: one patch per dynamic
+  body is limited to 256 vertices.
+- Tear request sent to lane N: a cloth `cut` along the shot's flight path (`{ path_m, radius_m, document? }`, a swept
+  sphere), cutting the current deformed positions and reporting what it cut on the next tick.
+  - The body-cut shot is flown at fire time against Box3D, where cloth doesn't exist, so the host passes the arc's
+    chords.
+  - Up to six cuts can land in one tick; the batched rebuild should take under a frame.
