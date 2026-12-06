@@ -1292,8 +1292,6 @@ export class SparseVoxelDrySceneRenderer {
   surfaceMeshStatus?: SvoSurfaceMeshStatus;
   private surfaceMeshState?: GPUBuffer;
   private surfaceMeshCullIndirect?: GPUBuffer;
-  private surfaceMeshScissorWords?: Uint32Array<ArrayBuffer>;
-  private surfaceMeshScissorTarget?: GPUBuffer;
   /** The quad arena: sized while the scene's whole build runs, then fixed. */
   private surfaceMeshArena?: GPUBuffer;
   private surfaceMeshVisible?: GPUBuffer;
@@ -2153,7 +2151,6 @@ export class SparseVoxelDrySceneRenderer {
     this.surfaceMeshEpoch += 1;
     this.surfaceMeshBatchWords.fill(0);
     this.device.queue.writeBuffer(this.surfaceMeshState, 0, new Uint32Array(SVO_SURFACE_MESH_STATE_BYTES / 4));
-    this.surfaceMeshScissorWords?.fill(0);
     this.writeSurfaceMeshHostWords();
     this.surfaceMeshBuildPresentations = 0;
     // The first build that follows is a whole build and sizes the arena again.
@@ -2363,17 +2360,6 @@ export class SparseVoxelDrySceneRenderer {
     // A fixed direct dispatch over the arena's capacity; each thread reads the
     // drawable quad count publication stored and the rest return at once.
     if (this.experiments.surfaceMeshCulling !== false) {
-      // The cull keeps only geometry that can cover a sample inside the
-      // primary pass's scissor; everything outside it is the retained frame.
-      // A new or reset state buffer holds zero there: the full viewport.
-      const scissor = !pending && this.primaryRedrawRect;
-      const words = scissor ? [scissor.x, scissor.y, scissor.x + scissor.width, scissor.y + scissor.height, 1] : [0, 0, 0, 0, 0];
-      const written = this.surfaceMeshScissorWords ??= new Uint32Array(5);
-      if (this.surfaceMeshScissorTarget !== state) { this.surfaceMeshScissorTarget = state; written.fill(0); }
-      if (words.some((word, i) => word !== written[i])) {
-        written.set(words);
-        this.device.queue.writeBuffer(state, W.hostPrimaryScissor * 4, written);
-      }
       this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel primary geometry compaction", pipelines.candidates);
       this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel primary candidate dispatch", pipelines.cullDispatch);
       this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel mesh culling", pipelines.cull, Math.ceil(this.surfaceMeshArena!.size / 32 / 64));

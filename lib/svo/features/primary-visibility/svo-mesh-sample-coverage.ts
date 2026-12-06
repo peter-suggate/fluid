@@ -1,18 +1,12 @@
 /** Conservative single-sample raster coverage. This is not a size/area LOD:
  * a subpixel triangle is kept whenever it can cover a pixel centre. The full
  * mesh remains resident and coverage is recomputed for every camera/viewport.
- * Only use with the primary pass's default viewport and sampleCount=1; the
- * scissored variant takes the pass's scissor rectangle in the same pixels. */
+ * Only use with the primary pass's default viewport and sampleCount=1. */
 export const svoMeshSampleCoverageWGSL = /* wgsl */ `
 fn meshCoverageEdge(a:vec2f,b:vec2f,p:vec2f)->f32{
   let e=b-a;let q=p-a;return e.x*q.y-e.y*q.x;
 }
 fn meshTriangleMayCoverSample(aClip:vec4f,bClip:vec4f,cClip:vec4f,viewport:vec2f)->bool{
-  return meshTriangleMayCoverSampleIn(aClip,bClip,cClip,viewport,vec2f(0),viewport);
-}
-// The same test restricted to the pixels [low, high) of a scissor rectangle:
-// a triangle that cannot cover a sample inside it writes nothing there.
-fn meshTriangleMayCoverSampleIn(aClip:vec4f,bClip:vec4f,cClip:vec4f,viewport:vec2f,low:vec2f,high:vec2f)->bool{
   // Let hardware clip near-plane crossings. Avoid division at/behind the eye
   // and large offscreen coordinates where edge arithmetic loses precision.
   if(min(aClip.w,min(bClip.w,cClip.w))<=aClip.z){return true;}
@@ -24,8 +18,8 @@ fn meshTriangleMayCoverSampleIn(aClip:vec4f,bClip:vec4f,cClip:vec4f,viewport:vec
   // Expand by a full 1/16 pixel in both axes for rasterizer vertex snapping
   // and floating-point projection differences. Boundary cases stay drawable.
   let guard=1./16.;
-  let first=max(low,ceil(lo-vec2f(.5+guard)));
-  let last=min(high-vec2f(1),floor(hi-vec2f(.5-guard)));
+  let first=max(vec2f(0),ceil(lo-vec2f(.5+guard)));
+  let last=min(viewport-vec2f(1),floor(hi-vec2f(.5-guard)));
   if(any(first>last)){return false;}
   // Only enumerate small bounds; larger geometry goes straight to hardware.
   if(any(last-first>vec2f(1))){return true;}

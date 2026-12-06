@@ -686,6 +686,65 @@ Exact everywhere and no faster on any level, so not landed. The patch is
   A tighter test would need the AO itself to change: local footprint normalisation, or a range that doesn't move
   frame to frame. Not pursued.
 
+## Per-pass GPU table for the render (lane G, 2026-12-06)
+
+Asked for by fluid-29 before building anything else. Method: xctrace Metal System Trace in launch mode (Blank template,
+Metal Application + GPU instruments) of the game-play harness on HEAD ee2ba7d8 (includes af7c1430), under
+`fluid-gpu-run.sh timing`, with Dawn's backend labels. GPU intervals are joined to the encoder list on encoder-id;
+per-label cost is the sum of that label's own Compute + Fragment intervals per frame (Vertex shown apart, since
+render-pass vertex and fragment intervals overlap). Frames are the firings of `nb-brick.stepN.part2` in the stepping
+window. Scratch tools: `fluid-scratch/games/xt/capture.sh` and `xt/channels.mts`.
+
+Totals per frame: Dam wall 22.99 ms, GPU busy 16.06 (268 frames); Canal 2 wall 24.94, busy 14.93 (271); Broadside
+wall 37.73, busy 30.82 (200). The simulation (part1 + part2 + volumeProbe + present) is 9.5 / 9.0 / 11.3 ms of that and
+is not in the render ranking.
+
+| Pass (ms/frame, Compute+Fragment) | Dam | Canal 2 | Broadside | Extent | Scales with |
+|---|---|---|---|---|---|
+| Layered water optical composite | 0.85 | 0.75 | 5.21 | full frame, full res (dry composite + water draw) | water-covered pixels |
+| Voxel surface mesh rasterization (V separate) | 0.42 (V 0.17) | 0.38 (V 0.21) | 4.05 (V 0.09) | scissor to the redraw rect while the primary is retained, else full frame | covered pixels x overdraw; fragment-bound |
+| Layered water scene reflections | 0.69 | 0.35 | 3.40 (V 0.17) | full frame, full res, 2 MRT layers | water pixels x march taps (12 per interface, front + rear) |
+| Sparse voxel deferred dry lighting | 0.95 | 0.74 | 2.85 | full frame; scissored only under partial re-shade (never on Broadside) | pixels x lights |
+| Extract + polygonise water isosurface | 1.60 | 0.46 | 1.43 | world space | water surface cells |
+| Blit after the exact visibility group (shade history copy) | <0.03 | 0.11 | 1.15 | full frame, guide + every light layer | resolution x light layers |
+| Reduced all-light / resolve edges / prepare exact | 0.29 | 0.17 | 0.96 | indirect over dirty tiles | dirty tiles x lights |
+| Half-res sun visibility + horizon AO | 0.48 | 0.17 | 0.83 | half res, indirect over dirty tiles | dirty tiles |
+| Water + spray front interfaces | 0.20 (V 0.10) | 0.22 (V 0.05) | 0.79 (V 0.19) | raster | water mesh + spray |
+| Exact contact AO / exceptions / guard | 0.22 | 0.18 | 0.29 | exception list; guard full frame | exceptions |
+| Temporal visibility tiles (item 2) | 0.21 | 0.22 | <0.03 | per tile, full frame | tiles |
+| Normalise AO footprint / range / importance | 0.09 | 0.19 | 0.09 | full frame (half res + mips) | resolution |
+| Cache changed sculpt wall triangles | 0.09 | 0.66 | - | per edit | edited cells |
+| Live scene maintenance | 0.04 | 0.50 | - | dirty bricks | edits |
+| Water reflection depth bounds | 0.05 | 0.05 | 0.05 | full frame /8 | resolution |
+
+Headroom against the ~1 ms on two scenes rule:
+- Water optics (composite + reflections): 1.54 / 1.10 / 8.61 ms in total. Only Broadside clears 1 ms for either pass
+  alone. The reflection march (skip-one-component: the whole pass) is 0.69 / 0.35 / 3.40. It fails the two-scene rule;
+  the Broadside cost is the ocean covering most of the frame.
+- Mesh raster: 0.42 / 0.38 on Dam and Canal 2. This confirms item 1's sub-frustum cull has nothing to chase there, so
+  it is reverted (below). Broadside's 4.05 ms is fragment work, not vertex work (V 0.09), so per-cluster culling only
+  pays if culled clusters carry overdraw. The skip-imported / skip-mesh split prices it (below).
+- Raster AO producers (half-res + light/edges + exact + footprint + temporal + history copy): 1.3 / 1.0 / 3.3 ms in
+  total, spread over five passes. The full-frame footprint normalise is 0.09-0.19 ms everywhere; the reduced light
+  passes are 0.29 / 0.17 / 0.96. Neither clears 1 ms on two scenes.
+- Deferred dry lighting 0.95 / 0.74 / 2.85 and the isosurface 1.60 / 0.46 / 1.43 are the only passes near 1 ms on two
+  scenes, and only as whole-pass costs, not as removable headroom.
+- One exact item regardless of the rule: the shade history copy runs after every produced frame even where partial
+  re-shade never uses it. That is 1.15 ms on Broadside, 0.11 on Canal 2. Proposed to fluid-29, not built.
+
+Verdict: nothing tops the table with 1 ms or more of measured headroom on two scenes. Every large render cost is
+Broadside-only and scales with water pixels or covered pixels.
+
+Item 1 reverted (fluid-29: revert once the table shows the mesh draw isn't worth chasing on Dam / Canal 2). The
+sub-frustum cull of e5f36f49 is removed from `svo-mesh-sample-coverage.ts`, `svo-surface-mesh.ts`,
+`webgpu-svo-dry-scene.ts` and its test, as a reverse patch of that commit's code hunks; the retained primary's
+scissored redraw stays. Gate (DRYGATE, forced full re-render compare) on the reverted tree: differing 0 / 0 at L2 ticks
+2 / 300 / 540 and Dam 2 / 450 / 900. Its measured gain was nil (L2 24.07 / 24.07, Dam 22.74 / 22.76), so there is no
+before/after to report.
+
+Broadside mesh split (skip-imported / skip-mesh captures): pending. The first pair ran while another process held the
+GPU 47-95% busy (fluid-gpu-run's busy warning) and is discarded. The rerun waits for an idle GPU.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag

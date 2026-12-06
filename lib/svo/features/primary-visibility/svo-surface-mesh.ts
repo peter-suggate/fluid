@@ -303,13 +303,6 @@ export const SVO_SURFACE_MESH_STATE = Object.freeze({
   /** Near/far normal-quality draws share the two ends of the visible list. */
   nearNormalDraw: 104,
   farNormalDraw: 108,
-  /**
-   * host: the primary pass's scissor while the retained G-buffer is redrawn
-   * only inside it: x0, y0, x1, y1 in pixels ([x0, x1) × [y0, y1)), then 1 when
-   * it applies. Zero takes the full viewport. Only the primary draw reads the
-   * camera-visible lists this bounds; shadows read the candidate half.
-   */
-  hostPrimaryScissor: 112,
   cullDispatch: 120,
   candidateDispatch: 124,
   wordCount: 128,
@@ -1427,9 +1420,6 @@ fn meshCoverageClip(world:vec3f,camera:mat4x3f)->vec4f{
 // No size/area LOD: subpixel geometry that can cover a sample is retained.
 // While a build is pending, quads inside its dirty boxes yield to the traced
 // background so the edited region is exact before its bricks are re-extracted.
-// The primary scissor (hostPrimaryScissor) as [x0, x1) × [y0, y1) pixels,
-// loaded once per cull workgroup; meshQuadVisible runs only in the cull.
-var<workgroup> meshCullScissor:vec4f;
 fn meshQuadVisible(index:u32,front:u32,maskActive:bool)->bool{
   if(index>=front){return false;}
   let quad=meshArena[index];
@@ -1451,7 +1441,7 @@ fn meshQuadVisible(index:u32,front:u32,maskActive:bool)->bool{
     let bc=meshCoverageClip(dry.mapping.worldOrigin+(lattice+b*extent)*dry.mapping.cellSize,camera);
     let cc=meshCoverageClip(dry.mapping.worldOrigin+(lattice+c*extent)*dry.mapping.cellSize,camera);
     if(max(ac.w,max(bc.w,cc.w))<DRY_REVERSED_Z_NEAR_M-epsilon){return false;}
-    return meshTriangleMayCoverSampleIn(ac,bc,cc,uniforms.viewport.xy,meshCullScissor.xy,meshCullScissor.zw);
+    return meshTriangleMayCoverSample(ac,bc,cc,uniforms.viewport.xy);
   }` : ""}
   // A dual triangle's vertices may lie up to four cells from its origin, so
   // its bounds are its own vertices rather than the record's nominal extent.
@@ -1480,13 +1470,8 @@ fn meshQuadVisible(index:u32,front:u32,maskActive:bool)->bool{
   let z=dot(center,camera[1]);
   if(z+dot(halfExtent,abs(camera[1])) < DRY_REVERSED_Z_NEAR_M-epsilon){return false;}
   let ty=cameraTanHalfFov();let tx=ty*uniforms.viewport.x/max(uniforms.viewport.y,1.0);
-  // The scissor's sub-frustum, one pixel wider on every side for raster
-  // snapping and clamped to the viewport, so the full viewport is the frustum.
-  let size=max(uniforms.viewport.xy,vec2f(1.0));
-  let edges=clamp(meshCullScissor+vec4f(-1.0,-1.0,1.0,1.0),vec4f(0.0),size.xyxy);
-  let ndc=vec4f(2.0*edges.x/size.x-1.0,1.0-2.0*edges.y/size.y,2.0*edges.z/size.x-1.0,1.0-2.0*edges.w/size.y);
-  let planes=array<vec3f,4>(camera[2]-(ndc.z*tx)*camera[1],-camera[2]+(ndc.x*tx)*camera[1],
-    camera[3]-(ndc.y*ty)*camera[1],-camera[3]+(ndc.w*ty)*camera[1]);
+  let planes=array<vec3f,4>(camera[2]-tx*camera[1],-camera[2]-tx*camera[1],
+    camera[3]-ty*camera[1],-camera[3]-ty*camera[1]);
   for(var i=0u;i<4u;i+=1u){
     if(dot(center,planes[i])>dot(halfExtent,abs(planes[i]))+epsilon){return false;}
   }
@@ -1495,7 +1480,7 @@ fn meshQuadVisible(index:u32,front:u32,maskActive:bool)->bool{
     let a=dry.mapping.worldOrigin+(lattice+meshTrianglePoint(quad,0u)*extent)*dry.mapping.cellSize;
     let b=dry.mapping.worldOrigin+(lattice+meshTrianglePoint(quad,1u)*extent)*dry.mapping.cellSize;
     let c=dry.mapping.worldOrigin+(lattice+meshTrianglePoint(quad,2u)*extent)*dry.mapping.cellSize;
-    if(!meshTriangleMayCoverSampleIn(meshCoverageClip(a,camera),meshCoverageClip(b,camera),meshCoverageClip(c,camera),uniforms.viewport.xy,meshCullScissor.xy,meshCullScissor.zw)){return false;}
+    if(!meshTriangleMayCoverSample(meshCoverageClip(a,camera),meshCoverageClip(b,camera),meshCoverageClip(c,camera),uniforms.viewport.xy)){return false;}
   }` : ""}
   return true;
 }
@@ -1568,10 +1553,7 @@ var<workgroup> meshNormalBases:array<u32,2>;
 @compute @workgroup_size(64)
 fn surfaceMeshCull(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
   if(lane==0u){meshCullHeader=vec3u(atomicLoad(&meshState[${W.frontCursor}]),
-    atomicLoad(&meshState[${W.primaryCandidateCount}]),atomicLoad(&meshState[${W.boxCount}]));
-    let scissor=vec4f(f32(atomicLoad(&meshState[${W.hostPrimaryScissor}])),f32(atomicLoad(&meshState[${W.hostPrimaryScissor+1}])),
-      f32(atomicLoad(&meshState[${W.hostPrimaryScissor+2}])),f32(atomicLoad(&meshState[${W.hostPrimaryScissor+3}])));
-    meshCullScissor=select(vec4f(0.0,0.0,uniforms.viewport.xy),scissor,atomicLoad(&meshState[${W.hostPrimaryScissor+4}])!=0u);}
+    atomicLoad(&meshState[${W.primaryCandidateCount}]),atomicLoad(&meshState[${W.boxCount}]));}
   workgroupBarrier();
   let entry=id.x+id.y*65535u*64u;
   var index=0u;var visible=false;
