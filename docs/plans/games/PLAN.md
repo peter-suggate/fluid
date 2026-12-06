@@ -35,7 +35,7 @@ Lanes B and N build on this, so G1 lands early and its contract stays stable:
 
 ## Quality bars, checked per game before it counts as done
 
-- **Real time:** the whole frame (step plus render) measures 16.7 ms or less in its play arena on this M1 Max. Use one short timed run per gate through `tools/gpu/fluid-gpu-run.sh`, keep GPU runs exclusive, and check the log for silent Metal aborts. Use small, purpose-built domains and pools sized from the measured peak.
+- **Real time:** the whole frame (step plus render) measures 16.7 ms or less in its play arena on this M1 Max. *Exception (user, 2026-12-06):* Broadside is accepted below 60 fps, at about 19 ms per frame. With both galleons active, the step has a floor of about 10 ms and the render needs about 9 ms. The user funded lane N's cloth-cost work so that tearing cloth sails can fit, rather than using rigid sails. Use one short timed run per gate through `tools/gpu/fluid-gpu-run.sh`, keep GPU runs exclusive, and check the log for silent Metal aborts. Use small, purpose-built domains and pools sized from the measured peak.
 - **Beautiful:** scenery and props are authored by a reproducible Blender script `tools/blender/<game>.py` (Blender: `/Applications/Blender 5.2 LTS.app/Contents/MacOS/Blender`). Editable sources go in `assets/<game>/`, GLB exports and baked FVX volumes in `public/assets/<game>/`, and metadata in `lib/core/imported-assets/metadata/` (see `docs/assets.md` and `tools/blender/README.md`). Deliver in-app captures, not Blender renders, to `~/code/me/fluid-scratch/games/<game>/`.
 - **Easy to control:** at most 4 keys plus the mouse, with an on-screen legend. Within 10 seconds a new player knows what to do.
 - **Correct physics:** no special cases, clamps or tuned fake forces. Prefer changing the scene to patching the solver.
@@ -46,6 +46,6 @@ Progress: `docs/plans/games/progress-lane-{g,b,n}.md`, updated at each milestone
 
 ## Scenes agent (2026-12-05 user decision)
 
-A separate agent now owns the scenes: the sets, Blender scenery, lighting, sky and camera. The bar is "incredibly high". The brief, ownership boundary and gameplay geometry are in `docs/plans/games/scenes-handoff.md`.
+A separate **Codex/ChatGPT** agent (not Claude: user's choice) now owns the scenes: the sets, Blender scenery, lighting, sky and camera. The bar is "incredibly high". The brief, ownership boundary and gameplay geometry are in `docs/plans/games/scenes-handoff.md`.
 - **Lanes G, B and N** keep game elements, engine and integration. They read `docs/plans/games/progress-scenes.md` "Requests" at each milestone.
 - **The scenes agent** owns `lib/games/<game>/look.ts` and `tools/blender/<game>_scenery.py`.

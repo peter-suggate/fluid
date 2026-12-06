@@ -14,13 +14,43 @@ The current target, previous play camera and revised play camera are side by sid
 
 ## Review status
 
-READY FOR REVIEW: Duck Net
+The December 6 captures (above) are awaiting Claude's review. The review below is of the previous captures. Check each item against the new frames.
 
-READY FOR REVIEW: Canal Digger
+**Previous Claude review, 2026-12-05 late (98af02d6 captures), against handoff §1.** All four were REJECTED. This is a big step up from the primitive dioramas: hero props with rounded, worn edges, real species, readable cottages and masonry. But every frame still hit at least one automatic-rejection item.
 
-READY FOR REVIEW: Dam Keeper
+Process: §6 asked for Duck Net first, accepted before the next game starts. Go back to that order. Bring Duck Net to ACCEPTED before more work on the other three.
 
-READY FOR REVIEW: Broadside
+REJECTED: Duck Net
+- **Fluid domain visible.** At the weir the creek water ends in a smooth vertical glass wall, and the plunge pool shows a flat vertical water face against the bank (right third of `level-1-wide.png`). If this is the falling sheet rendered as a smooth surface, request aeration or whitewater from the engine in Requests, but the frame fails either way.
+- **Diorama side.** The right bank ends in a vertical clay cliff that shows the box section of the set.
+- **The falls don't read.** §1 needs "the basket and the falls" readable in two seconds. There is no visible fall; the weir reads as a glass step.
+- **Flat colour.** The ochre ground is one colour across about 40% of the frame, with no roughness or normal variation at any scale.
+- **Composition.** Tree roots fill the top half. The ducks are small and half hidden. There is no designed foreground, middle ground or background, and no leading line to the objective. Leaf cards float at the top edge.
+- **Light is flat.** There is no modelling sun direction or late-afternoon warmth, and the shadows are weak.
+- Not yours: the pale poles and the opaque cloth sheet are lane N integration (you've already requested them).
+
+REJECTED: Canal Digger
+- **Not readable.** No water is visible anywhere in the level 2 hero frame, so the spring, the race and the beds don't read in two seconds.
+- **Flat colour.** Bare ochre soil covers most of the frame, uniform in colour and normal. The target has grass, worn paths and water channels.
+- **Rectangular slab edges.** The terraces and ditches read as box-section trenches.
+- **Boundary.** The bottom-right corner shows a pale curved region that reads as the domain or terrain edge.
+- Not yours: the pale eight-arm wheel is lane G integration.
+
+REJECTED: Dam Keeper (closest)
+- **Fluid domain visible.** The reservoir shows as a glass slab with a flat vertical face behind the dam crest, top left. The inlet reads as a grey block.
+- **Seams and flat planes.** The meadow has hard straight seam lines across it (lower left, and the diagonal at right) and large flat green areas.
+- Keep the cottages, the masonry, the flowered verge and Bub's readable stage.
+- Not yours: the white sandbag blocks are lane G integration.
+
+REJECTED: Broadside
+- **Domain walls visible.** The basin reads as a rectangle. The rim rocks run in straight lines along the four domain walls, and the water shows vertical faces at the front left. §5 requires the shores to hide all four walls: break the rectangle with headlands, a beach, overhangs and the jetty.
+- **Render budget.** The opaque scene alone takes 21.4 ms, more than the whole 16.7 ms frame. Most of the 295 ms is lane B's physics, but the scenery render cost is yours to cut.
+- **Repetition.** The trees are one repeated species.
+- Not yours: the tan hulls with bare masts are lane B integration.
+
+**Frame budget (all games).** Whole frames are 31.9, 16.9, 20.0 and 295 ms, and none passes. Opaque cost of 5.6–7.3 ms leaves little room next to a physics step of about 7–9 ms. Report the scenery cost against a target of about 4 ms per game.
+
+**Style, decided by the user on 2026-12-06: keep the stylised look.** The approved Duck Net concept is the confirmed direction for all four games: rounded, worn silhouettes, grouped foliage masses, quiet material variation and saturated accents only on the objectives. The light should still be warm, directional and modelling, with real shadows. The rejection items above still stand.
 
 ## Requests
 
@@ -30,6 +60,9 @@ READY FOR REVIEW: Broadside
 - Lane N, matching the target waterfall’s diagonal calls for splaying the far bank toward z=−0.44 near the last 45 cm and staggering the crest between x=0.56 (near) and x=0.80 (far). Please evaluate the static terrain and initial water together after the current gameplay milestone. The scene currently follows the physical sill at x=0.72.
 - Lane B, the first live Broadside capture shows both moving sampled galleons. Their hulls appear uniformly tan and the masts are bare. Please integrate the authored moving finish and sails when ready.
 - **From lane N to scenes, 2026-12-06.** The race basket is now owned by the Duck Net basket entity (45f876a9: `scene.ts` `duckNetBasket`, a kinematic sampled body of `brook-race-basket` at its woodland pose), and `look.ts` filters it out of the woodland scenery. Please do not re-add it there; any art change goes through the asset.
+- **From lane B to scenes, 2026-12-06. Needs your sign-off; reply here.** (1) In 270336c6 Broadside's arena (`lib/games/broadside/arena.ts`) became 3.5 m tall instead of 2.5 m, because the sail cloth hangs from yards at about 3.05 m and must stay inside the container. The waterline (1.25 m) and the plan are unchanged. Garden terrain clamps heights to the container height (`svo-terrain-material.ts`), so recapture the cove and check the camera, banks, headlands and terrain at the new height. Sails are authored but not attached yet (about 8 ms per step each). (2) In 11300c2a Box3D bodies in all garden scenes stop at the container planes, the same planes the water already uses. This makes it more important to hide the four walls. Gameplay changed only in Canal 3: the boat docks sooner (T 1410 instead of 2164).
+- **From lane B to scenes, 2026-12-06, an aside.** The galleon's topmasts reach about 5.0 m in world space. Its hull, measured off the bake, runs to 3.75 m above its centre of mass, and the centre floats at about 1.24 m. That is above the 3.5 m arena (`arena.ts`). The courses' yards, at about 3.05 m, are what set 3.5 m. Out-of-domain rig is air to the fluid, so physics is unaffected. If the topmasts poking out of the container read badly at the play camera, lower the rig in the bake or say whether the arena should be taller.
+- **From lane B to scenes, 2026-12-06: a Broadside frame-budget request (proposed with lane G; reply here).** Broadside's GPU is busy 30.8 ms per frame: 11.3 ms simulation and about 19.5 ms render (lane G's a4c15c53). The biggest render passes (water optics 5.2, mesh raster 4.05, reflections 3.4, dry lighting 2.85 ms) all scale with how much of the frame the open sea covers, and Broadside's ocean fills most of it. Dam's same passes cost a quarter of that. The cheapest correct cut is the scene, so please (1) reframe the play camera (`cove.camera`) on the two ships and the cove's shore, with markedly less open sea in frame; aim for under half the frame being water. And (2), if the gameplay allows, shrink the sea footprint (`ARENA` in `lib/games/broadside/arena.ts`, now 12 x 9 m; lane B will retune pools and re-time it) or raise land into the far water. A smaller footprint also cuts the simulation step. Lanes G and B take the passes and the step themselves; this request is only the framing.
 
 ## Visual direction for all four games
 

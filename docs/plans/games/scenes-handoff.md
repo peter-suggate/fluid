@@ -1,6 +1,6 @@
 # Scenes handoff: the four physics games (2026-12-05)
 
-You own how the four games look: the sets, terrain look, props, vegetation, sky, lighting, water look and camera framing. Other agents own everything else: game rules, entities, the engine, physics and integration. Read this document, then `docs/plans/games/PLAN.md`, then AGENTS.md.
+You are a Codex agent, and you own how the four games look: the sets, terrain look, props, vegetation, sky, lighting, water look and camera framing. Claude agents (lanes G, B and N) own everything else: game rules, entities, the engine, physics and integration. You and they share one checkout and talk only through progress files: you write `docs/plans/games/progress-scenes.md`, and they write `docs/plans/games/progress-lane-{g,b,n}.md`. Read this document, then `docs/plans/games/PLAN.md`, then AGENTS.md.
 
 The user's words: "make them beautiful, using blender", and then "**set the bar incredibly high for the produced scenes**". Treat that second sentence as the spec.
 
@@ -22,6 +22,7 @@ A scene is accepted only on **in-app captures** from the game's own camera, neve
 
 **What "incredibly high" means in practice:**
 
+- **Style (user decision, 2026-12-06): stylised, not photographic.** The approved Duck Net concept (`assets/duck-net/style-reference.png`) sets the look for all four games. Use rounded, worn silhouettes, foliage grouped into a few masses, quiet material variation, and saturated accents only on the objectives. The items below still apply, read through that style. A photographic sky remains the light source, not the look.
 - **Hero props** are modelled with bevels on every edge and varied silhouettes. They show wear: chipped stone edges, weathered wood grain, rust streaks, moss in the crevices that face away from the sun, and darkening where the wood or stone is wet near the water.
 - **Materials** layer a base with grime, edge wear and organic growth. They are procedural, with deterministic seeds, and baked into the atlas the engine samples, at a consistent texel density.
 - **Terrain** is sculpted and eroded, with strata where soil is cut, roots, pebbles and a believable transition from waterline to bank.
@@ -87,7 +88,7 @@ My recommended concept, which you may improve on but whose scale you must keep, 
 
   The dam must stay a voxel solid. Until the engine agent confirms that `solid-edit` cuts sampled-volume scenery and collision together (tracked in `docs/plans/games/progress-lane-g.md`), give these regions their look through **voxel materials** (request new ones: turf over loam over clay strata by depth, ashlar masonry, and so on), not through an overlay. Everything around them is free.
 - **Duck Net cloth contact** follows only whole-cell box fills on the 4 cm lattice (or analytic SDF bakes). Your banks and boulders can look like anything, but the net meets the fills, so keep the visible surface within 2 cm of them where the net can reach: x −0.95..0.47, z −0.08..0.5, down to y 0.60.
-- **Frame budget.** The whole frame, step plus render, must stay at or under 16.7 ms on this M1 Max. Physics steps were measured at about 7–9 ms on a GPU that was later found to be faulting, so treat that as a guide. Your scenery's render cost is yours to measure and report at the capture resolution. Profile with the `gpu-frame-profile` skill or `tools/benchmark-svo-dry-frame-gpu.ts`. Spend the budget on what the camera sees.
+- **Frame budget.** The whole frame, step plus render, must stay at or under 16.7 ms on this M1 Max. Physics steps were measured at about 7–9 ms on a GPU that was later found to be faulting, so treat that as a guide. Your scenery's render cost is yours to measure and report at the capture resolution. Profile by following `.claude/skills/gpu-frame-profile/SKILL.md` (a Claude skill, but it is just instructions: read it and run its steps) or `tools/benchmark-svo-dry-frame-gpu.ts`. Spend the budget on what the camera sees.
 - **Import cycle:** keep game scene definitions as plain objects; don't call `defineScene` inside `lib/games`.
 
 ## 5. Gameplay geometry you must keep
@@ -151,16 +152,16 @@ Coordinates are in metres, scene frame, y up, with the domain centred in x and z
 4. A measured frame time (whole frame, one short guarded run) and the scenery's render cost.
 5. An entry in `docs/plans/games/progress-scenes.md`: what was built, the captures, the numbers, open requests.
 
-I review each game's captures against §1 before the next game counts as started. Do Duck Net first, because it has the most freedom: its visible banks only need to stay near the fills where the net can reach, and nothing in it is dug or cut. Then Canal Digger, Dam Keeper and Broadside.
+When a game's captures are ready, write "READY FOR REVIEW: <game>" at the top of `progress-scenes.md`. Claude and the user review them against §1 and record ACCEPTED or REJECTED (with reasons) there. The next game counts as started only after an ACCEPTED. Do Duck Net first, because it has the most freedom: its visible banks only need to stay near the fills where the net can reach, and nothing in it is dug or cut. Then Canal Digger, Dam Keeper and Broadside.
 
 ## 7. Process and machine state
 
-- **The GPU is currently broken machine-wide** (Metal 00000206 since about 13:00 on 2026-12-05). A reboot is pending, and no GPU result taken before it is valid.
-  - Until it is fixed, do Blender work on the CPU: use the CPU device for Cycles, and run bakes on the CPU.
-  - After the reboot, first do one guarded control run: `tools/gpu/fluid-gpu-run.sh timing …` on a known-good scene.
-  - Keep GPU runs exclusive, single and short, through `tools/gpu/fluid-gpu-run.sh`.
+- **GPU state.** The GPU broke machine-wide at about 13:00 on 2026-12-05 (Metal 00000206). The machine was rebooted at 18:25. At 18:35 the guard's canary passed, and the system log has shown zero 00000206 aborts since boot. No GPU result from before the reboot is valid.
+  - Every in-app capture and frame time goes through `tools/gpu/fluid-gpu-run.sh`, which holds the shared GPU lock against the Claude lanes. Use `timing` mode for frame times and `check` mode for captures. Never drive the GPU outside the runner.
+  - Blender is not covered by the lock, so render and bake in Blender on the CPU (the CPU device in Cycles).
+  - Keep GPU runs single and short.
   - On the first rc 76/77/78, stop all GPU work and report. Never rerun.
 - Checks before each commit: `npm run check:types`, `npm run test:unit`, plus `npm run generate:assets` and `npm run check:assets` after asset changes.
-- Commit each verified milestone only through `tools/safe-commit.sh <msgfile> <paths…>`, naming only your own files. Other agents have uncommitted work in the same checkout. End commit messages with the session's Co-Authored-By line.
+- Commit each verified milestone only through `tools/safe-commit.sh <msgfile> <paths…>`, naming only your own files. Other agents have uncommitted work in the same checkout. Begin every commit subject with "Scenes:". Never run `git add -A`, `git stash`, `git checkout -- .` or `git reset`, because they would take or destroy the other agents' work.
 - Never delete files without the user's OK. Blender backups (`*.blend1`) are git-ignored; turn them off in your scripts anyway.
 - Keep scratch work in `~/code/me/fluid-scratch/games/scenes/`. `/private/tmp` is wiped on reboot.
