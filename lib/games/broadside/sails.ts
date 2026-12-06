@@ -32,8 +32,11 @@ export const CANVAS: ClothMaterial = { id: "canvas", arealDensity_kg_m2: 0.35, s
   compressionRatio: 0.05, bending_N_m: 1e-4, damping_s: 0.002, thickness_m: 1e-3, strainLimit: 0.05,
   baseColor: [0.62, 0.55, 0.42], fluid: { normalDrag: 1.0, tangentialDrag: 0.05, density_kg_m3: 1500 } };
 
-/** Newton caps at 1/60 s: two 120-vertex sheets converge well inside these (the net's caps, a similar size). */
-export const SAIL_NEWTON = { iterations: 4, pcgIterations: 40, pcgTolerance: 1e-3, residualTolerance: 1e-4 } as const;
+/** Newton caps at 1/60 s: two 120-vertex sheets converge well inside these (the net's caps, a similar size). A step is
+ * converged once its residual is within the f32 floor (`stop: "floor"`, lane N 72df78bc). The default tolerance lies
+ * below f32's reach for the sails, so every step ran to the caps. From the same state the floor stop lands within
+ * 0.3 mm of the capped step on 2 or 3 Newton iterations, and the sail pair costs 5.6 ms instead of 6.5 ms. */
+export const SAIL_NEWTON = { iterations: 4, pcgIterations: 40, pcgTolerance: 1e-3, residualTolerance: 1e-4, stop: "floor" } as const;
 
 export interface GalleonSail {
   readonly name: string;

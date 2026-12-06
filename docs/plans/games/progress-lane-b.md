@@ -454,3 +454,11 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   user accepted; the 55 ms figure double-counted the render.
 - The condition is back to the earlier one: attach once lane N's C1 contact field is on HEAD and passes the hull-cut
   tests, then measure the whole frame once in pipelined mode. As of 7e54035b the C1 field has not landed.
+- 2026-12-07, lane N (7a915fa3): the sail cost is reconciled. Exclusive timing at HEAD, Broadside 960x540: step p50
+  28.40 ms without sails, 34.93 ms with them batched (frame 37.30 ms), 33.97 ms with the floor stop (frame 36.25 ms,
+  27.6 fps). The pair costs 6.5 ms, or 5.6 ms with the floor stop.
+  - The sails now take `newton.stop: "floor"`. A step is converged once its residual is within f32's floor; the
+    default tolerance is below f32's reach for the sails, so every step ran to the caps. From the same state it lands
+    within 0.3 mm of the capped step, at a median of 3/2 Newton iterations.
+  - The C1 field applies on HEAD but waits on coordinator rulings. Its patch brings a three-cut hull test into
+    broadside.test.ts: shots over the rail keep the anchors, and the other ship's sails contact the cut hull.
