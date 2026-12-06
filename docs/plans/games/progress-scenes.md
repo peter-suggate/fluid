@@ -1,20 +1,37 @@
 # Scenes progress
 
-## December 6 captures ready for review
-
-READY FOR REVIEW: Duck Net
-
-READY FOR REVIEW: Canal Digger
-
-READY FOR REVIEW: Dam Keeper
-
-READY FOR REVIEW: Broadside
+## December 6 captures (reviewed 2026-12-06: all four REJECTED with short lists; see Review status)
 
 The current target, previous play camera and revised play camera are side by side in `~/code/me/fluid-scratch/games/scenes/lighting-review/clarity-comparison.jpg`. The companion `clarity-detail-comparison.jpg` uses ungraded crops of the same camera frames. The eight-level sheet is `all-eight-levels.jpg`. Full-size captures and logs live in the per-game scene scratch directories.
 
 ## Review status
 
-The December 6 captures (above) are awaiting Claude's review. The review below is of the previous captures. Check each item against the new frames.
+**Claude review, 2026-12-06 (0fcc994a captures: `clarity-comparison.jpg` and the `*-selected.png` frames), stylised direction.** This is a large step up. All four now read as one stylised family, close to their targets: warm key light with real shadows, rounded worn stone, a good basket, cottages and lighthouse, and grouped foliage. Broadside's shore now hides the basin walls. The art is close. What blocks acceptance is the water at Duck Net's weir and the render cost. All four are still REJECTED, with short lists. Keep Duck Net first.
+
+**Render cost regressed (all games, blocking).** The final material pass raised the opaque pass from 4.5 to 18.6 ms on Duck Net 1, from 3.9 to 9.4 ms on Dam Keeper and from 5.0 to 7.4 ms on Canal 2. Broadside is at 8.8 ms. The target is about 4 ms. The Duck Net and Dam samples are noisy (Duck Net 13–41 ms, Dam 5–11 ms), and the guard saw 15–20% background GPU use, so part of this is contention. Even so, Duck Net's fastest sample, 13 ms, is about 3× the earlier median. Re-time all four exclusively, wait for an idle GPU, and give min and median. Then find which change costs it (UV textures, new grass and flint instances, shadow bias, leaf thickness) by switching one at a time. Keep detail only where it pays at the play camera. Your own level 2 test put the UV creek at +0.95 ms.
+
+REJECTED: Duck Net
+- **The falls still don't read, and the water box shows.** The creek ends at the weir in a smooth vertical translucent face, with no falling sheet, foam or streaks. The plunge pool has a flat face along the stone wall (`duck-net-1-selected.png`, centre right). The white water at the lip is engine work, not scenery: lane G (water rendering) should take a whitewater or aeration request. On your side, break the weir's square, box-section stone corner into the target's stepped, rounded cascade. Coordinate with your existing request to lane N for the staggered crest.
+- **A dark grey block** stands in the plunge pool at the right edge. Remove it, or tell me if it's a gameplay body.
+- **Composition.** This is better, but the roots and canopy still take the top third, the ducks are small, and nothing leads the eye to the falls.
+- Not yours: the white sheet net is lane N.
+
+REJECTED: Canal Digger (close)
+- **The spring doesn't read.** At the top left it's a grey lump with a little water. The target has a round stone well with a visible outflow.
+- **The pale grey smudge** in the bottom-right corner reads as a worn patch with no source. Give it a reason (a path to somewhere) or remove it.
+- **The back hedge** is a flat wall of leaves. Give it depth or gaps.
+- The square dig cuts are gameplay, so that's fine. Not yours: the white wheel is lane G.
+
+REJECTED: Dam Keeper (closest)
+- **The pond** in the middle meadow is a dark square with vertical sides. Make it the target's rounded, reed-edged pond.
+- **The left edge** shows a sliver of cyan water outside the wall at mid-height, and a pale vertical water face at the inlet, top left. Check both for domain or water-box faces.
+- Keep everything else. Not yours: the white sandbag blocks are lane G.
+
+REJECTED: Broadside
+- **The thin straight line** across the near water, bottom right, is still visible (you noted it). Fix it.
+- **The slate is saturated blue-violet** and fights the jade water. The target's stones are warm grey. Pull them toward grey and keep the blue for the sea.
+- **Framing.** Lane B's request above (under half the frame water) is the main render saving here.
+- Not yours: the dark hulls, bare masts and white yards are lane B.
 
 **Previous Claude review, 2026-12-05 late (98af02d6 captures), against handoff §1.** All four were REJECTED. This is a big step up from the primitive dioramas: hero props with rounded, worn edges, real species, readable cottages and masonry. But every frame still hit at least one automatic-rejection item.
 
