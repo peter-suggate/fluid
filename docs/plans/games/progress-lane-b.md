@@ -417,3 +417,13 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   - The body-cut shot is flown at fire time against Box3D, where cloth doesn't exist, so the host passes the arc's
     chords.
   - Up to six cuts can land in one tick; the batched rebuild should take under a frame.
+
+## 2026-12-06: where Broadside's frame goes (lane G's xctrace, ee2ba7d8)
+
+- GPU busy 30.9 ms per frame = step 11.4 ms (before 6a9421c1, so about 10.9 now) + render 19.4 ms (p50, 399 frames).
+- Render is two halves of about 10 ms each:
+  - water optics: composite 5.21, reflections 3.40, isosurface 1.43, interfaces 0.79 ms;
+  - opaque scenery: mesh raster 4.05, dry lighting 2.85, AO/visibility 2.2, shade-history copy 1.15 ms.
+  Without the imported meshes, render is 4.8 ms less. The projected app wall on HEAD is about 33 ms.
+- So the step is about a third of the frame. Render belongs to lane G and Codex (look, camera); lane B does not
+  touch the renderer's shade inputs. Lane G's camera-distance curve is pending.
