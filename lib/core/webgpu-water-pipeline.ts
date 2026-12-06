@@ -50,6 +50,7 @@ import { marchingCubesLookupWGSL } from "./marching-cubes-lookup.wgsl";
 import { BRICK_PHI_KIND, brickPhiWGSL } from "../methods/narrow-band/brick-present-phi.wgsl";
 import type { RenderFrameSeam } from "./render-frame-stages";
 import type { FrameBandPartitioner } from "./webgpu-frame-band-sampler";
+import { WATER_THIN_SHEET_DILATION } from "./water-thin-sheets";
 import {
   disabledRenderStagesEqual,
   NO_DISABLED_RENDER_STAGES,
@@ -435,7 +436,7 @@ fn freeFieldCell(cell: vec3i) -> f32 {
     // the simulation's packed cell volume. Average its corners at the centre.
     if(all(contourFieldDims()==vec3u(dims)+1u)){
       var phi=0.0;for(var k=0u;k<8u;k++){phi+=contourFieldAt(cell+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));}
-      return 0.5-0.125*phi/(u.container.y/u.gridInfo.y);
+      return 0.5-0.125*phi/(u.container.y/u.gridInfo.y)+${WATER_THIN_SHEET_DILATION.toFixed(6)};
     }
   }
   // One load site for the raw and both phi modes (they were the same load), so a brick field's accessor inlines twice.
@@ -877,6 +878,90 @@ fn loadSolidCube(base:vec3i,scale:i32)->array<f32,8>{
 // The cube arrays travel by pointer because WGSL passes arrays by value.
 // A surface LOD coarse crossing (a brick source's 4h edge): its normal is lodCubeNormal's.
 var<private> lodCNormals=false;
+fn renderErosion()->f32{if(umPresentationEnabled()||u.gridInfo.w>=1.5||any(contourFieldDims()!=vec3u(vec3i(u.gridInfo.xyz))+1u)){return 0.0;}return ${WATER_THIN_SHEET_DILATION.toFixed(6)};}
+// The nodal field's quadratic B-spline gradient at a lattice point (uniformPhiNormal's stencil, its vertex indices
+// clamped to the field so it holds at the walls too): xyz the gradient's direction, w the smoothed phi over h. A
+// function of the point alone, so every cube that shares a crossing moves it alike. Zero where a read is not finite.
+fn erosionField(lattice:vec3f)->vec4f{
+  let dims=vec3i(u.gridInfo.xyz);let x=clamp(lattice-vec3f(0.5),vec3f(0.0),vec3f(dims));let center=vec3i(round(x));
+  var weightSum=0.0;var phiSum=0.0;var phiReference=0.0;var derivativeWeightSum=vec3f(0.0);var phiDerivativeSum=vec3f(0.0);
+  for(var oz=-1;oz<=1;oz+=1){for(var oy=-1;oy<=1;oy+=1){for(var ox=-1;ox<=1;ox+=1){
+    let o=vec3i(ox,oy,oz);let q=clamp(center+o,vec3i(0),dims);
+    let delta=vec3f(center+o)-x;
+    let distance=abs(delta);let shoulder=max(vec3f(1.5)-distance,vec3f(0.0));
+    let w=select(0.5*shoulder*shoulder,vec3f(0.75)-delta*delta,distance<=vec3f(0.5));
+    let d=select(sign(delta)*shoulder,2.0*delta,distance<=vec3f(0.5));
+    let weight=w.x*w.y*w.z;let derivativeWeight=vec3f(d.x*w.y*w.z,w.x*d.y*w.z,w.x*w.y*d.z);
+    let phi=normalFieldAt(q);
+    if(!(abs(phi)<1e10)){return vec4f(0.0);}
+    if(ox==-1&&oy==-1&&oz==-1){phiReference=phi;}
+    let relativePhi=phi-phiReference;
+    weightSum+=weight;phiSum+=weight*relativePhi;derivativeWeightSum+=derivativeWeight;phiDerivativeSum+=relativePhi*derivativeWeight;
+  }}}
+  let h=u.container.y/u.gridInfo.y;
+  return vec4f(phiDerivativeSum*weightSum-phiSum*derivativeWeightSum,(phiReference+phiSum/max(weightSum,1e-8))/h);
+}
+// The thin-sheet erosion (water-thin-sheets.ts). The dilated contour (a nodal lattice value + WATER_THIN_SHEET_DILATION:
+// the cell-centred lattice draws a sheet the nodal field holds) is moved back onto the nodal field's zero set: Newton
+// steps along the field's smooth outward direction (a function of the point alone, so the cubes about a crossing move
+// it alike), no further than a cell. On a container face the step keeps to the face (the face's axis taken out of the direction); it fades out from
+// 1.5 h to 2.5 h inside the liquid, so a wall cap's deep rows stay put while its rim follows the free surface.
+fn erosionDirection(lattice:vec3f,n:vec3f)->vec3f{
+  let dims=u.gridInfo.xyz;
+  let wall=(lattice<=vec3f(0.5+1e-4))|(lattice>=dims+vec3f(0.5-1e-4));
+  let p=select(n,vec3f(0.0),wall);let l=length(p);
+  return select(vec3f(0.0),p/max(l,1e-6),l>=1e-6);
+}
+// The trilinear polynomial of one nodal cell's eight vertices (corner, c's) at t (cell-local, any value: past the cell
+// it extrapolates) along dir: x phi / h, y the slope.
+fn erosionAlong(corner:ptr<function,array<f32,8>>,t:vec3f,dir:vec3f,h:f32)->vec2f{
+  let x00=mix((*corner)[0],(*corner)[1],t.x);let x10=mix((*corner)[2],(*corner)[3],t.x);let x01=mix((*corner)[4],(*corner)[5],t.x);let x11=mix((*corner)[6],(*corner)[7],t.x);
+  let y0=mix(x00,x10,t.y);let y1=mix(x01,x11,t.y);
+  let gx=mix(mix((*corner)[1]-(*corner)[0],(*corner)[3]-(*corner)[2],t.y),mix((*corner)[5]-(*corner)[4],(*corner)[7]-(*corner)[6],t.y),t.z);
+  let gy=mix(x10-x00,x11-x01,t.z);
+  let gz=y1-y0;
+  return vec2f(mix(y0,y1,t.z)/h,dot(vec3f(gx,gy,gz)/h,dir));
+}
+// The eight vertices of nodal cell c (vertex c + (k&1, k>>1&1, k>>2) at k), false where a read is not finite.
+fn erosionCorners(c:vec3i,corner:ptr<function,array<f32,8>>)->bool{
+  for(var k=0u;k<8u;k++){let v=normalFieldAt(c+vec3i(i32(k&1u),i32((k>>1u)&1u),i32(k>>2u)));if(!(abs(v)<1e10)){return false;}(*corner)[k]=v;}
+  return true;
+}
+// An h crossing: two Newton steps along the fixed direction on the trilinear field (the physics' own surface), from f
+// (erosionField at the point). Each step reads the nodal cell its start lies in, kept to the cells of erosionField's
+// stencil (vertices round(x) - 1 .. + 1, which every cube about the crossing may read; past them it extrapolates), so
+// the steps depend only on the point and the cubes about a crossing move it alike. The second takes up the first's
+// error where the field bends (a stream under a cell across, the far cell of an air gap's face).
+fn erodeFine(lattice:vec3f,f:vec4f)->vec3f{
+  let g=length(f.xyz);if(g<1e-12){return lattice;}
+  let dir=erosionDirection(lattice,f.xyz/g);if(all(dir==vec3f(0.0))){return lattice;}
+  let dims=vec3i(u.gridInfo.xyz);
+  let x=clamp(lattice-vec3f(0.5),vec3f(0.0),vec3f(dims));
+  let center=vec3i(round(x));let lo=max(center-vec3i(1),vec3i(0));let hi=min(center,dims-vec3i(1));
+  let c=clamp(vec3i(floor(x)),lo,hi);
+  var corner:array<f32,8>;if(!erosionCorners(c,&corner)){return lattice;}
+  let h=u.container.y/u.gridInfo.y;
+  let a=erosionAlong(&corner,x-vec3f(c),dir,h);if(a.y<0.25){return lattice;}
+  let fade=clamp(2.5+a.x,0.0,1.0);
+  var step=clamp(a.x/a.y,-1.0,1.0);
+  let y=x-step*dir;let c2=clamp(vec3i(floor(y)),lo,hi);
+  if(any(c2!=c)&&!erosionCorners(c2,&corner)){return lattice-fade*step*dir;}
+  let b=erosionAlong(&corner,y-vec3f(c2),dir,h);if(b.y>=0.25){step=clamp(step+b.x/b.y,-1.0,1.0);}
+  return lattice-fade*step*dir;
+}
+// A coarse (4h) crossing: the field there is C's smooth interpolant, its gradient lodCubeNormal's (C0 across the coarse
+// cubes, node differences 8 cells apart, C in h units), so the step undoes the dilation by its own slope.
+fn erodeCoarse(lattice:vec3f,cubeBase:vec3f)->vec3f{
+  let f=clamp((lattice-cubeBase)/4.0,vec3f(0.0),vec3f(1.0));var g=vec3f(0.0);
+  for(var k=0u;k<lodBound(8u);k++){
+    let o=vec3u(k&1u,(k>>1u)&1u,k>>2u);let w=select(vec3f(1)-f,f,o!=vec3u(0u));
+    g+=w.x*w.y*w.z*lodGrad[k];
+  }
+  let gradient=g/8.0;let m=length(gradient);if(m<1e-6){return lattice;}
+  let dir=erosionDirection(lattice,gradient/m);if(all(dir==vec3f(0.0))){return lattice;}
+  let slope=dot(gradient,dir);if(slope<0.25){return lattice;}
+  return lattice-clamp(renderErosion()/slope,-1.0,1.0)*dir;
+}
 fn crossing(ia:u32, ib:u32, a: vec3f, b: vec3f, va: f32, vb: f32, cubeBase: vec3f, cubeScale: f32, cubeValue: ptr<function, array<f32, 8>>, dims:vec3f) -> SurfaceVertex {
   let denominator = vb - va;
   var t = 0.5;
@@ -904,9 +989,16 @@ fn crossing(ia:u32, ib:u32, a: vec3f, b: vec3f, va: f32, vb: f32, cubeBase: vec3
   // clipped by the solid field, independently of camera depth or illumination.
   if(contact){return SurfaceVertex(vec4f(latticeWorld(lattice,dims),2),vec4f(surfaceNormal(lattice,cubeBase,cubeScale,&solidValues,dims),0));}
   let fallback=surfaceNormal(lattice, cubeBase, cubeScale, cubeValue,dims);
-  var normal=vec3f(0.0);
-  if(lodCNormals){normal=lodCubeNormal(lattice,cubeBase,fallback);}else{normal=uniformPhiNormal(lattice,fallback);}
-  return SurfaceVertex(vec4f(latticeWorld(lattice,dims), 1.0),vec4f(normal, 0.0));
+  var normal=vec3f(0.0);var at=lattice;
+  if(lodCNormals){normal=lodCubeNormal(lattice,cubeBase,fallback);if(renderErosion()!=0.0){at=erodeCoarse(lattice,cubeBase);}}
+  else if(renderErosion()!=0.0){
+    // The erosion's field is uniformPhiNormal's own stencil: its gradient is the shading normal where that one holds.
+    let f=erosionField(lattice);let g=length(f.xyz);
+    let inner=!(lattice.x<=1.0||lattice.z<=1.0||lattice.x>=dims.x||lattice.z>=dims.z||lattice.y<=1.0);
+    if(inner&&g>1e-12){normal=f.xyz/g;}else{normal=uniformPhiNormal(lattice,fallback);}
+    at=erodeFine(lattice,f);
+  }else{normal=uniformPhiNormal(lattice,fallback);}
+  return SurfaceVertex(vec4f(latticeWorld(at,dims), 1.0),vec4f(normal, 0.0));
 }
 
 // Slots for the current thread's reserved vertex block. Reservation happens
@@ -1286,7 +1378,8 @@ fn lodCapPoint(base:vec3i,a:u32,t:vec2i,dims:vec3f,normal:vec3f)->SurfaceVertex{
   let b=(a+1u)%3u;let c=(a+2u)%3u;
   var lo=base;lo[b]+=t.x;lo[c]+=t.y;let hi=lo+lodAxis(a);
   let lattice=surfaceContactLattice(vec3f(lo),vec3f(hi),0.5,1.0,vec2f(surfaceHaloClearance(lo),surfaceHaloClearance(hi)));
-  return SurfaceVertex(vec4f(latticeWorld(lattice,dims),1.0),vec4f(normal,0.0));
+  var at=lattice;if(renderErosion()!=0.0){at=erodeFine(lattice,erosionField(lattice));}
+  return SurfaceVertex(vec4f(latticeWorld(at,dims),1.0),vec4f(normal,0.0));
 }
 // The cap's boundary cycle (0,0) -> (4,0) -> (4,4) -> (0,4), its sides -c, +b, +c, -b, each in h steps where split:
 // two triangles from corner (0,0) when no side is split, else a fan about the centre (2,2).
@@ -1443,7 +1536,7 @@ fn denseGroupValues(group:vec3u,lane:u32){
         var cell=q;if(p.y==0u){cell.y=1u;}
         var phi=0.0;
         for(var k=0u;k<8u;k++){let c=cell+vec3u(k&1u,(k>>1u)&1u,k>>2u);phi+=denseNodalPhi[c.x+6u*(c.y+6u*c.z)];}
-        value=0.5-0.125*phi/(u.container.y/u.gridInfo.y);
+        value=0.5-0.125*phi/(u.container.y/u.gridInfo.y)+${WATER_THIN_SHEET_DILATION.toFixed(6)};
       }
     }else{value=latticeValue(vec3i(p));}
     denseClassifyValues[slot]=value;
@@ -1548,7 +1641,7 @@ fn extractCoarseMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_
         let b=vec3u((v>>vec3u(3u))-K+vec3i(1));
         if(all(v>=vec3i(0))&&all(v<=cells)&&((kinds>>(b.x+3u*b.y+9u*b.z))&1u)!=0u){phi+=bpPresented(lodBlockTile(e,t0,v));}else{phi+=brickReach(v);}
       }
-      lodWCorner[27u*e+j]=select(select(phi,0.5-phi/band,phiMode),0.5-0.125*phi/h,nodal);
+      lodWCorner[27u*e+j]=select(select(phi,0.5-phi/band,phiMode),0.5-0.125*phi/h+${WATER_THIN_SHEET_DILATION.toFixed(6)},nodal);
     }
   }
   workgroupBarrier();

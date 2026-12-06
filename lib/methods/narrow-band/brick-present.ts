@@ -92,6 +92,7 @@ import { uploadWords, type BrickEngine } from "./brick-engine";
 import { brickOwnerWGSL } from "./brick-owner.wgsl";
 import { BRICK_FILL_PARAM_WORDS, brickFillWGSL } from "./brick-present-fill.wgsl";
 import { BRICK_PHI_KIND, BRICK_PHI_PARAM_WORDS, BRICK_PHI_REACH, BRICK_PHI_SLOT_MASK, brickPhiWGSL } from "./brick-present-phi.wgsl";
+import { WATER_THIN_SHEET_DILATION } from "../../core/water-thin-sheets";
 import { type BrickPhiLodClaims, SURFACE_BLOCK_FOLD, SURFACE_BLOCK_HEADER_WORDS, surfaceBlockCapacity, surfaceBlockWords, surfaceCoarseHeader, surfaceWallHeader } from "../../core/levelset-consumer-abi";
 
 const bricksPerAxis = (L: BrickLayout) => L.lattice.map(n => n >> 3) as unknown as readonly [number, number, number];
@@ -282,11 +283,12 @@ fn presentStagedIndex(t:vec3i,b:vec3i)->u32{let i=vec3u(t-(2*b-vec3i(1)));return
 
 /** The surface blocks (BrickPresentation.surfaceBlocks; DenseLevelSetVolumeConsumerSource.surfaceBlocks). The water
  * pipeline's full scan contours vertexPhi's nodal field: the value at contour lattice point p is
- * 0.5 - 0.125 * (the sum of the vertices p - 1 .. p) / h, 0 on the halo planes (x or z at 0 or n + 1, y at n + 1), and
- * y = 0 repeats y = 1; a cube at base c crosses where its eight corner values are neither all at least 0.5 nor all
- * below it, and its corners read vertices c - 1 .. c + 1. A vertex is classed by its written φ: at or below 0 it
- * makes a value of at least 0.5 (every term non-positive), above PRESENT_SIGN_MARGIN h one below 0.5 (eight such
- * make 0.125 Σ / h at least 1.25e-6, far over 0.5's half ulp, 2^-26), and between the two (or NaN) either.
+ * 0.5 - 0.125 * (the sum of the vertices p - 1 .. p) / h + d (d = WATER_THIN_SHEET_DILATION, water-thin-sheets.ts), 0 on
+ * the halo planes (x or z at 0 or n + 1, y at n + 1), and y = 0 repeats y = 1; a cube at base c crosses where its
+ * eight corner values are neither all at least 0.5 nor all below it, and its corners read vertices c - 1 .. c + 1. A
+ * vertex is classed by its written φ: at or below d h it makes a value of at least 0.5 (every term at most d / 8),
+ * above (PRESENT_SIGN_MARGIN + d) h one below 0.5 (eight such make 0.125 Σ / h - d at least 1.25e-6, far over 0.5's
+ * half ulp, 2^-26), and between the two (or NaN) either.
  * - `signs`, a word a vertex brick (presentVertices writes it with the brick's vertices, so a brick off the list
  *   keeps its word with its texels): two bits (bit 0 a vertex can make 0.5 or more, bit 1 one can make less) for the
  *   brick's vertices, then two for each face's vertex layer (face 2a + s: axis a, s = 0 the low layer, local 0; 1 the
@@ -300,7 +302,7 @@ fn presentStagedIndex(t:vec3i,b:vec3i)->u32{let i=vec3u(t-(2*b-vec3i(1)));return
 const PRESENT_SIGN_MARGIN = 1e-5;
 const SIGNS = /* wgsl */`
 fn presentSignBits(p:f32,l:vec3i)->u32{
-  var c=select(0u,1u,p<=0.0)|select(0u,2u,p>${PRESENT_SIGN_MARGIN}*params.h_m);
+  var c=select(0u,1u,p<=${WATER_THIN_SHEET_DILATION}*params.h_m)|select(0u,2u,p>${PRESENT_SIGN_MARGIN+WATER_THIN_SHEET_DILATION}*params.h_m);
   if(c==0u){c=3u;}
   var bits=c;
   for(var a=0;a<3;a++){
@@ -870,10 +872,10 @@ var<workgroup> pnSolid:atomic<u32>;
     if(presentCand[lid]==0u){f|=16u;}
     var bits=0u;
     if(used){
-      // presentSignBits' classes (1 at or below 0, 2 above the margin, 3 between) of the corner, for the brick and
+      // presentSignBits' classes (1 at or below d, 2 above d + the margin, 3 between) of the corner, for the brick and
       // for the face layers whose vertices a tile with this corner can hold (low face: corners 0..2 an axis, high: 2..3).
-      var k=select(0u,1u,c<=0.0)|select(0u,2u,c>${PRESENT_SIGN_MARGIN});
-      if(c>0.0&&c<=${PRESENT_SIGN_MARGIN}){k=3u;}
+      var k=select(0u,1u,c<=${WATER_THIN_SHEET_DILATION})|select(0u,2u,c>${PRESENT_SIGN_MARGIN+WATER_THIN_SHEET_DILATION});
+      if(c>${WATER_THIN_SHEET_DILATION}&&c<=${PRESENT_SIGN_MARGIN+WATER_THIN_SHEET_DILATION}){k=3u;}
       bits=k;
       for(var a=0;a<3;a++){
         if(ci[a]<=2){bits|=k<<(2u+4u*u32(a));}
