@@ -513,8 +513,10 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     const s = this.options.setup;
     const field = s.boundary ? brickBoundaryImage(scene) : undefined;
     if (s.boundary && field?.length !== s.boundary.length) throw new Error("This edit changes the procedural boundary's bricks; reset the scene to apply it.");
-    const cut = brickStaticCutBricks(trial, s.terrain || field ? { ...(s.terrain ? { terrain: s.terrain } : {}), ...(field ? { boundary: field } : {}), box: s.box ?? s.lattice } : undefined), k = this.brickEngine.layout.cap.k;
-    if (cut > k) throw new Error(`This voxel edit cuts ${cut} bricks, over the ${k} K slots the brick engine was built with; reset the scene to apply it.`);
+    // At most F cut bricks hold a K slot at once (a K slot is a resident F brick's, nbKTake), so the edit fits when
+    // min(cut, F) does: a K pool of F slots takes any edit.
+    const cut = brickStaticCutBricks(trial, s.terrain || field ? { ...(s.terrain ? { terrain: s.terrain } : {}), ...(field ? { boundary: field } : {}), box: s.box ?? s.lattice } : undefined), { k, f } = this.brickEngine.layout.cap;
+    if (Math.min(cut, f) > k) throw new Error(`This voxel edit cuts ${cut} bricks, over the ${k} K slots the brick engine was built with; reset the scene to apply it.`);
     // The detail engines hold the same patches, cut to their boxes and refined (brick-detail-scene.ts).
     for (const d of this.details) {
       try { d.validateSolids(scene); } catch (error) { throw new Error(`${error instanceof Error ? error.message : String(error)}; reset the scene to apply it.`); }

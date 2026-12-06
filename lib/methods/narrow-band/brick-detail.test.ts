@@ -312,6 +312,25 @@ test("the fine engine's bodies: the parent's, one-way, a K slot a fine brick", (
   assert.equal(BrickDetailBodies.prototype.integrate.call({} as BrickDetailBodies), undefined);
 });
 
+test("a live voxel edit: the K preflight counts no more cut bricks than F can hold, so a dig across the lattice fits K = F", async () => {
+  // A K slot is a resident F brick's (nbKTake), so at most F cut bricks hold one at once. The cut count spans the whole
+  // fine lattice, buried bricks too: Canal Digger's dug channel cut 1218 fine bricks against K = F = 480 at budget 128
+  // and was refused (2026-12-06), though no step could take more than 480 K slots.
+  const { sceneWithSolidStroke, solidWorldForFluidLattice } = await import("../../core/solid-world");
+  const scene = teaser({ automaticDetail: { factor: 2, budget: 128 } }), [spec] = specs(scene);
+  const [nx, , nz] = sceneLatticeDimensions(scene, Number.MAX_SAFE_INTEGER);
+  const dug = sceneWithSolidStroke(scene, [{ operation: "fill", minimum: [0, 0, 0], maximumExclusive: [nx, 2, nz], materialId: 2 }]);
+  const trial = spec!.setup.staticMask!.clone();
+  trial.update(solidWorldForFluidLattice(brickDetailSubScene(dug, 2)));
+  const cut = brickStaticCutBricks(trial), f = spec!.setup.capacities.f;
+  assert.ok(cut > f, `the floor slab cuts more fine bricks (${cut}) than the budget's F (${f})`);
+  const validate = (k: number, fCap: number) => BrickDetail.prototype.validateSolids.call({ spec, engine: { layout: { cap: { k, f: fCap } } } } as unknown as BrickDetail, dug);
+  assert.doesNotThrow(() => validate(f, f), "K = F takes any edit");
+  assert.throws(() => validate(f - 1, f), /K slots/, "K under F: the cut bricks may fill it");
+  assert.doesNotThrow(() => validate(cut, 4 * cut), "K at the cut count takes the edit");
+  assert.throws(() => validate(cut - 1, 4 * cut), /K slots/, "one under the cut count, with F to spare, is refused");
+});
+
 test("the fine surface: the floor open, the side walls and lid capped, the budget's pool", () => {
   const mask = { tiles: [16, 16, 16] as [number, number, number], unit: 8, word: 1234, budget: 64 };
   const text = brickDetailSurfaceWGSL({ cells: [128, 128, 128], bricks: [16, 16, 16], h_m: 0.01, origin_m: [0, 0, 0], mask, active: { count: 4, keys: 99 }, far_m: 1 });

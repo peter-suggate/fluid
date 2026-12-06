@@ -309,8 +309,12 @@ export class BrickDetail {
     const trial = mask.clone();
     try { trial.update(solidWorldForFluidLattice(brickDetailSubScene(scene, this.spec.plan.factor))); }
     catch (error) { throw new Error(`This voxel edit needs more of the detail engine's solid mask than it was built with (${error instanceof Error ? error.message : String(error)})`); }
-    const cut = brickStaticCutBricks(trial), k = this.engine.layout.cap.k;
-    if (cut > k) throw new Error(`This voxel edit cuts ${cut} of the detail engine's bricks, over its ${k} K slots`);
+    // A K slot is held by a resident brick alone (nbKTake takes it for an F slot; a leaving brick's F slot is not reused
+    // in the step it gives the K slot back), so at most F cut bricks hold one at once: the edit fits when min(cut, F)
+    // does. The count spans the whole fine lattice, buried bricks too, so a dig of a long channel cuts far more bricks
+    // than the budget's tiles can ever make resident; its pools (brickDetailPools: K = min(the rule, F)) never run out.
+    const cut = brickStaticCutBricks(trial), { k, f } = this.engine.layout.cap;
+    if (Math.min(cut, f) > k) throw new Error(`This voxel edit cuts ${cut} of the detail engine's bricks, over its ${k} K slots`);
   }
 
   /** Fold the live voxel edit (validateSolids first) into this engine's mask and restamp what moved. */
