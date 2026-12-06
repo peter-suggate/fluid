@@ -838,7 +838,7 @@ period. GPU busy is from the xctrace captures in the per-pass table: a different
 | Scene | Wall p50 serial (p90) | Wall p50 pipelined (p90) | GPU busy | Pipelined minus busy | 16.7 ms? |
 |---|---|---|---|---|---|
 | Dam Keeper | 28.46 (39.39) | 20.63 (24.06) | 16.06 | 4.6 | no |
-| Canal Digger 2 | 23.67 (25.13) | PENDING (two tries contended, 24.71 contended) | 14.93 | | |
+| Canal Digger 2 | 23.67 (25.13); rerun pair 31.03 (36.32) | 21.60 (22.76), rerun pair | 14.93 | 6.7 | no |
 | Broadside | 35.89 (37.06) | 33.52 (35.25) | 30.82 | 2.7 | no |
 
 Pipelining hides gap (b), the render end to the next step's start, but not gap (a). The next step cannot be encoded
@@ -848,6 +848,12 @@ close to gap (a)'s 3.4-3.6 ms. Hiding gap (a) too would mean submitting the rend
 which draws the frame from the previous tick's bodies. That changes the frames, so it is not done here. Even with gap (a)
 fully hidden, the floor is GPU busy: Dam 16.06 sits at the 16.7 ms line with no margin and Broadside 30.82 is far over.
 The serial Dam p50 is above the trace's 23 ms wall because the 2400-tick plan includes the heavier late phases.
+Canal 2: the first pipelined run was contended on both tries (24.71 ms, contended, not a result). It was rerun as
+an interleaved pair (`time-pipe-l2.sh`), and both runs of the pair were clean by the GPU guard. That pair's serial
+run (31.03) has a heavier advance than the first serial run (17.3 vs 12.1 ms). The sim is not reproducible and the
+guard does not see CPU load (macOS storage services were at 250% CPU around then), so take serial 23.7-31.0. The
+pipelined 21.6 is the figure to use. Canal 2 has the largest leftover (6.7 ms): its gap (a) is 4.2 ms, plus 1.7 ms
+of small inter-pass gaps.
 
 ### Step vs render inside GPU busy (asked by the coordinator, from the same captures, no new GPU run)
 
@@ -874,6 +880,72 @@ sum is 21.1, above the 19.4 union, because passes overlap on the GPU. The review
 the opaque half. The ocean covering most of the frame adds the water half. Not drawing the imported meshes removes
 4.8 ms of render, mostly from the shading of the pixels they cover. Projected for HEAD with 6a9421c1: busy about
 30.3 ms, app wall about 33 ms (about 30 fps).
+
+### Broadside render vs camera distance (for lane B's budget)
+
+`cam-probe.sh`: Broadside 200 ticks, plan broadside, g-head12, serial mode. Render GPU is the wait after the render's
+submit (`draw gpu`), so the step is already read back. Only `distance_m` changes; the target and lens stay as
+authored. One run per distance, each after an idle GPU, none contended. No screenshots: the shot tick fell past the
+run.
+
+| Camera distance | 11.25 m (authored) | 9 m | 7 m | 5.5 m |
+|---|---|---|---|---|
+| Render GPU p50 (p90), ms | 20.33 (21.37) | 23.66 (24.86) | 26.34 (28.82) | 23.35 (24.78) |
+| Advance p50, ms | 12.81 | 12.62 | 12.84 | 12.67 |
+
+Pulling the camera in makes the render more expensive. A closer camera fills more of the frame with water and hulls,
+and less with distant shore and sky, and the large render passes scale with water pixels and covered pixels. The 5.5 m
+dip is probably the hulls moving partly out of frame (not checked: no shots). The 9 ms render I agreed with lane B,
+conditional on a reframe, is not reachable by reframing. Getting the render down needs a lower cost per water pixel
+and per covered pixel: composite, reflections, mesh raster and dry lighting are about 15.5 ms of the 19.4.
+
+## Duck Net falls whitewater: priced (requested by the coordinator from the scenes review, 2026-12-06)
+
+Request: the water over Duck Net's weir renders as a smooth, clear vertical sheet, while the art target has white
+water at the lip and in the plunge pool. Wanted: an exact, physically grounded option from the sim's own state, with
+no painted overlay, and whether it fits Dam Keeper's inlet too.
+
+What already exists. The particle layer's Motion view (`webgpu-particle-overlay.ts`) is a whitewater model. It is
+the FLIP fluctuation energy of each record (the brick engine publishes it as `P_ENERGY`), following Ihmsen et al.
+2012 and Wretborn et al. 2022. Liquid moving as one body, falling, sliding or streaming, has none. Liquid colliding,
+shearing or breaking has it. A record no grid carries counts its kinetic energy less what falling gives. There is an
+onset at a quarter of full scale, a fade a couple of cells under the surface, and an order-independent optical-depth
+splat with one composite. Today it is a debug view: unlit, drawn after presentation.
+
+Probe (`ww-probe.sh`, g-head12, serial, one run each after an idle GPU, none contended). The harness now has
+`OVERLAY=motion`, which composes that view at full opacity.
+
+| Scene | Render GPU p50 off | With Motion | Cost |
+|---|---|---|---|
+| Duck Net 1 (240 ticks, no plan) | 16.52 | 16.74 | +0.2 ms |
+| Dam Keeper (600 ticks, plan dam) | 11.79 | 12.62 | +0.8 ms |
+
+Single runs from two non-reproducible sims, so treat the cost as within about 0.5 ms. Pictures:
+`fluid-scratch/games/ww/*/t*.png`, `ww/dam-diff-crop.png` (off | motion at the inlet), `ww/duck-diff.png`.
+
+- **Dam inlet:** yes. The river jet's impact in the reservoir lights up as white plumes and streaks around the plunge
+  point. The surrounding sheet flow stays clear.
+- **Duck Net falls:** no visible whitening at the play camera at tick 120. Nothing appears on the falling sheet, and
+  the plunge pool's impact line sits mostly behind the weir wall from this camera. The difference image is the ducks'
+  and the surface's run-to-run divergence, not foam. This is what the physics says too. The nappe carries about
+  8e-3 m²/s per metre of crest (the 4 cm spring jet at 0.9 m/s over a 0.56 m crest), so it is 1-2 cm thick on a 4 cm
+  grid. It falls 0.44 m in about 0.3 s as one coherent body. A real nappe at that scale also stays glassy. White at a
+  small weir's lip comes from a rough or stepped crest breaking the flow.
+
+Recommendation:
+1. Build the Motion energy into the water render as aeration. Splat it as now, then apply it in the layered water
+   optical composite as lit, high-albedo scattering: bubbles scatter sun and sky diffusely and cut transmission. It
+   replaces the unlit post-presentation overlay. It is exact and uses the sim's own state. It costs about the
+   overlay's 0.2-0.8 ms plus a lighting term in the composite. It whitens Dam's inlet, Duck Net's plunge pool where
+   the camera sees the impact, splashes in every game, and Broadside's hull wakes and shot splashes.
+2. Duck Net's lip whitens only if the flow there breaks. The scenes agent's stepped, rounded cascade (already
+   requested of them, with lane N's staggered crest) makes the nappe strike steps, which the sim resolves as
+   fluctuation energy and (1) then shows. The play camera also needs to see the foot of the falls.
+3. Not recommended: a sub-grid aeration model that whitens a coherent sheet by fall distance (jet break-up length,
+   Ervine and Falvey 1987). The sim has no evidence for that white, so it amounts to paint.
+
+Not built, waiting on the coordinator's go. Size: one splat-target hookup into the composite and a lit shading term,
+then a regression for the composite's unchanged output where energy is zero.
 
 ## Dam Keeper scripted throws (parked)
 
