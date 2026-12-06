@@ -745,6 +745,51 @@ before/after to report.
 Broadside mesh split (skip-imported / skip-mesh captures): pending. The first pair ran while another process held the
 GPU 47-95% busy (fluid-gpu-run's busy warning) and is discarded. The rerun waits for an idle GPU.
 
+## Where the GPU idles in the harness frame (lane G, 2026-12-06)
+
+Asked by the games coordinator: wall exceeds GPU busy by 6.9 / 10.0 / 6.9 ms on Dam / Canal 2 / Broadside. Measured
+from the same xctrace captures as the per-pass table, with no new runs. Scratch reducers: `xt/gaps.mts` (each idle gap
+over 20 us in the stepping window, keyed by the encoders either side and split against the CPU encode window of the
+command buffer that ends it), `xt/cbs.mts` (one frame's command buffers, CPU encode vs GPU windows) and
+`xt/encode.mts` (CPU encode per encoder).
+
+Idle per frame (gaps over 20 us): 6.63 / 8.97 / 6.76 ms. Other processes' GPU work inside those gaps: at most 0.04 ms,
+so this is not contention. Two gaps per frame carry 5.70 / 7.27 / 6.12 ms of it:
+
+| Gap (ms/frame) | Dam | Canal 2 | Broadside |
+|---|---|---|---|
+| (a) step's last command buffer ends to render starts | 3.35 | 4.19 | 3.63 |
+| - CPU not yet encoding the render (readback resolves, Box3D after-physics, `renderer.draw` JS) | 0.89 | 0.78 | 1.31 |
+| - Dawn encoding the render command buffer into Metal at `queue.submit` | 2.01 | 2.87 | 1.79 |
+| -- of which the leading pending-command blit (writeBuffer uploads / lazy clears) | 0.92 | 0.75 | 0.84 |
+| - committed, not yet started | 0.45 | 0.55 | 0.52 |
+| (b) render ends to next step starts | 2.36 | 3.08 | 2.49 |
+| - CPU not yet encoding the step (`onSubmittedWorkDone`, `setTimeout(0)` yield, before-physics, step JS) | 1.71 | 2.51 | 1.96 |
+| - Dawn encoding the step | 0.34 | 0.31 | 0.27 |
+| - committed, not yet started | 0.30 | 0.26 | 0.26 |
+| Many small gaps between passes (about 30-60 us each) | 0.93 | 1.70 | 0.64 |
+
+The harness's own split agrees: `renderer.draw` CPU p50 2.35 / 3.21 / 2.06 ms and the yield 0.77 / 0.66 / 0.72 ms.
+
+Cause: the harness frame is fully serial. It awaits `host.advance` (step, then the exchange and volume readback, then
+Box3D), then calls `draw()`, then awaits `onSubmittedWorkDone()`, then yields with `setTimeout(0)`. The GPU never
+has the next command buffer queued while it runs the current one, so every CPU stage between them is exposed as idle.
+The app's loop differs. Its rAF draws are not awaited, and the controller keeps one interaction step pending, so a
+render can sit queued behind a step. Gap (b) is mostly harness pacing. For render work, GPU busy (16.06 / 14.93 /
+30.82 ms) is the better cost figure than the harness wall.
+
+Real costs inside the gaps, which the app also pays:
+- Each step makes a GPU-to-CPU round trip for the fluid exchanges and probe volumes that Box3D needs before the next
+  step. The step chain is serial by design; the app can fill the bubble with the render, but the harness doesn't.
+- Dawn encodes the render command buffer into Metal at submit, 1.8-2.9 ms of CPU. That includes a 0.75-0.92 ms
+  leading blit for pending writeBuffer uploads or lazy clears. In Chrome this runs in the GPU process, off the JS
+  thread, but it is still serial before that submit reaches the GPU.
+- The harness adds one all-domain volume probe to every step. Its pass is 0.49 / 0.45 / 0.11 ms of GPU time.
+
+Ownership: I know of no one who owns this. fluid-29 is no longer listed. Next measurement, not built: a pipelined
+harness mode (submit step N+1 before awaiting the render, no `onSubmittedWorkDone`) to price the wall the app would
+see, and a trace of the leading blit's contents.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
