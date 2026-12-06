@@ -606,7 +606,11 @@ scenery is about 1.8 ms and the voxel mesh about 0.9 ms of the redraw.
   | --- | --- | --- | --- |
   | Canal 2 | 24.07 / 24.07 | 9.46 / 9.45 | 11.82 / 11.76 |
   | Dam Keeper | 30.59 / 24.02 | 10.98 / 8.65 | 14.58 / 11.85 |
-  Dam's "before" round was contended (its step p50 moved 2.7 ms with no step change), so Dam is not a measurement.
+  Dam's "before" round above was contended (its step p50 moved 2.7 ms with no step change). The retime on a quiet
+  machine (`dam-cull-retime3.sh`, load below 8 before each run): frame p50 **22.74 / 22.76**, GPU render p50
+  8.11 / 8.17, step 11.56 / 11.52.
+- **Verdict: an exact path with no measured gain on either level.** Keep it only if per-cluster culling of imported
+  meshes builds on it; otherwise it is a candidate to simplify away.
   On L2 the cull saves nothing visible in the frame: the pass trace shows mesh draw 2.16 ms after, but the
   redraw's cost is mostly the imported scenery, which is culled per instance by a bounding sphere against the
   full frustum and whose big instances (terraces, ground) cover the scissor anyway. Next for the mesh draw:
@@ -648,6 +652,39 @@ Files: `svo-raster-ao.ts`, `webgpu-svo-dry-scene.ts`, `webgpu-renderer.ts`, `rig
   Next ("2b", approved by fluid-29): each body's asymmetric oriented box from its support points in the same ray
   test, and pixels inside the redraw rect dirty only if their G-buffer inputs changed. Cast effects stay with the
   per-pixel ray/AO-reach test. Gate on a frame where a galleon's shadow sweeps across still water and deck.
+
+## 2b: tighter dirty tiles for the temporal reuse (lane G, 2026-12-06) — parked, not landed
+
+Exact everywhere and no faster on any level, so not landed. The patch is
+`fluid-scratch/games/2b-parked.patch` (on 342c7c62); the snapshot is `g-head10`.
+- **2b(a), body boxes.** The light-ray test takes each body's record (sphere radius, then the same oriented
+  candidate box per shape that `bodyCandidateVisible` culls by, plus the ray-origin bias margin), instead of a COM
+  sphere. A source test pinned the box to `bodyCandidateVisible`'s.
+  Gate g-head9: differing 0/0 at L2 2/300/540, Dam 2/450/900, Broadside 60/150/240/330.
+  Dirty tiles unchanged (L2 588, Dam 2169, Broadside 3375). Frame p50 before/after:
+  L2 23.90/23.76, Dam 22.76/22.97, Broadside 36.73/36.82.
+- **2b(b), G-buffer change test.** Inside the redraw rect, a tile is dirty only if the split geometry or identity
+  actually changed. This compares against a history copy (redraw rect only, when the history is from last frame).
+  A summed-area table over the changed tiles is then queried with each tile's read box: horizon taps plus the
+  aligned footprint-mip cells, grown by the importance quad.
+  Gate g-head10: differing 0/0 on all the same ticks (Broadside covers the galleon shadow sweeping over water and
+  deck). Dirty tiles fell: Dam 2169 → 1820/1684, Broadside 3375 → 2372–2006. The frame got slower:
+  | Level | frame p50 before / after | GPU p50 before / after |
+  | --- | --- | --- |
+  | Dam | 21.79 / 22.10 | 7.79 / 8.15 |
+  | Canal 2 | 23.01 / 23.96 | 8.68 / 9.38 |
+  | Broadside | 36.59 / 36.69 | 21.35 / 21.32 |
+  The pass trace puts shadow filtering + AO at 1.64 → 1.97 ms on Dam.
+- **Why the dirty test is not the limiter** (dirty-reason bits read back at the gate tick):
+  - Dam: 1398 of 1677 self-dirty tiles come from changed geometry inside the AO read box, from only 160 changed
+    tiles. The footprint mip's aligned cells carry a moving body's change over a wide area; that is the AO's own
+    data dependence. 279 tiles come from body rays.
+  - Canal 2: 397 of 492 come from geometry, from 54 changed tiles.
+  - Broadside: at ticks 60 and 150 the AO footprint range changed, which dirties every tile.
+  - The producers' footprint normalisation and the reduced all-light pass run full-frame whatever the tile count,
+    so fewer tiles buy little.
+  A tighter test would need the AO itself to change: local footprint normalisation, or a range that doesn't move
+  frame to frame. Not pursued.
 
 ## Dam Keeper scripted throws (parked)
 
