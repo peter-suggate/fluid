@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { importedSurfaceShadowInstances } from "../lib/svo/features/lighting-visibility/imported-surface-shadow";
+import { importedSurfaceShadowCullRecords, importedSurfaceShadowCullWGSL, importedSurfaceShadowInstances, NATIVE_SHADOW_ARGUMENT_WORDS } from "../lib/svo/features/lighting-visibility/imported-surface-shadow";
 import { SvoRasterAo } from "../lib/svo/features/lighting-visibility/svo-raster-ao";
 
 test("native shadows group the complete instance population independently of camera LOD", () => {
@@ -105,25 +105,71 @@ struct Case {centreRadius:vec4f,layerMode:vec4f}
   });
 });
 
-test("GPU shadow cache gate zeroes and restores every indirect group without changing geometry", {skip:!process.env.WEBGPU_NODE_MODULE}, async () => {
+test("native caster cull records carry each instance's group and the group's first instance", () => {
+  const plan = importedSurfaceShadowInstances([{asset:"tree",index:8},{asset:"rock",index:2},{asset:"tree",index:9}], asset => ({tree:12,rock:3})[asset]!);
+  const records = importedSurfaceShadowCullRecords(plan.groups, plan.records, 3);
+  assert.deepEqual([...records.subarray(0,4)], [3,2,3,0], "header: instances, groups, layers");
+  const radius = (r:number) => new Uint32Array(new Float32Array([r]).buffer)[0]!;
+  assert.deepEqual([...records.subarray(4)], [8,radius(12),0,0, 9,radius(12),0,0, 2,radius(3),1,2]);
+});
+
+test("GPU native caster cull keeps, per layer and group, exactly the instances that cast there", {skip:!process.env.WEBGPU_NODE_MODULE}, async () => {
   const {withUniformDevice}=await import("./helpers/uniform-geometric");
   const {readMixedBuffer}=await import("./helpers/uniform-mixed-native-fields");
-  const {importedSurfaceShadowGateWGSL}=await import("../lib/svo/features/lighting-visibility/imported-surface-shadow");
-  await withUniformDevice("Native shadow cache gate",async device=>{
-    const redraw=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-    const records=new Uint32Array([300,0,30,0,0,245, 90,0,330,0,0,1]);
-    const args=device.createBuffer({size:records.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC|GPUBufferUsage.INDIRECT});
-    device.queue.writeBuffer(args,0,records);
-    const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module:device.createShaderModule({code:importedSurfaceShadowGateWGSL}),entryPoint:"main"}});
-    const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:redraw}},{binding:1,resource:{buffer:args}}]});
+  await withUniformDevice("Native shadow caster cull",async device=>{
+    const raster=new SvoRasterAo(device);const internal=raster as unknown as Record<string,any>;
+    // Two sun layers. Stub geometry: an instance casts into layer L when its centre lies within its radius of x = 10 L.
+    raster.update([-32,0,-40],[64,8,80],[.25,.25,.25],[0,1,0]);
+    const instances=Array.from({length:150},(_,i)=>({asset:["tree","rock","fern"][i%3]!,index:i}));
+    const radiusOf={tree:4,rock:2,fern:1} as Record<string,number>;
+    const plan=importedSurfaceShadowInstances(instances,asset=>radiusOf[asset]!);
+    raster.setNativeCasters(plan.groups.map((group,i)=>({...group,indexCount:30+i,firstIndex:100*i})),plan.records);
+    const module=device.createShaderModule({code:`
+struct Lighting {control:vec4u}
+@group(2) @binding(0) var<uniform> rasterLighting:Lighting;
+@group(0) @binding(0) var<storage,read> centres:array<vec4f>;
+struct Primitive {centre:vec3f}
+fn dryPrimitive(i:u32)->Primitive{return Primitive(centres[i].xyz);}
+fn svoPrimitiveCenter_m(p:Primitive)->vec3f{return p.centre;}
+fn rasterNativeCasterVisible(c:vec3f,r:f32,layer:u32)->bool{return abs(c.x-f32(layer)*10.)<=r;}
+${importedSurfaceShadowCullWGSL}`});
+    assert.deepEqual((await module.getCompilationInfo()).messages.filter(m=>m.type==="error"),[]);
+    const centresLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:"read-only-storage"}}]});
+    const lightLayout=device.createBindGroupLayout({entries:[{binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:"uniform"}}]});
+    const emptyLayout=device.createBindGroupLayout({entries:[]});
+    const layout=device.createPipelineLayout({bindGroupLayouts:[centresLayout,emptyLayout,lightLayout,internal.nativeCullLayout]});
+    const [reset,cull]=await Promise.all(["rasterNativeCullReset","rasterNativeCullMain"].map(entryPoint=>device.createComputePipelineAsync({layout,compute:{module,entryPoint}})));
+    const centres=device.createBuffer({size:instances.length*16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    const lights=[0,1].map(layer=>{const buffer=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});device.queue.writeBuffer(buffer,0,new Uint32Array([0,layer,0,0]));return buffer;});
+    const empty=device.createBindGroup({layout:emptyLayout,entries:[]});
     try {
-      for(const mode of [1,0,2,3,0,1]){
-        device.queue.writeBuffer(redraw,0,new Uint32Array([0,0,0,mode,0,0,0,0]));
-        const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(1);pass.end();device.queue.submit([encoder.finish()]);
-        const expected=records.slice();expected[1]=mode?245:0;expected[7]=mode?1:0;
-        assert.deepEqual(new Uint32Array((await readMixedBuffer(device,args)).buffer),expected);
+      const centresGroup=device.createBindGroup({layout:centresLayout,entries:[{binding:0,resource:{buffer:centres}}]});
+      const lightGroups=lights.map(buffer=>device.createBindGroup({layout:lightLayout,entries:[{binding:0,resource:{buffer}}]}));
+      // Two rounds over moved casters: the second round's counts must not inherit the first's.
+      for(const shift of [0,7]){
+        const at=instances.map((_,i)=>((i*37+shift*11)%60)/2-5);
+        device.queue.writeBuffer(centres,0,new Float32Array(at.flatMap(x=>[x,0,0,0])));
+        const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
+        pass.setBindGroup(0,centresGroup);pass.setBindGroup(1,empty);pass.setBindGroup(2,lightGroups[0]!);pass.setBindGroup(3,internal.nativeCullGroup);
+        pass.setPipeline(reset!);pass.dispatchWorkgroups(1);pass.setPipeline(cull!);
+        for(const layer of [0,1]){pass.setBindGroup(2,lightGroups[layer]!);pass.dispatchWorkgroups(Math.ceil(instances.length/64));}
+        pass.end();device.queue.submit([encoder.finish()]);
+        const args=new Uint32Array((await readMixedBuffer(device,raster.nativeDrawArguments!)).buffer);
+        const culled=new Uint32Array((await readMixedBuffer(device,raster.nativeCulledInstances!)).buffer);
+        for(const layer of [0,1]) plan.groups.forEach((group,g)=>{
+          const record=args.subarray((layer*plan.groups.length+g)*NATIVE_SHADOW_ARGUMENT_WORDS,(layer*plan.groups.length+g+1)*NATIVE_SHADOW_ARGUMENT_WORDS);
+          const expected=[];
+          for(let i=group.firstInstance;i<group.firstInstance+group.instanceCount;i++){
+            const primitive=plan.records[i*2]!;if(Math.abs(at[primitive]!-layer*10)<=radiusOf[group.asset]!)expected.push(primitive);
+          }
+          assert.deepEqual([...record],[30+g,expected.length,100*g,0,0],`layer ${layer} ${group.asset} indirect record`);
+          const base=(layer*instances.length+group.firstInstance)*2;
+          const kept=Array.from({length:expected.length},(_,k)=>culled[base+k*2]!);
+          assert.deepEqual(kept.sort((a,b)=>a-b),expected.sort((a,b)=>a-b),`layer ${layer} ${group.asset} kept instances`);
+          for(let k=0;k<expected.length;k++)assert.equal(culled[base+k*2+1],new Uint32Array(new Float32Array([radiusOf[group.asset]!]).buffer)[0],"radius travels with the instance");
+        });
       }
-    } finally {redraw.destroy();args.destroy();}
+    } finally {centres.destroy();for(const buffer of lights)buffer.destroy();raster.destroy();}
   });
 });
 

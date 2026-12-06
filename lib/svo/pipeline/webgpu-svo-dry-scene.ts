@@ -1313,7 +1313,6 @@ export class SparseVoxelDrySceneRenderer {
   private importedSurfaceInstanceIds?: GPUBuffer;
   private importedSurfaceGroupRecords?: GPUBuffer;
   private importedSurfaceGroups: readonly ImportedSurfaceGroup[] = [];
-  private importedShadowInstances?: GPUBuffer;
   private importedShadowGroups: readonly ImportedSurfaceShadowGroup[] = [];
   private importedSurfaceLodLayout?: GPUBindGroupLayout;
   private importedSurfaceLodGroup?: GPUBindGroup;
@@ -1327,7 +1326,7 @@ export class SparseVoxelDrySceneRenderer {
       instanceBytes: this.importedSurfaceInstanceIds?.size ?? 0,
       argumentBytes: this.importedSurfaceDrawArgs?.size ?? 0,
       nativeShadowGroups: this.importedShadowGroups.length,
-      nativeShadowInstanceBytes: this.importedShadowInstances?.size ?? 0,
+      nativeShadowInstanceBytes: this.rasterAo?.nativeCasterBytes ?? 0,
       finestTrianglesAcrossInstances: this.importedSurfaceInstances.reduce((sum,instance)=>sum+(this.importedSurfaceMeshes.get(instance.asset)?.count??0)/3,0),
       sharedNativeMeshBytes: [...this.importedSurfaceMeshes.values()].reduce((sum,mesh)=>sum+mesh.vertices.size+mesh.indices.size,0) };
   }
@@ -5434,21 +5433,17 @@ export class SparseVoxelDrySceneRenderer {
     if (!geometryChanged && !membershipChanged
       && (!instances.length || !this.importedSurfaceLodLayout || this.importedSurfaceLodGroup)) return;
     this.importedSurfaceInstances = instances;
-    this.importedShadowInstances?.destroy();this.importedShadowInstances=undefined;this.importedShadowGroups=[];
+    this.importedShadowGroups=[];
     if(this.rasterAo&&this.experiments.nativeAssetShadows!==false){
       this.rasterAo.invalidateNativeGeometry();
-      this.rasterAo.setNativeDrawArguments(new Uint32Array());
+      this.rasterAo.setNativeCasters([],new Uint32Array());
       if(instances.length){
         const shadows=importedSurfaceShadowInstances(instances,asset=>this.importedSurfaceMeshes.get(asset)!.radius);
         this.importedShadowGroups=shadows.groups;
-        this.importedShadowInstances=this.device.createBuffer({label:"Native shadow full-detail instance records",size:shadows.records.byteLength,usage:GPUBufferUsage.VERTEX,mappedAtCreation:true});
-        new Uint32Array(this.importedShadowInstances.getMappedRange()).set(shadows.records);this.importedShadowInstances.unmap();
-        const args=new Uint32Array(shadows.groups.length*6);
-        shadows.groups.forEach((group,index)=>{
+        this.rasterAo.setNativeCasters(shadows.groups.map(group=>{
           const level=this.importedSurfaceMeshes.get(group.asset)!.levels[0]!;
-          args.set([level.count,0,level.first,0,0,group.instanceCount],index*6);
-        });
-        this.rasterAo.setNativeDrawArguments(args);
+          return {...group,indexCount:level.count,firstIndex:level.first};
+        }),shadows.records);
       }
     }
     if (!instances.length) {
@@ -5488,15 +5483,12 @@ export class SparseVoxelDrySceneRenderer {
   }
 
   /** Finest asset meshes cast independently of the camera's compact LOD list. */
-  private readonly drawImportedShadows = (pass: GPURenderPassEncoder, cutPipeline?: GPURenderPipeline, cachedPipeline?: GPURenderPipeline): void => {
-    if (!this.importedShadowInstances) return;
-    for (const [index,group] of this.importedShadowGroups.entries()) {
-      const mesh=this.importedSurfaceMeshes.get(group.asset)!;
-      pass.setVertexBuffer(0,mesh.vertices);
-      pass.setVertexBuffer(1,this.importedShadowInstances,group.firstInstance*8,group.instanceCount*8);
-      pass.setIndexBuffer(mesh.indices,"uint32");
-      pass.drawIndexedIndirect(this.rasterAo!.nativeDrawArguments!,index*24);
-    }
+  private readonly drawImportedShadows = (pass: GPURenderPassEncoder, layer: number, cutPipeline?: GPURenderPipeline, cachedPipeline?: GPURenderPipeline): void => {
+    if (!this.importedShadowGroups.length) return;
+    this.rasterAo?.drawNativeCasters(pass, layer, index => {
+      const mesh = this.importedSurfaceMeshes.get(this.importedShadowGroups[index]!.asset)!;
+      pass.setVertexBuffer(0, mesh.vertices); pass.setIndexBuffer(mesh.indices, "uint32");
+    });
     const cuts = this.sculptSubstrate?.proxyCount ?? this.scene?.sculptCuts?.[0] ?? 0;
     if (cuts && cutPipeline) {
       if (this.sculptWallMeshEnabled && cachedPipeline && this.sculptWallMesh && this.sculptWallBuild) { pass.setPipeline(cachedPipeline); this.sculptWallMesh.draw(pass); }
@@ -7646,7 +7638,6 @@ export class SparseVoxelDrySceneRenderer {
     this.importedSurfaceLodRecords?.destroy(); this.importedSurfaceDrawArgs?.destroy();
       this.importedSurfaceInstanceIds?.destroy(); this.importedSurfaceGroupRecords?.destroy();
     this.importedSurfaceLodRecords = undefined; this.importedSurfaceDrawArgs = undefined; this.importedSurfaceLodGroup = undefined;
-    this.importedShadowInstances?.destroy(); this.importedShadowInstances = undefined;
     this.importedShadowGroups = [];
     for (const mesh of this.importedSurfaceMeshes.values()) { mesh.vertices.destroy(); mesh.indices.destroy(); }
     this.importedSurfaceMeshes.clear();

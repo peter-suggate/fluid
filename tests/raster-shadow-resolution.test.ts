@@ -46,8 +46,8 @@ test("GPU shadow resizing preserves screen targets and native casters, with matc
     const output=device.createBuffer({size:16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
     try{
       raster.update([-32,0,-40],[64,8,80],[.25,.25,.25],[0,1,0]);raster.ensureSize(32,24);
-      raster.setNativeDrawArguments(new Uint32Array([3,1,0,0,0,1]));
-      const stable=Object.fromEntries(["params","cache","ao","aoRange","aoImportance","shadowVisibility","lightVisibility","guide","tileRequests","exactRequests","nativeDrawArguments","shadowGroups"].map(k=>[k,internal[k]]));
+      raster.setNativeCasters([{asset:"caster",firstInstance:0,instanceCount:1,indexCount:3,firstIndex:0}],new Uint32Array([0,0x3f800000]));
+      const stable=Object.fromEntries(["params","cache","ao","aoRange","aoImportance","shadowVisibility","lightVisibility","guide","tileRequests","exactRequests","nativeDrawArguments","nativeCulledInstances","shadowGroups"].map(k=>[k,internal[k]]));
       const source=rasterAoConsumerWGSL();
       const declarations=source.slice(source.indexOf("struct RasterSpot"),source.indexOf("@group(2) @binding(21)"));
       const module=device.createShaderModule({code:declarations.replaceAll("@group(2)","@group(0)")+`

@@ -19,12 +19,20 @@ for (const nativeShadows of [false, true]) test(`imported surface publication re
   const volume: MeshVolume = { header: MESH_ASSETS[asset]!, bricks: new Map() };
   registerMeshAsset(asset, volume);
   const resources: { destroyed: boolean; words: Uint32Array }[] = [];
-  let groups = 0, shadowInvalidations = 0;
+  let groups = 0, shadowInvalidations = 0, casterLists = 0;
   const shadowAllocation = Number(nativeShadows);
+  // The shadow renderer owns the caster buffers; count the caster lists handed to it.
+  const shadows = { invalidateNativeGeometry: () => shadowInvalidations++,
+    setNativeCasters(casters: { indexCount: number; firstIndex: number }[], records: Uint32Array) {
+      if (!casters.length) return;
+      casterLists++;
+      assert.ok(casters.every(caster => Number.isInteger(caster.indexCount) && Number.isInteger(caster.firstIndex)));
+      assert.equal(records.length % 2, 0);
+    } };
   const renderer = Object.assign(Object.create(SparseVoxelDrySceneRenderer.prototype), {
     sampledVolumePrimitiveIndices: [], importedSurfaceInstances: [], importedSurfaceMeshes: new Map(),
     experiments: { surfaceMesh: true }, importedSurfaceLodLayout: {},
-    rasterAo: nativeShadows ? {invalidateNativeGeometry: () => shadowInvalidations++, setNativeDrawArguments() {}} : undefined,
+    rasterAo: nativeShadows ? shadows : undefined,
     device: {
       createBuffer({ size }: { size: number }) {
         const resource = { destroyed: false, words: new Uint32Array(size / 4),
@@ -49,12 +57,14 @@ for (const nativeShadows of [false, true]) test(`imported surface publication re
     const records = renderer.importedSurfaceLodRecords, args = renderer.importedSurfaceDrawArgs;
     const compactIds = renderer.importedSurfaceInstanceIds, drawGroups = renderer.importedSurfaceGroupRecords;
     const group = renderer.importedSurfaceLodGroup;
-    assert.equal(resources.length, 6 + shadowAllocation);
+    assert.equal(resources.length, 6);
+    assert.equal(casterLists, shadowAllocation);
     assert.equal(records.words[0], 0);
     const moved = scene(); moved.primitiveRecords[0] = 42; // Pose is read from the live scene arena.
     for (const next of [scene(), moved, scene()]) renderer.publishImportedSurfaces(next);
-    assert.equal(resources.length, 6 + shadowAllocation, "equal-content publications allocate no GPU resources");
+    assert.equal(resources.length, 6, "equal-content publications allocate no GPU resources");
     assert.equal(shadowInvalidations, shadowAllocation, "camera/pose publications retain the static caster list");
+    assert.equal(casterLists, shadowAllocation);
     assert.equal(groups, 1);
     assert.equal(renderer.importedSurfaceInstances, instances, "cached draw bundle membership remains valid");
     assert.equal(renderer.importedSurfaceLodRecords, records);
@@ -64,7 +74,8 @@ for (const nativeShadows of [false, true]) test(`imported surface publication re
     assert.equal(renderer.importedSurfaceLodGroup, group);
 
     renderer.publishImportedSurfaces(scene(1));
-    assert.equal(resources.length, 10 + 2 * shadowAllocation, "reindexing instances retains source geometry");
+    assert.equal(resources.length, 10, "reindexing instances retains source geometry");
+    assert.equal(casterLists, 2 * shadowAllocation, "changed membership replaces the caster list");
     assert.equal(renderer.importedSurfaceLodRecords.words[0], 1);
     assert.equal(records.destroyed, true); assert.equal(args.destroyed, true);
     assert.equal(compactIds.destroyed, true); assert.equal(drawGroups.destroyed, true);
@@ -74,21 +85,22 @@ for (const nativeShadows of [false, true]) test(`imported surface publication re
     registerMeshAsset(asset, { ...volume, bricks: new Map() });
     renderer.publishImportedSurfaces(scene(1));
     assert.equal(oldVertices.destroyed, true, "replacement source invalidates cached geometry");
-    assert.equal(resources.length, 16 + 3 * shadowAllocation);
+    assert.equal(resources.length, 16);
+    assert.equal(casterLists, 3 * shadowAllocation);
 
-    const shadowRecords = renderer.importedShadowInstances;
     const carved = { ...scene(1), sculptedPrimitiveIndices: [1], sculptCuts: packSvoSculptCuts([
       { operation: "clear", affectsScenery: true, minimum: [0, 0, 0], maximumExclusive: [1, 1, 1] },
     ], { origin_m: [0, 0, 0], cellSize_m: [.1, .1, .1] }) };
     renderer.publishImportedSurfaces(carved);
-    assert.equal(renderer.importedShadowInstances, shadowRecords, "carving retains the native shadow resources");
+    assert.equal(casterLists, 3 * shadowAllocation, "carving retains the native shadow casters");
     assert.equal(renderer.importedSurfaceInstances.length, 1, "carving retains the native field surface");
     assert.deepEqual(renderer.sampledVolumePrimitiveIndices, [1]);
-    assert.equal(resources.length, 16 + 3 * shadowAllocation, "first cut allocates no mesh or GPU resources");
+    assert.equal(resources.length, 16, "first cut allocates no mesh or GPU resources");
     const vertices = renderer.importedSurfaceMeshes.get(asset).vertices;
     for (const next of [{ ...carved, sculptCuts: carved.sculptCuts.slice() }, scene(1), carved]) {
       renderer.publishImportedSurfaces(next);
-      assert.equal(resources.length, 16 + 3 * shadowAllocation, "edits, undo and redo need no geometry allocation");
+      assert.equal(resources.length, 16, "edits, undo and redo need no geometry allocation");
+      assert.equal(casterLists, 3 * shadowAllocation, "edits, undo and redo keep the caster list");
       assert.equal(renderer.importedSurfaceMeshes.get(asset).vertices, vertices);
     }
     renderer.publishImportedSurfaces(scene(1));
@@ -101,7 +113,8 @@ for (const nativeShadows of [false, true]) test(`imported surface publication re
     assert.equal(renderer.importedSurfaceDrawArgs, undefined);
     assert.equal(renderer.importedSurfaceInstances.length, 0);
     renderer.publishImportedSurfaces(scene());
-    assert.equal(resources.length, resourcesBeforeRemoval + 4 + shadowAllocation, "readding an instance recreates its draw state");
+    assert.equal(resources.length, resourcesBeforeRemoval + 4, "readding an instance recreates its draw state");
+    assert.equal(casterLists, 4 * shadowAllocation, "readding an instance hands over its casters");
     assert.equal(groups, groupsBeforeRemoval + 1);
   } finally { globals.GPUBufferUsage = saved; }
 });

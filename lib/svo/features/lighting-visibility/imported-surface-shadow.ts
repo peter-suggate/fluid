@@ -53,10 +53,10 @@ fn rasterNativeCasterVisible(centre:vec3f,radius:f32,layer:u32)->bool{
   return true;
 }
 struct RasterNativeShadowVertex { @builtin(position) position:vec4f, @location(0) world:vec3f }
-@vertex fn rasterNativeShadowVertex(@location(0) local:vec3f,@location(1) primitive:u32,@location(2) radius:f32)->RasterNativeShadowVertex{
-  let record=dryPrimitive(primitive);let centre=svoPrimitiveCenter_m(record);let layer=rasterLighting.control.y;
-  if(!rasterNativeCasterVisible(centre,radius,layer)){return RasterNativeShadowVertex(vec4f(2,2,2,1),vec3f(0));}
-  let world=centre+svoQuaternionRotate(record.orientation,local);
+// Only instances the cull kept for this layer reach here: each already casts into its redraw.
+@vertex fn rasterNativeShadowVertex(@location(0) local:vec3f,@location(1) primitive:u32)->RasterNativeShadowVertex{
+  let record=dryPrimitive(primitive);let layer=rasterLighting.control.y;
+  let world=svoPrimitiveCenter_m(record)+svoQuaternionRotate(record.orientation,local);
   if(layer>=2u){return RasterNativeShadowVertex(rasterSpotClip(world,rasterLighting.spots[layer-2u]),world);}
   return RasterNativeShadowVertex(vec4f(rasterShadowPosition(world,layer),1),world);
 }
@@ -104,12 +104,46 @@ struct RasterCachedWallVertex { @builtin(position) position:vec4f,@location(0) w
 }
 `;
 
-/** A GPU cache hit suppresses vertex work even before the host has its receipt. */
-export const importedSurfaceShadowGateWGSL = /* wgsl */ `
-struct Redraw {minimum:vec4u,maximum:vec4u}
-@group(0) @binding(0) var<uniform> redraw:Redraw;
-@group(0) @binding(1) var<storage,read_write> args:array<u32>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
- let at=id.x*6u;if(at+5u>=arrayLength(&args)){return;}
- args[at+1u]=select(0u,args[at+5u],redraw.minimum.w!=0u);
+/** Words of one native caster indexed indirect record: index count, instance count, first index, base vertex, first instance. */
+export const NATIVE_SHADOW_ARGUMENT_WORDS = 5;
+
+/**
+ * Native caster cull, appended after importedSurfaceShadowWGSL. A partial
+ * redraw used to run every vertex of every native instance only to reject it
+ * in the vertex stage; the sphere test now runs once an instance, per layer,
+ * and the draws take only what it keeps.
+ *
+ * Records: a header (instances, asset groups, layers), then per instance its
+ * primitive, radius bits, asset group and the group's first instance. Each
+ * layer owns a copy of the instance range and one indexed indirect record per
+ * group, whose instance count the reset zeroes and the cull counts. Draw order
+ * within a group follows the atomics; a depth-only "less" map is the same
+ * whatever the order.
+ */
+export const importedSurfaceShadowCullWGSL = /* wgsl */ `
+@group(3) @binding(40) var<storage,read> rasterNativeCullRecords:array<vec4u>;
+@group(3) @binding(41) var<storage,read_write> rasterNativeCulled:array<vec2u>;
+@group(3) @binding(42) var<storage,read_write> rasterNativeCullArgs:array<atomic<u32>>;
+@compute @workgroup_size(64) fn rasterNativeCullReset(@builtin(global_invocation_id) id:vec3u){
+  let header=rasterNativeCullRecords[0u];
+  if(id.x<header.y*header.z){atomicStore(&rasterNativeCullArgs[id.x*${NATIVE_SHADOW_ARGUMENT_WORDS}u+1u],0u);}
+}
+@compute @workgroup_size(64) fn rasterNativeCullMain(@builtin(global_invocation_id) id:vec3u){
+  let header=rasterNativeCullRecords[0u];let layer=rasterLighting.control.y;
+  if(id.x>=header.x||layer>=header.z){return;}
+  let instance=rasterNativeCullRecords[1u+id.x];
+  if(!rasterNativeCasterVisible(svoPrimitiveCenter_m(dryPrimitive(instance.x)),bitcast<f32>(instance.y),layer)){return;}
+  let slot=atomicAdd(&rasterNativeCullArgs[(layer*header.y+instance.z)*${NATIVE_SHADOW_ARGUMENT_WORDS}u+1u],1u);
+  rasterNativeCulled[layer*header.x+instance.w+slot]=instance.xy;
 }`;
+
+/** The cull's records for `importedSurfaceShadowCullWGSL`, from `importedSurfaceShadowInstances`. */
+export function importedSurfaceShadowCullRecords(groups: readonly ImportedSurfaceShadowGroup[], records: Uint32Array, layers: number): Uint32Array<ArrayBuffer> {
+  const instances = records.length / 2, out = new Uint32Array((1 + instances) * 4);
+  out.set([instances, groups.length, layers, 0]);
+  groups.forEach((group, index) => {
+    for (let i = group.firstInstance; i < group.firstInstance + group.instanceCount; i++)
+      out.set([records[i * 2]!, records[i * 2 + 1]!, index, group.firstInstance], (1 + i) * 4);
+  });
+  return out;
+}
