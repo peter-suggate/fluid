@@ -178,7 +178,7 @@ fn bcWet(c:vec3i,l:u32)->f32{
 fn pbBrickCell(l:u32)->vec3i{return vec3i(i32(l&7u),i32((l>>3u)&7u),i32(l>>6u));}
 ${pbCoupleBrickWGSL({ frac: "bcFrac", pressure: "bcPressure", wet: "bcWet" }, "bodyExchange")}
 var<workgroup> bcHead:vec4u;
-@compute @workgroup_size(128) fn bodyCouple(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
+@compute @workgroup_size(512) fn bodyCouple(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lid:u32){
   // Lane 0: x coupled, y F slot, z K slot, w BMASK (the head's stamp).
   if(lid==0u){
     var head=vec4u(0u,0u,NB_NONE,0u);
@@ -190,14 +190,14 @@ var<workgroup> bcHead:vec4u;
     }
     bcHead=head;
   }
-  pbCoupleClear(lid,128u);
+  pbCoupleClear(lid,512u);
   let head=workgroupUniformLoad(&bcHead);
   if(head.x==0u){return;}
   bcS=head.y;bcK=head.z;
   let dt=nbRingF(cfg.x,NB_RING_DT);bcScale=BC_RHO/dt;
-  pbCoupleBrick(nbFOrigin(head.y),head.w,lid,128u,dt);
+  pbCoupleBrick(nbFOrigin(head.y),head.w,lid,512u,dt);
   workgroupBarrier();
-  pbCoupleFlush(head.w,lid,128u);
+  pbCoupleFlush(head.w,lid,512u);
 }`].join("\n");
   return { label: "bodyCouple", entry: "bodyCouple", code, bindings };
 }

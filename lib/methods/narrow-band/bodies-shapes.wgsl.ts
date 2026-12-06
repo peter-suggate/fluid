@@ -377,8 +377,10 @@ fn pbCoupleBody(owner:u32,id:vec3i,pressure:f32,wet:f32,dt:f32)->PBCouple{
  // Shape distances are exact (1-Lipschitz): a centre farther than half the cell's diagonal from the surface has every
  // face and corner sample on its own side, its face fractions cancel and its fraction is 0 or 1.
  let distance=pbBodyDistance(owner,world);let clear=abs(distance)>0.505*length(h);
+ // The area only scales the pressure and the fraction only scales the wet weight, so each is skipped where its factor
+ // is zero (a dry or body-interior cell's pressure, pmgBodyJ's wet): the words are the same, as 0 times either is 0.
  var area=vec3f(0.0);
- if(!clear){
+ if(!clear&&pressure!=0.0){
   if(!pbShut(owner,id)){
    for(var axis=0u;axis<3u;axis++){
     let low=id-pbEi(axis);
@@ -391,7 +393,7 @@ fn pbCoupleBody(owner:u32,id:vec3i,pressure:f32,wet:f32,dt:f32)->PBCouple{
   out.reaction=pressure*area*dt;
   out.torque=cross(world-pbBodyPositionOf(owner),out.reaction);
  }
- var fraction=select(0.0,1.0,distance<0.0);if(!clear){fraction=pbBodyFraction(owner,id);}
+ var fraction=select(0.0,1.0,distance<0.0);if(!clear&&wet!=0.0){fraction=pbBodyFraction(owner,id);}
  out.wet=wet*fraction;
  return out;
 }

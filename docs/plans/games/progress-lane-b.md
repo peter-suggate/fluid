@@ -164,6 +164,36 @@
   - Not taken: a 3-cell camera-ray window gives 3.74 ms. It is not provably exact (the dry raster's ray differs from
     the composite's at silhouettes), so it was skipped. The refracted ray's geometric bound (water exit, container)
     does not cut the galleon boxes, and that call costs about 1 ms. The remaining cost is rays near the waterline.
+- **6. Frame budget with lane G (2026-12-06).** Split: lane G owns the render passes, lane B owns the step and the
+  sails. One queue runs both, so the frame floor is their GPU sum; pipelining hides only CPU gaps.
+  - Step attribution, uncontended, kernel timer (`frame-split/game-probe.mts` KPROF): **11.8 ms with ships, 2.6 ms
+    without**. A 9 x 6.75 m sea (56% of the area) does not change it, so the galleons' activity drives the step, not
+    the sea area. The camera reframe helps the render only.
+  - By family, with ships: pressure 4.0 (MGPCG 1.25 ms + about 1.1 ms an iteration, 2.5 iterations), bodies 2.1,
+    level set 1.3, velocity 1.1, census 0.9, particles 0.5, present 0.4. 378 dispatches over 180 kernel kinds, a flat,
+    latency-bound profile.
+  - **Exact body savings, this commit:** `bodyCouple` at 512 lanes (it was 128), and `pbCoupleBody` skips the area
+    when the pressure is 0 and the fraction when the wet weight is 0 (0 times either is 0). Per step:
+
+    | kernel (ms) | before | 512 lanes | + skips |
+    | --- | --- | --- | --- |
+    | bodyCouple | 0.78 | 0.66 | 0.43 |
+    | pmgBodyJ | 0.40 | 0.42 | 0.37 |
+    | bodyStamp | 0.69 | 0.68 | 0.62 |
+
+    Bodies 2.14 → about 1.64 ms; step 11.57 → 10.79 ms. GPU parity 23/23 (bodies-shapes, pressure-monolithic,
+    pressure-inside, pressure-rows). The R7 couple parity test now treats -0 and +0 as one word: a zero-pressure
+    cell's reaction is +0 where `0 * area` gave -0, and `pbFixed` takes both to 0.
+  - **The 6 ms step is not reachable in-lane.** The engine's active-scene floor is about 10 ms, and 10 + 9 ms of
+    render is over 16.7. Lane G agrees. The decision is the coordinator's: an engine step-floor project, or Broadside
+    below 60 fps.
+  - **Sails at 1 ms or less are not reachable on lane N's solver** (6-12 ms a document whatever its size: about 550
+    mostly empty detection launches, and PCG capped at 40 iterations). Options for the coordinator: rigid sails
+    (0 ms) or engine work in lane N.
+  - Camera request filed for the scene owner in progress-scenes.md (reframe on the ships and shore with under half
+    the frame water; optionally a smaller sea or land in the far water). It is for the render budget.
+  - Further exact body savings left (about 0.5 ms): share stamp samples in workgroup memory (neighbour cells are
+    recomputed 3 times), reuse pmgBodyJ's quantized area in bodyCouple, workgroup-shared `pbShut` bits in couple.
 
 ## Galleon as a sampled-volume rigid shape (CPU side, 2026-12-05)
 

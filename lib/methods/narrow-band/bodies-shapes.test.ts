@@ -325,6 +325,9 @@ test("bodies-shapes R7: couple's per-cell reaction, torque, wet weight and near 
     // About 240 of the reacting pairs lie off the rule (2361 masked); the masked ones are checked against the Float64
     // mirror of the rule (R6/R7 mirror test below).
     assert.ok(reacting > 200 && masked > 0, `reacting pairs ${reacting} (${masked} masked)`);
+    // Signed zeros are one value to the engine (pbFixed takes both to 0). A zero-pressure cell skips its area, so its
+    // reaction and torque are +0 where 0 * area gave -0.
+    for (const a of [old, got]) for (let w = 0; w < a.length; w++) if (a[w] === 0x80000000 && w % COUPLE_WORDS < 6) a[w] = 0;
     const r = ulpCompare(old, got);
     assert.equal(r.differ, 0, `${r.differ} words differ (first ${r.first}: pair ${Math.floor((r.first ?? 0) / COUPLE_WORDS)}, word ${(r.first ?? 0) % COUPLE_WORDS}; max ${r.maxUlp} ulp)`);
   });
