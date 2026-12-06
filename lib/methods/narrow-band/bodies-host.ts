@@ -74,6 +74,23 @@ export function brickRigidBodyGaps(scene: SceneDescription): string[] {
   return gaps;
 }
 
+/**
+ * RING.BODY_FIXED's key for one body of a sync (undefined: never kept), under the same roster and shapes (shapeKey):
+ * - a static body that nothing moves (no kinematic plugin, prescribed motion, pose track, hinge or launcher);
+ * - in an interactive scene (`interactive`: the world owns every pose, integrate never runs the GPU integrator), a
+ *   world-kinematic body (RigidBodyState.kinematic, Box3D's kinematic authority): the roster is its pose each sync,
+ *   so an unchanged pose and velocities are an unchanged body.
+ * Equal keys on consecutive syncs mean its stamp of a brick is the last step's, word for word (bodyStamp keeps it).
+ */
+export function brickFixedBodyKey(b: RigidBodyState, interactive: boolean): string | undefined {
+  const d = b.description;
+  if (b.held) return undefined;
+  const scenery = d.motion === "static" && !d.kinematic && !d.prescribedMotion && !d.poseTrack && !d.springHingeZ && !d.launcher && !d.motorAttachment;
+  const worldKinematic = interactive && b.kinematic === true && !d.prescribedMotion && !d.poseTrack && !d.springHingeZ && !d.launcher && !d.motorAttachment;
+  if (!scenery && !worldKinematic) return undefined;
+  return JSON.stringify([d.id, b.position_m, b.orientation, b.linearVelocity_m_s, b.angularVelocity_rad_s]);
+}
+
 export class BrickRigidBodies implements BrickBodiesBinding {
   readonly frame_m: Vec3;
   readonly h_m: number;
@@ -172,14 +189,7 @@ export class BrickRigidBodies implements BrickBodiesBinding {
     const shapeKey = JSON.stringify(active.map(b => [b.description.id, b.description.shape, b.description.dimensions_m, b.description.sampledVolume ?? null, b.description.fluidBoundary ?? "", b.description.cuts ?? []]));
     const shapeChanged = shapeKey !== this.shapeKey;
     if (shapeChanged) { this.shapeKey = shapeKey; this.generation = (this.generation + 1) >>> 0; }
-    // RING.BODY_FIXED: a static body that nothing moves (no kinematic plugin, prescribed motion, pose track, hinge or
-    // launcher) whose pose and velocities equal the last sync's, under the same roster and shapes. Its stamp of a brick
-    // is then the last step's, word for word (bodyStamp keeps it).
-    const keys = active.map(b => {
-      const d = b.description;
-      if (d.motion !== "static" || d.kinematic || d.prescribedMotion || d.poseTrack || d.springHingeZ || d.launcher || d.motorAttachment || b.held) return undefined;
-      return JSON.stringify([d.id, b.position_m, b.orientation, b.linearVelocity_m_s, b.angularVelocity_rad_s]);
-    });
+    const keys = active.map(b => brickFixedBodyKey(b, this.external !== undefined));
     let fixed = 0;
     if (!shapeChanged) keys.forEach((k, i) => { if (k !== undefined && k === this.fixedKeys[i]) fixed |= 1 << i; });
     this.fixedKeys = keys;

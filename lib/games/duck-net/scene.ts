@@ -17,7 +17,8 @@ import type { EntityRecord } from "../../interaction/contracts";
 import { gameDocument, gameEntity, gameKitBundle, roundKind } from "../kit";
 import { duckNetBehaviors } from "./plugins";
 import { NET_CONTROLS, netKind, poleKind } from "./net";
-import { basketKind, duckKind, fallsKind } from "./duck";
+import { basketKind, duckKind, fallsKind, RACE_BASKET } from "./duck";
+import woodland from "../../core/imported-assets/metadata/duck-net-woodland.json";
 import { netClothDocument } from "./net-cloth";
 import { applyDuckNetLook } from "./look";
 
@@ -45,6 +46,18 @@ const size = (b: Box) => ({ width: b.max[0] - b.min[0], height: b.max[1] - b.min
 
 /** The net: poles along x, the cloth between them (its rest width wider than the hands hold the poles apart: the slack
  * is the trough). */
+/**
+ * The basket entity, where the scenes agent placed the woven basket (its woodland instance, which look.ts leaves out
+ * of the scenery: the entity's body is the one basket).
+ */
+export function duckNetBasket(level: number, target: number): EntityRecord {
+  const placed = woodland.instances.filter(i => i.asset === RACE_BASKET.asset && i.levels.includes(level));
+  if (placed.length !== 1) throw new Error(`Duck Net level ${level} needs exactly one ${RACE_BASKET.asset} in the woodland, found ${placed.length}`);
+  const [{ position: [x, y, z], yaw }] = placed as [typeof placed[number]];
+  const e = gameEntity(basketKind, "basket", { x: x!, y: y!, z: z! }, { target }, "Basket");
+  return { ...e, transform: { ...e.transform, orientation: { w: Math.cos(yaw / 2), x: 0, y: Math.sin(yaw / 2), z: 0 } } };
+}
+
 export const NET = { length_m: 0.45, width_m: 0.5, spread_m: 0.4, columns: 14, rows: 12 } as const;
 /** A rock duck: the same duck in stone (it sinks, rolls along the bed and weighs the net down). */
 export const ROCK_DUCK_DENSITY = 2400;
@@ -116,11 +129,11 @@ export function createDuckNetScene(level: DuckNetLevel): SceneDescription {
   const entities: EntityRecord[] = [
     gameEntity(roundKind, "round", { x: 0, y: y - 0.1, z: 0 }, { title: round.title, intro: round.intro, controls: NET_CONTROLS,
       durationS: round.durationS, win: "objectives", next: round.next, won: level === 3 ? "Every duck is home. Lovely netting!" : "The ducks are safe!", lost: "Too many ducks went over the falls." }, "Round"),
-    gameEntity(poleKind, "pole-left", { x: home.x, y: carry, z: home.z - NET.width_m / 2 }, { length: NET.length_m }, "Left pole"),
-    gameEntity(poleKind, "pole-right", { x: home.x, y: carry, z: home.z + NET.width_m / 2 }, { length: NET.length_m }, "Right pole"),
-    gameEntity(netKind, "net", { x: home.x, y: carry + 0.1, z: home.z }, { spread: NET.spread_m, waterY: n.waterY, carryY: carry, dipY: n.dipY, poleLength: NET.length_m,
+    gameEntity(poleKind, "pole-left", { x: home.x, y: carry, z: home.z - NET.width_m / 2 }, {}, "Left pole"),
+    gameEntity(poleKind, "pole-right", { x: home.x, y: carry, z: home.z + NET.width_m / 2 }, {}, "Right pole"),
+    gameEntity(netKind, "net", { x: home.x, y: carry + 0.1, z: home.z }, { spread: NET.spread_m, waterY: n.waterY, carryY: carry, dipY: n.dipY,
       minX: n.minX, maxX: n.maxX, minZ: n.minZ, maxZ: n.maxZ, homeX: home.x, homeZ: home.z, catchX: (n.minX + n.maxX) / 2, catchZ: 0, gravityY: scene.fluid.gravity_m_s2.y }, "Net"),
-    gameEntity(basketKind, "basket", centre(m.basket), { ...size(m.basket), target: round.target }, "Basket"),
+    duckNetBasket(level, round.target),
     gameEntity(fallsKind, "falls", centre(m.falls), { ...size(m.falls), maxLost: level === 1 ? 4 : 5 }, "Waterfall"),
   ];
   for (const d of m.ducks) {

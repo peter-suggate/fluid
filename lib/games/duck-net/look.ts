@@ -33,7 +33,7 @@ function sceneryNode(instance: typeof woodland.instances[number], index: number)
 }
 
 export function applyDuckNetLook(scene: SceneDescription, level: number): void {
-  const instances = woodland.instances.filter(instance => instance.levels.includes(level));
+  const instances = woodland.instances.filter(instance => instance.levels.includes(level) && instance.asset !== "brook-race-basket"); // Duck Net's basket entity owns the basket (scene.ts duckNetBasket)
   if (!instances.length) throw new Error(`Duck Net has no scenery for level ${level}`);
   if (scene.solidBoundary?.collision !== "voxels") throw new Error("Duck Net requires its authored terrain collision prefix");
   scene.scenery = {

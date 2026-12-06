@@ -23,9 +23,15 @@ import { brickBoundaryImage } from '../../../methods/narrow-band/brick-boundary.
 import { rigidAppearanceSkin } from '../../../core/rigid-appearance';
 import { ROCK_DUCK_RENDER_SHAPE, RUBBER_DUCK_RENDER_SHAPE } from '../../../core/rubber-duck-render';
 import duckAsset from '../../../core/imported-assets/rubber-duck.generated.json';
-import { duckRuntime } from '../duck';
-import { DUCK_NET_LEVELS, createDuckNetScene, duckNetSceneId, duckNetTerrainPatches } from '../scene';
+import { duckRuntime, RUBBER_DUCK, STONE_DUCK } from '../duck';
+import { NET_POLE, poleRuntime } from '../net';
+import { sampledBodyGeometry } from '../../../core/sampled-body';
+import { loadDuckNetModels } from './models';
+import { DUCK_NET_LEVELS, ROCK_DUCK_DENSITY, createDuckNetScene, duckNetSceneId, duckNetTerrainPatches } from '../scene';
 import data from '../duck-net.generated.json';
+
+// The ducks' and poles' bodies are their models (the app's loader registers them before any body is built).
+loadDuckNetModels();
 
 test('every Duck Net level is a valid brick-engine scene whose plan the app hosts with the cloth', () => {
   for (const level of DUCK_NET_LEVELS) {
@@ -112,15 +118,36 @@ test('terrain is whole-cell fills from the container corner, and anything else f
   assert.throws(() => duckNetTerrainPatches(scene, [{ op: 'fill', min: [0, 0, 0], max: [0.1, 0.1, 0.1], material: 'lava' as never }]), /not a voxel material/);
 });
 
-test('a duck is drawn inside its body box; its collision shape stays the box; a duck skin on another shape fails', () => {
+test('a duck is its model\'s sampled-volume body (rubber or stone), held by Box3D\'s proxy boxes; so is each net pole', () => {
+  loadDuckNetModels();
   const scene = createDuckNetScene(2);
-  const records = scene.interaction!.entities.filter(e => e.kind === 'duck.duck');
-  for (const record of records) {
+  for (const record of scene.interaction!.entities.filter(e => e.kind === 'duck.duck')) {
     const recipe = duckRuntime.body!(record.behaviors[0]! as never);
-    const rock = record.config.rock === true;
-    assert.equal(recipe.appearance, rock ? 'rock-duck' : 'rubber-duck');
-    assert.equal(recipe.shape.shape, 'box');
+    const spec = record.config.rock === true ? STONE_DUCK : RUBBER_DUCK;
+    assert.deepEqual(recipe.sampledVolume, spec);
+    assert.equal(recipe.appearance, undefined, 'the model draws itself');
+    assert.ok(recipe.colliders!.length > 0 && recipe.cuts!.length === 0);
+    // Box3D's proxy weighs what the model does at the duck's density.
+    const mass = recipe.colliders!.reduce((m, c) => m + c.density_kg_m3! * c.dimensions_m.x * c.dimensions_m.y * c.dimensions_m.z, 0);
+    const model = sampledBodyGeometry(spec).massProperties(recipe.density!).mass_kg;
+    assert.ok(Math.abs(mass - model) < 5e-3 * model, `proxy mass ${mass} against the model's ${model}`);
   }
+  assert.ok(sampledBodyGeometry(RUBBER_DUCK).massProperties(160).mass_kg < sampledBodyGeometry(RUBBER_DUCK).massProperties(1000).mass_kg / 2, 'a rubber duck floats high');
+  assert.ok(sampledBodyGeometry(STONE_DUCK).massProperties(ROCK_DUCK_DENSITY).mass_kg > sampledBodyGeometry(STONE_DUCK).massProperties(1000).mass_kg, 'a stone duck sinks');
+  for (const record of scene.interaction!.entities.filter(e => e.kind === 'duck.pole')) {
+    const recipe = poleRuntime.body!(record.behaviors[0]! as never);
+    assert.deepEqual(recipe.sampledVolume, NET_POLE);
+    assert.ok(recipe.colliders!.length > 0);
+  }
+  // The physics scene the fluid gets: each duck and pole once, as its geometry.
+  const bodies = interactionScene(scene).rigidBodies.filter(b => b.id.startsWith('interactive:'));
+  assert.equal(bodies.length, 7 + 2 + 1, 'seven ducks, two poles, the basket');
+  for (const b of bodies) assert.equal(b.shape, 'sampled-volume', b.id);
+  // A model nobody loaded fails explicitly, never an empty body.
+  assert.throws(() => sampledBodyGeometry({ asset: 'brook-no-such-duck', scale: 1, shell_m: 0.05 }));
+});
+
+test('the renderer\'s duck skins: a duck skin on a box draws, on another shape fails', () => {
   const body = { id: 'd', name: 'd', shape: 'box' as const, dimensions_m: { x: 0.09, y: 0.07, z: 0.075 }, position_m: { x: 0, y: 1, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 },
     density_kg_m3: 160, friction: 0.6, restitution: 0.2, linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 }, motion: 'dynamic' as const };
   assert.deepEqual(rigidAppearanceSkin({ ...body, appearance: 'rubber-duck' })?.shape, RUBBER_DUCK_RENDER_SHAPE);

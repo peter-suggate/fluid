@@ -5,7 +5,7 @@ import { damBreakSignedDistanceAtNode, initialFluidBrickSignedDistanceAtNode,
   sceneInitialLiquidVolumes, INITIAL_FLUID_BRICK_SIZE } from "./initial-fluid";
 import { sceneHasTerrain, terrainColumnHeights } from "./terrain";
 import { sampleSolidWorld, solidWorldForScene } from "./solid-world";
-import { quaternionInverseRotate, rigidSampledGeometry } from "./rigid-body";
+import { boundingRadius, quaternionInverseRotate, rigidSampledGeometry } from "./rigid-body";
 import { sceneShape } from "./scene-shape";
 import type { InitialLiquidBox, SceneDescription, Vec3 } from "./model";
 import { sceneFluidBoxScene, sceneFluidLatticeDimensions, sceneLatticeDimensions } from "./scene-lattice-dimensions";
@@ -219,20 +219,26 @@ function bodyCellSolid(scene: SceneDescription, dimensions: readonly [number, nu
   if (bodies.length === 0) return undefined;
   const [nx, ny, nz] = dimensions, c = scene.container;
   const h = [c.width_m/nx, c.height_m/ny, c.depth_m/nz], reach = 0.4*Math.hypot(h[0]!, h[1]!, h[2]!);
-  const shapes = bodies.map(body => { const shape = sceneShape(body.shape);
-    return { body, shape, interior: body.fluidBoundary === "interior", radius: shape.boundingRadius_m(body.dimensions_m) }; });
+  // A sampled-volume body's solid is its collision grid's (the fluid's body solid reads the same field).
+  const shapes = bodies.map(body => {
+    if (body.shape === "sampled-volume") {
+      const geometry = rigidSampledGeometry(body);
+      return { body, inside: (local: Vec3) => geometry.fluidDistance(local, body.cuts) < 0, interior: body.fluidBoundary === "interior", radius: boundingRadius(body) };
+    }
+    const shape = sceneShape(body.shape);
+    return { body, inside: (local: Vec3) => shape.inside(body.dimensions_m, local), interior: body.fluidBoundary === "interior", radius: boundingRadius(body) }; });
   return (x, y, z) => {
     const centre = { x: ((x+0.5)/nx-0.5)*c.width_m, y: (y+0.5)/ny*c.height_m, z: ((z+0.5)/nz-0.5)*c.depth_m };
     let mask = 0;
     for (const entry of shapes) {
-      const { body, shape, interior } = entry, p = body.position_m;
+      const { body, inside, interior } = entry, p = body.position_m;
       if (!interior && Math.hypot(centre.x-p.x, centre.y-p.y, centre.z-p.z) > entry.radius+reach) continue;
       for (let corner=0; corner<8; corner++) {
         const bit = 1 << corner;
         if (mask & bit) continue;
         const local = quaternionInverseRotate(body.orientation, {
           x: centre.x+(corner&1 ? 0.4 : -0.4)*h[0]!-p.x, y: centre.y+(corner&2 ? 0.4 : -0.4)*h[1]!-p.y, z: centre.z+(corner&4 ? 0.4 : -0.4)*h[2]!-p.z });
-        if (shape.inside(body.dimensions_m, local) !== interior) mask |= bit;
+        if (inside(local) !== interior) mask |= bit;
       }
       if (mask === 255) return 2;
     }

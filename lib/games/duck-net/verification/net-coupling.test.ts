@@ -18,8 +18,9 @@ import { createEmptyScene } from '../../../core/empty-scene';
 import { validateScene, type SceneDescription } from '../../../core/model';
 import { gameEntity } from '../../kit';
 import { netKind, poleKind } from '../net';
-import { duckDimensions, duckKind, duckRuntime } from '../duck';
-import type { SampledBodyGeometry } from '../../../core/sampled-body';
+import { duckKind, RUBBER_DUCK } from '../duck';
+import { sampledBodyGeometry } from '../../../core/sampled-body';
+import { loadDuckNetModels } from './models';
 import { netClothDocument } from '../net-cloth';
 import type { ClothPerformanceSample } from '../../../cloth/stage-timing';
 
@@ -32,10 +33,8 @@ const NET_X = 0.15, CARRY_Y = 0.65, DIP_Y = 0.31, L = 0.45, W = 0.5, SPREAD = 0.
  * From NET_X - 0.5 it reached only the trough's hem by then, and the lifting hem flung it out past a pole.
  */
 const DUCK_X = Number(process.env.DUCK_NET_PROBE_DUCK_X ?? NET_X - 0.35);
-/** The duck's box (duck.duck's defaults): half extents. */
-const DUCK_HALF = [0.045, 0.035, 0.0375] as const;
-/** Its mass: density 160 kg/m^3 over the box (76 g). */
-const DUCK_MASS_KG = 160 * 8 * DUCK_HALF[0] * DUCK_HALF[1] * DUCK_HALF[2];
+/** The rubber duck's mass: duck.duck's density (160 kg/m^3) over the model's enclosed volume (about 25 g). */
+const duckMass_kg = () => { loadDuckNetModels(); return sampledBodyGeometry(RUBBER_DUCK).massProperties(160).mass_kg; };
 
 export function createNetProbeScene(withNet = true): SceneDescription {
   const scene = createEmptyScene({ sceneId: 'duck-net-probe', extents_m: { x: 1.6, y: 0.8, z: 0.8 }, finestCellSize_m: 0.05 });
@@ -50,7 +49,7 @@ export function createNetProbeScene(withNet = true): SceneDescription {
     entities.push(
       gameEntity(poleKind, 'pole-left', { x: NET_X, y: CARRY_Y, z: -W / 2 }, { length: L }),
       gameEntity(poleKind, 'pole-right', { x: NET_X, y: CARRY_Y, z: W / 2 }, { length: L }),
-      gameEntity(netKind, 'net', { x: NET_X, y: CARRY_Y + 0.1, z: 0 }, { spread: SPREAD, waterY: 0.4, carryY: CARRY_Y, dipY: DIP_Y, poleLength: L,
+      gameEntity(netKind, 'net', { x: NET_X, y: CARRY_Y + 0.1, z: 0 }, { spread: SPREAD, waterY: 0.4, carryY: CARRY_Y, dipY: DIP_Y,
         autopilot: true, autopilotPeriod: 4, catchX: NET_X, catchZ: 0, homeX: NET_X - 0.25, homeZ: 0 }));
     scene.cloth = [netClothDocument({ centre_m: [NET_X, CARRY_Y, 0], length_m: L, width_m: W, columns: 14, rows: 12, left: 'interactive:pole-left', right: 'interactive:pole-right' })];
   }
@@ -62,30 +61,9 @@ test('the probe scenes validate', () => {
   for (const net of [true, false]) assert.deepEqual(validateScene(createNetProbeScene(net)), []);
 });
 
-/**
- * DUCK_NET_PROBE_MESH=1 (measurement): the duck as the rubber duck's sampled-volume mesh (a solid body at the box's
- * 76 g, its Box3D proxy boxes), so the cloth contacts the fluid's collision grid of the mesh. The duck kind itself
- * stays a box: a mesh duck in the game needs its geometry loaded per entity (the host's `sampledBodies`).
- */
-let meshDuck: SampledBodyGeometry | undefined;
-async function useMeshDuck(): Promise<SampledBodyGeometry> {
-  if (meshDuck) return meshDuck;
-  const { readFileSync } = await import('node:fs'), { gunzipSync } = await import('node:zlib');
-  const { decodeMeshVolume } = await import('../../../core/imported-assets/mesh-volume');
-  const { registerSampledBodyGeometry, SampledBodyGeometry } = await import('../../../core/sampled-body');
-  const spec = { asset: 'brook-rubber-duck', scale: 1, shell_m: 0.05 };
-  const g = registerSampledBodyGeometry(new SampledBodyGeometry(spec, decodeMeshVolume(gunzipSync(readFileSync(new URL('../../../../public/assets/duck-net/brook-rubber-duck.fvx.gz', import.meta.url))), false)));
-  const density = DUCK_MASS_KG / g.massProperties(1).volume_m3;
-  const colliders = g.proxyBoxes(density, 4).map((box, i) => ({ id: `proxy-${i}`, offset_m: { ...box.center_m }, density_kg_m3: box.density_kg_m3,
-    dimensions_m: { x: 2 * box.halfExtents_m.x, y: 2 * box.halfExtents_m.y, z: 2 * box.halfExtents_m.z } }));
-  (duckRuntime as { body: typeof duckRuntime.body }).body = e => ({ shape: { shape: 'box', dimensions_m: duckDimensions(e.config) }, sampledVolume: spec,
-    motion: 'dynamic', density, friction: 0.6, restitution: 0.2, colliders, cuts: [], appearance: 'rubber-duck' });
-  console.log(`# mesh duck: grid ${g.cells.join('x')} at ${(1000 * g.cell_m).toFixed(2)} mm, ${colliders.length} proxies, density ${density.toFixed(1)}`);
-  return meshDuck = g;
-}
 
 async function run(withNet: boolean) {
-  if (process.env.DUCK_NET_PROBE_MESH) await useMeshDuck();
+  loadDuckNetModels();
   const { withUniformDevice } = await import('../../../../tests/helpers/uniform-geometric');
   const { getMethod } = await import('../../../core/method-registry');
   const { resolveMethodValues } = await import('../../../core/method-contract');
@@ -188,9 +166,10 @@ test('the net billows in the current, scoops a floating duck out of the water, a
   // free duck floats over the last second by at least its own half height. (The trough sags about 0.15 m below the
   // carried poles, so the duck's bottom sits near the free duck's top: a geometric threshold there is not the claim.)
   const duck = netted.duck.at(-1)!, freeHigh = Math.max(...plain.duck.slice(-60).map(p => p.y));
-  const weight_N_s = DUCK_MASS_KG * 9.80665 / 60, wetLast = Math.max(...netted.duckFluid_N_s.slice(-15));
+  const duckModel = sampledBodyGeometry(RUBBER_DUCK), halfHeight = (duckModel.bounds.max.y - duckModel.bounds.min.y) / 2;
+  const weight_N_s = duckMass_kg() * 9.80665 / 60, wetLast = Math.max(...netted.duckFluid_N_s.slice(-15));
   assert.ok(wetLast < 0.05 * weight_N_s, `the lifted duck is out of the water (fluid impulse up to ${wetLast.toFixed(5)} N s a step over the last 15, weight ${weight_N_s.toFixed(5)})`);
-  assert.ok(duck.y > freeHigh + DUCK_HALF[1], `the lifted net carries the duck above its float (y ${duck.y.toFixed(3)}, the free duck up to ${freeHigh.toFixed(3)})`);
+  assert.ok(duck.y > freeHigh + halfHeight, `the lifted net carries the duck above its float (y ${duck.y.toFixed(3)}, the free duck up to ${freeHigh.toFixed(3)})`);
   // And the duck ends in the net, not flung clear of it: between the poles (inside their span and length), never faster
   // than 1.5 m/s once lifted (it may swing in the hanging net; the solver-energy ejection this guards against left at
   // 13 to 21 m/s).
@@ -199,7 +178,7 @@ test('the net billows in the current, scoops a floating duck out of the water, a
   const moved = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
   const fastest = Math.max(...netted.duck.slice(108).map((p, i, a) => i ? moved(p, a[i - 1]!) * 60 : 0));
   assert.ok(fastest < 1.5, `the lifted duck is never flung (fastest ${fastest.toFixed(2)} m/s after the dip)`);
-  // No vertex inside the duck's box (in its own axes), past a few millimetres of penalty overlap.
+  // No vertex inside the duck (its model's distance, in its own axes), past a few millimetres of penalty overlap.
   const x = netted.net!, { p, q } = netted.duckPose!;
   for (let v = 0; v < N; v++) {
     const d = [x[3 * v]! - p.x, x[3 * v + 1]! - p.y, x[3 * v + 2]! - p.z];
@@ -207,7 +186,7 @@ test('the net billows in the current, scoops a floating duck out of the water, a
     const u = [-q.x, -q.y, -q.z], c1 = [u[1]! * d[2]! - u[2]! * d[1]!, u[2]! * d[0]! - u[0]! * d[2]!, u[0]! * d[1]! - u[1]! * d[0]!];
     const c2 = [u[1]! * c1[2]! - u[2]! * c1[1]!, u[2]! * c1[0]! - u[0]! * c1[2]!, u[0]! * c1[1]! - u[1]! * c1[0]!];
     const l = d.map((di, i) => di + 2 * q.w * c1[i]! + 2 * c2[i]!);
-    const depth = meshDuck ? -meshDuck.fluidDistance({ x: l[0]!, y: l[1]!, z: l[2]! }) : Math.min(...l.map((li, i) => DUCK_HALF[i]! - Math.abs(li)));
+    const depth = -duckModel.fluidDistance({ x: l[0]!, y: l[1]!, z: l[2]! });
     assert.ok(depth < 0.005, `vertex ${v} outside the duck (inside by ${depth.toFixed(4)} m)`);
   }
 });

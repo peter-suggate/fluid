@@ -4,7 +4,9 @@
  * on each, so the cloth's pull (and whatever lies in it) reaches the poles through the cloth's reaction impulses, and a
  * rock duck in the net is heavier than the hands can hold up.
  *
- * - `duck.pole`: one pole, a dynamic box along its local x. No logic of its own.
+ * - `duck.pole`: one pole, the scenes agent's net pole model (along its local x) as a sampled-volume body: the fluid,
+ *   the cloth, the raster and picking read its signed distance grid, Box3D its proxy boxes. `length` and `thickness`
+ *   size the editor's preview only. No logic of its own.
  * - `duck.net`: the controller (controllable, no body). The mouse ray on the water's plane sets where the net is, a
  *   held left button dips it, a held right button tips it (the right pole rises, so the catch rolls out over the left
  *   one) and A/D turn it. Each tick it asks each pole for the velocity that closes on its target within `response_s`
@@ -13,13 +15,15 @@
  * - `autopilot`: a scripted sweep for captures and probes (dip upstream, lift, carry to `homeX/homeZ`, tip), the same
  *   actuator and the same targets a player would set.
  *
- * The poles' mass and the scene's gravity are the controller's settings (poleLength, poleThickness, poleDensity,
- * gravityY): the scene authors them with the poles'.
+ * The poles' density and the scene's gravity are the controller's settings (poleDensity, gravityY): the scene authors
+ * them with the poles'. Their mass and inertia are the model's (SampledBodyGeometry.massProperties).
  *
  * The net needs the `cloth` host capability: its cloth must run coupled to the world (attachments, drag, contact).
  */
 import type { BehaviorPlugin, BehaviorTickContext, BodySnapshot, EntityKindPlugin, JsonObject } from "../../interaction/contracts";
 import type { PhysicsBehaviorFactory } from "../../interaction/runtime/physics";
+import { sampledBodyGeometry, type SampledBodySpec } from "../../core/sampled-body";
+import { sampledProxyColliders } from "./duck";
 import { BOX3D_CAPABILITY, CLOTH_CAPABILITY } from "../../interaction/runtime/capabilities";
 import type { Vec3 } from "../../core/model";
 import { gameEditor, gameSchema, held, num, str, type SettingRule } from "../kit";
@@ -30,7 +34,10 @@ export const NET_KIND = "duck.net";
 export const NET_BEHAVIOR = "duck.net";
 
 const poleRules: Record<string, SettingRule> = { length: { min: 0.1, max: 3 }, thickness: { min: 0.01, max: 0.2 }, density: { min: 100, max: 3000 } };
-const poleSchema = gameSchema({ length: 0.6, thickness: 0.035, density: 650 }, poleRules);
+const poleSchema = gameSchema({ length: 0.652, thickness: 0.089, density: 650 }, poleRules);
+/** The net pole's model (public/assets/duck-net, the scenes agent's), at its authored size: 65 cm along x, 9 cm across. */
+export const NET_POLE: SampledBodySpec = { asset: "brook-net-pole", scale: 1, shell_m: 0.05 };
+const POLE_PROXY_BLOCK = 4;
 export const poleDimensions = (config: JsonObject): Vec3 => ({ x: num(config, "length"), y: num(config, "thickness"), z: num(config, "thickness") });
 
 export const poleBehavior: BehaviorPlugin = {
@@ -45,7 +52,9 @@ export const poleKind: EntityKindPlugin = {
 };
 export const poleRuntime: PhysicsBehaviorFactory = {
   type: POLE_BEHAVIOR,
-  body: e => ({ shape: { shape: "box", dimensions_m: poleDimensions(e.config) }, motion: "dynamic", density: num(e.config, "density"), friction: 0.5, restitution: 0, finish: "teak" }),
+  sampledBodies: [NET_POLE],
+  body: e => ({ shape: { shape: "box", dimensions_m: poleDimensions(e.config) }, sampledVolume: NET_POLE, motion: "dynamic", density: num(e.config, "density"),
+    friction: 0.5, restitution: 0, colliders: sampledProxyColliders(NET_POLE, num(e.config, "density"), POLE_PROXY_BLOCK), cuts: [] }),
   create: () => ({ tick() {}, dispose() {} }),
 };
 
@@ -56,11 +65,11 @@ const netRules: Record<string, SettingRule> = {
   turnRate: { min: 0, max: 10 }, yaw: { min: -7, max: 7 }, maxSpeed: { min: 0.05, max: 10 }, response_s: { min: 0.02, max: 2 },
   maxForce: { min: 0.1, max: 1000 }, maxTorque: { min: 0.01, max: 100 },
   homeX: { min: -50, max: 50 }, homeZ: { min: -50, max: 50 }, catchX: { min: -50, max: 50 }, catchZ: { min: -50, max: 50 },
-  autopilotPeriod: { min: 1, max: 120 }, poleLength: { min: 0.1, max: 3 }, poleThickness: { min: 0.01, max: 0.2 }, poleDensity: { min: 100, max: 3000 }, gravityY: { min: -100, max: 0 },
+  autopilotPeriod: { min: 1, max: 120 }, poleDensity: { min: 100, max: 3000 }, gravityY: { min: -100, max: 0 },
 };
 const netSchema = gameSchema({ left: "pole-left", right: "pole-right", spread: 0.36, waterY: 0.3, carryY: 0.55, dipY: 0.3, tipLift: 0.3,
   minX: -1, maxX: 1, minZ: -1, maxZ: 1, turnRate: 1.6, yaw: 0, maxSpeed: 1.6, response_s: 0.06, maxForce: 9, maxTorque: 1.5,
-  autopilot: false, homeX: 0, homeZ: 0, catchX: 0, catchZ: 0, autopilotPeriod: 12, poleLength: 0.6, poleThickness: 0.035, poleDensity: 650, gravityY: -9.80665 }, netRules);
+  autopilot: false, homeX: 0, homeZ: 0, catchX: 0, catchZ: 0, autopilotPeriod: 12, poleDensity: 650, gravityY: -9.80665 }, netRules);
 
 export const netBehavior: BehaviorPlugin = {
   id: NET_BEHAVIOR, schema: netSchema, editor: gameEditor("Duck net", "Duck Net", 0, netSchema, netRules),
@@ -106,8 +115,8 @@ export function autopilotPose(c: JsonObject, t: number): { x: number; z: number;
 }
 
 /** The impulse (and angular impulse) the hands give one pole this tick, toward its target, capped by their strength. */
-export function poleImpulse(body: BodySnapshot, target: Vec3, orientation: Quat, dims: Vec3, density: number, gravity: Vec3, c: JsonObject, dt: number) {
-  const m = density * dims.x * dims.y * dims.z, p = body.transform.position_m, v = body.linearVelocity_m_s, tau = num(c, "response_s");
+export function poleImpulse(body: BodySnapshot, target: Vec3, orientation: Quat, mass: { mass_kg: number; inertiaBody_kg_m2: Vec3 }, gravity: Vec3, c: JsonObject, dt: number) {
+  const m = mass.mass_kg, p = body.transform.position_m, v = body.linearVelocity_m_s, tau = num(c, "response_s");
   const want = clampLength({ x: (target.x - p.x) / tau, y: (target.y - p.y) / tau, z: (target.z - p.z) / tau }, num(c, "maxSpeed"));
   // Close the velocity gap and hold the pole up: one impulse, within what the hands can give in dt.
   const linear = clampLength({ x: m * (want.x - v.x - gravity.x * dt), y: m * (want.y - v.y - gravity.y * dt), z: m * (want.z - v.z - gravity.z * dt) }, num(c, "maxForce") * dt);
@@ -118,7 +127,7 @@ export function poleImpulse(body: BodySnapshot, target: Vec3, orientation: Quat,
   const w = body.angularVelocity_rad_s, dw = { x: e.x * k - w.x, y: e.y * k - w.y, z: e.z * k - w.z };
   // The pole's inertia in the world: R diag(I) R^T dw.
   const q = body.transform.orientation as Quat, local = rotate(conj(q), dw);
-  const I = { x: m * (dims.y ** 2 + dims.z ** 2) / 12, y: m * (dims.x ** 2 + dims.z ** 2) / 12, z: m * (dims.x ** 2 + dims.y ** 2) / 12 };
+  const I = mass.inertiaBody_kg_m2;
   const angular = clampLength(rotate(q, { x: I.x * local.x, y: I.y * local.y, z: I.z * local.z }), num(c, "maxTorque") * dt);
   return { linear, angular };
 }
@@ -147,10 +156,10 @@ export const netRuntime: PhysicsBehaviorFactory = { type: NET_BEHAVIOR, create: 
     aim ??= { x: (mid[0]!.x + mid[1]!.x) / 2, z: (mid[0]!.z + mid[1]!.z) / 2 };
     const centre = { x: Math.min(num(c, "maxX"), Math.max(num(c, "minX"), aim.x)), y: dip ? num(c, "dipY") : num(c, "carryY"), z: Math.min(num(c, "maxZ"), Math.max(num(c, "minZ"), aim.z)) };
     const q = yawQuat(yaw), across = rotate(q, { x: 0, y: 0, z: num(c, "spread") / 2 });
-    const gravity = { x: 0, y: num(c, "gravityY"), z: 0 }, dims = { x: num(c, "poleLength"), y: num(c, "poleThickness"), z: num(c, "poleThickness") };
+    const gravity = { x: 0, y: num(c, "gravityY"), z: 0 }, mass = sampledBodyGeometry(NET_POLE).massProperties(num(c, "poleDensity"));
     bodies.forEach((body, side) => {
       const sign = side ? 1 : -1, target = { x: centre.x + sign * across.x, y: centre.y + (side && tip ? num(c, "tipLift") : 0), z: centre.z + sign * across.z };
-      const { linear, angular } = poleImpulse(body!, target, q, dims, num(c, "poleDensity"), gravity, c, dt);
+      const { linear, angular } = poleImpulse(body!, target, q, mass, gravity, c, dt);
       ctx.enqueue({ kind: "impulse", bodyId: body!.bodyId, bodyGeneration: body!.bodyGeneration, linear_N_s: linear, angular_N_m_s: angular });
     });
   }, dispose() {} };
