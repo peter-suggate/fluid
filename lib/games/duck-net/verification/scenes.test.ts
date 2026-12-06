@@ -27,6 +27,10 @@ import { duckRuntime, RUBBER_DUCK, STONE_DUCK } from '../duck';
 import { NET_POLE, poleRuntime } from '../net';
 import { sampledBodyGeometry } from '../../../core/sampled-body';
 import { loadDuckNetModels } from './models';
+import { brickSceneSetup } from '../../../methods/narrow-band/brick-scene';
+import { BRICK_STATIC_EDIT_K } from '../../../methods/narrow-band/brick-static.wgsl';
+import { uniformNarrowBandMethod } from '../../../methods/uniform/uniform-narrow-band-method';
+import { resolveMethodValues } from '../../../core/method-contract';
 import { DUCK_NET_LEVELS, ROCK_DUCK_DENSITY, createDuckNetScene, duckNetSceneId, duckNetTerrainPatches } from '../scene';
 import data from '../duck-net.generated.json';
 
@@ -171,4 +175,18 @@ test('the renderer\'s duck skins: a duck skin on a box draws, on another shape f
   assert.deepEqual(withDuck('box', 'rubber-duck'), []);
   assert.ok(withDuck('sphere', 'rubber-duck').length > 0, 'a duck skin needs a box body');
   assert.ok(withDuck('box', 'goose').length > 0, 'an unknown appearance fails');
+});
+
+test('each level\'s authored pools come from its played round, and K fits every brick its voxels cut', () => {
+  // Pools from H.PEAK_* on played rounds plus 25% (scene.ts); K is the static cut bricks + 64 (brickSceneSetup's rule).
+  const values = resolveMethodValues(uniformNarrowBandMethod, 'balanced', { ...uniformNarrowBandMethod.appDefaults, timeStep: 'scene', rigidCoupling: 'on' });
+  for (const level of DUCK_NET_LEVELS) {
+    const scene = sceneDocument(getSceneDefinition(duckNetSceneId(level))), pools = scene.fluid.brickPools!;
+    const built = brickSceneSetup(interactionScene(scene), values).setup!.capacities;
+    const open = { ...scene, fluid: { ...scene.fluid, brickPools: { f: 1e6, c: 64, b: 4, k: 1, particles: 1024 } } };
+    const cut = brickSceneSetup(interactionScene(open), values).setup!.capacities.k - BRICK_STATIC_EDIT_K;
+    assert.equal(built.k, pools.k, `level ${level}: K is the authored pool`);
+    assert.ok(built.k >= cut + BRICK_STATIC_EDIT_K, `level ${level}: K ${built.k} under ${cut} cut bricks + ${BRICK_STATIC_EDIT_K}`);
+    assert.ok(pools.particles < 40000 && pools.f < 320, `level ${level}: pools sized to the round, not the old 262144-particle guess`);
+  }
 });

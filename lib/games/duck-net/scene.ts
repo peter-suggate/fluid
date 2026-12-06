@@ -71,12 +71,15 @@ const ROUNDS: Record<DuckNetLevel, { title: string; intro: string; durationS: nu
   3: { title: "Duck Net 3 · Spring flood", durationS: 60, target: 5, next: "",
     intro: "The spring is running fast and two boulders churn the creek. Turn the net with A and D to catch the ducks as they swing past. Save 5 rubber ducks before too many go over the falls." },
 };
-/** Brick pools for the round's peak liquid. The build's default (measured on the CPU, brickSceneSetup: f 468, c 24, b 16,
- * k 468, about 111k particles) sizes particles for the t = 0 liquid alone (0.28 m^3); the spring adds up to 0.36 m^3
- * over a round, so particles scale to the peak (0.64 m^3) and the band's bricks get headroom. To be re-measured from
- * H.PEAK_PARTICLES on a played round (docs/plans/games/progress-lane-n.md); no runtime growth. */
-const POOLS = { f: 640, c: 32, b: 16, k: 640, particles: 262144, t: 4096 } as const;
-const DUCK_NET_POOLS: Record<DuckNetLevel, NonNullable<SceneDescription["fluid"]["brickPools"]>> = { 1: { ...POOLS }, 2: { ...POOLS }, 3: { ...POOLS } };
+/** Brick pools, authored from played rounds (2026-12-06, docs/plans/games/progress-lane-n.md): f, c and particles are the
+ * round's H.PEAK_* plus 25% (peaks f 221 / 224 / 232, c 16, particles 19471 / 24045 / 24230 on levels 1-3); b keeps 4
+ * (no BULK16 record); k is not a run peak but the scene's static cut bricks + 64 (461 / 461 / 462, brickSceneSetup's
+ * rule), so a live edit fits every brick the terrain voxels cut. t defaults to 2 f. No runtime growth. */
+const DUCK_NET_POOLS: Record<DuckNetLevel, NonNullable<SceneDescription["fluid"]["brickPools"]>> = {
+  1: { f: 277, c: 20, b: 4, k: 525, particles: 24339 },
+  2: { f: 280, c: 20, b: 4, k: 525, particles: 30057 },
+  3: { f: 290, c: 20, b: 4, k: 526, particles: 30288 },
+};
 
 /** Terrain fills in the scene's voxel frame (cells from the container's -x, floor, -z corner). Only fills: the cloth's
  * scene contact supports box fills. */
@@ -128,7 +131,7 @@ export function createDuckNetScene(level: DuckNetLevel): SceneDescription {
   const n = m.net, home = { x: n.home[0], z: n.home[1] }, carry = n.carryY;
   const entities: EntityRecord[] = [
     gameEntity(roundKind, "round", { x: 0, y: y - 0.1, z: 0 }, { title: round.title, intro: round.intro, controls: NET_CONTROLS,
-      durationS: round.durationS, win: "objectives", next: round.next, won: level === 3 ? "Every duck is home. Lovely netting!" : "The ducks are safe!", lost: "Too many ducks went over the falls." }, "Round"),
+      durationS: round.durationS, win: "objectives", next: round.next, won: level === 3 ? "Every duck is home. Lovely netting!" : "The ducks are safe!", lost: "Out of time: too few ducks reached the basket." }, "Round"),
     gameEntity(poleKind, "pole-left", { x: home.x, y: carry, z: home.z - NET.width_m / 2 }, {}, "Left pole"),
     gameEntity(poleKind, "pole-right", { x: home.x, y: carry, z: home.z + NET.width_m / 2 }, {}, "Right pole"),
     gameEntity(netKind, "net", { x: home.x, y: carry + 0.1, z: home.z }, { spread: NET.spread_m, waterY: n.waterY, carryY: carry, dipY: n.dipY,
