@@ -196,12 +196,12 @@ export function surfaceMeshClassCapacity(rangeClass: number): number {
 
 /**
  * Extraction jobs per brick, an upper bound over the meshing styles a shader
- * variant can run: dual marching cubes extracts one row of cells a job, the
- * voxel mesh one face plane a job plus one job per coarse level.
+ * variant can run: dual marching cubes extracts one cell a job, the voxel
+ * mesh one face plane a job plus one job per coarse level.
  */
 export function surfaceMeshJobsPerBrick(brickSize: number, dualMarchingCubes: boolean): number {
   const size = Math.max(1, Math.floor(brickSize));
-  return dualMarchingCubes ? size * size : 6 * size + 31 - Math.clz32(size);
+  return dualMarchingCubes ? size * size * size : 6 * size + 31 - Math.clz32(size);
 }
 
 /**
@@ -549,7 +549,7 @@ fn meshQuadDead(quad:SurfaceQuad)->bool{return all(quad.extent==vec3u(0u));}
 // Levels a brick can offer: the voxel boundary plus one per halving of the
 // brick edge down to a single cell.
 fn meshLevelCount()->u32{return countTrailingZeros(max(dry.mapping.brickSize,1u))+1u;}
-fn meshJobsPerBrick()->u32{${contours ? "if(meshDmcEnabled()){return dry.mapping.brickSize*dry.mapping.brickSize;}" : ""}return ${contours ? "6u*dry.mapping.brickSize+select(meshLevelCount()-1u,0u,meshContoursEnabled()||meshDcEnabled())" : "6u*dry.mapping.brickSize+meshLevelCount()-1u"};}
+fn meshJobsPerBrick()->u32{${contours ? "if(meshDmcEnabled()){return dry.mapping.brickSize*dry.mapping.brickSize*dry.mapping.brickSize;}" : ""}return ${contours ? "6u*dry.mapping.brickSize+select(meshLevelCount()-1u,0u,meshContoursEnabled()||meshDcEnabled())" : "6u*dry.mapping.brickSize+meshLevelCount()-1u"};}
 // Filtered-detail threshold in live pixels; zero is the exact voxel mesh.
 // Authored at the screen-space contract's reference height so it stays angular.
 fn dryMeshLodPixels()->f32{
@@ -842,7 +842,7 @@ fn meshExtractJob(leafIndex:u32,local:u32){
     let leaf=svoLeafLoad(leafIndex).topology;let node=svoNodeLoad(leaf.x);
     let scale=1u<<(dry.mapping.maximumDepth-node.address.z);
     let base=svoDecodeMorton(node.address.x,node.address.y,node.address.z)*(scale*dry.mapping.brickSize);
-    if(meshDmcEnabled()){meshDmcExtract(base,scale,node.address.z,local,dry.mapping.brickSize);}
+    if(meshDmcEnabled()){meshDmcExtract(base,scale,node.address.z,local,dry.mapping.brickSize,leaf.y);}
     else{meshDcExtract(base,scale,node.address.z,local,dry.mapping.brickSize);}
     return;
   }` : ""}

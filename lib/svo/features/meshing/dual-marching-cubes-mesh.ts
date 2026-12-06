@@ -187,35 +187,37 @@ fn dmcEmitMixed(vertex:vec3f,scale:u32,depth:u32,largest:f32){
   if(largest>4.*f32(scale)){meshDmcUnsupported();return;}
   dmcEmit(max(vertex-vec3f(largest),vec3f(0)),scale,depth,true);
 }
-fn meshDmcExtract(base:vec3u,scale:u32,depth:u32,local:u32,n:u32){
-  if(local>=n*n){return;}
-  // One row of cells a job. A thread walks its job alone, so a batch of a few
-  // bricks takes as long as its longest job however many threads stand idle.
-  let row=local%n;let slab=local/n;
+fn meshDmcExtract(base:vec3u,scale:u32,depth:u32,local:u32,n:u32,payload:u32){
+  if(local>=n*n*n){return;}
+  // One cell a job, so a batch of a few bricks spreads over as many threads
+  // as it has cells. The cell owns the dual cell at its minimum corner, and on
+  // the brick's maximum faces those at the vertices beyond it.
+  let cell=vec3u(local%n,(local/n)%n,local/(n*n));
   let s=f32(scale);let span=f32(n*scale);
-  // Uniform dual grids have contiguous payloads within a brick. Resolve the
-  // eight incident bricks once per row instead of walking the tree eight
-  // times for each cell. Only an octant whose brick is not this brick's size
-  // is looked up on its own.
+  // Uniform dual grids have contiguous payloads within a brick. The eight
+  // octants of the cell's vertex lie in this brick, which the worklist names,
+  // or, where the cell sits on a minimum face, in the brick below it along
+  // that axis: only those are looked up. Only an octant whose brick is not
+  // this brick's size is looked up on its own.
+  let fixed=select(1u,0u,cell.x==0u)|select(2u,0u,cell.y==0u)|select(4u,0u,cell.z==0u);
   var bricks:array<MeshRegion,8>;
-  for(var c=0u;c<8u;c+=1u){
+  bricks[7]=MeshRegion(vec3f(base),s,0u,0u,payload);
+  for(var c=0u;c<7u;c+=1u){
+    if((c&fixed)!=fixed){continue;}
     bricks[c]=meshRegionAt(vec3f(base)+(dmcCorner(c)-vec3f(1))*span+vec3f(.5*s));
   }
-  let own=bricks[7];
-  if(own.voxel==SVO_INVALID||own.size!=s){return;}
-  // Vertices at a cell's minimum corner: this cell holds the highest octant,
-  // so it owns the dual cell unless a finer leaf is present.
-  for(var x=0u;x<n;x+=1u){
-    let vertex=vec3f(base+vec3u(x,row,slab)*scale);
-    if(any(vertex<vec3f(s))){continue;}
+  // The vertex at the cell's minimum corner: this cell holds the highest
+  // octant, so it owns the dual cell unless a finer leaf is present.
+  let vertex=vec3f(base+cell*scale);
+  if(all(vertex>=vec3f(s))){
     dmcReset();var valid=true;var largest=s;
     for(var c=0u;c<8u;c+=1u){
-      let q=vec3i(vec3u(x,row,slab))+vec3i(dmcCorner(c))-vec3i(1);
+      let q=vec3i(cell)+vec3i(dmcCorner(c))-vec3i(1);
       let upper=q>=vec3i(0);
       var region=bricks[select(0u,1u,upper.x)|select(0u,2u,upper.y)|select(0u,4u,upper.z)];
       if(region.voxel!=SVO_INVALID&&region.size==s){
-        let cell=vec3u((q+vec3i(i32(n)))%vec3i(i32(n)));
-        dmcLoad(c,region.voxel+cell.x+n*cell.y+n*n*cell.z,s,region.origin+vec3f(cell)*s);continue;
+        let at=vec3u((q+vec3i(i32(n)))%vec3i(i32(n)));
+        dmcLoad(c,region.voxel+at.x+n*at.y+n*n*at.z,s,region.origin+vec3f(at)*s);continue;
       }
       // A whole absent brick leaves nothing to look up.
       if(region.voxel==SVO_INVALID&&region.size>=span){valid=false;break;}
@@ -223,37 +225,34 @@ fn meshDmcExtract(base:vec3u,scale:u32,depth:u32,local:u32,n:u32){
       if(region.voxel==SVO_INVALID||region.size<s){valid=false;break;}
       largest=max(largest,region.size);dmcLoad(c,region.voxel,region.size,region.origin);
     }
-    if(!valid){continue;}
-    if(largest>s){dmcEmitMixed(vertex,scale,depth,largest);}else{dmcEmit(vertex-vec3f(s),scale,depth,false);}
+    if(valid){
+      if(largest>s){dmcEmitMixed(vertex,scale,depth,largest);}else{dmcEmit(vertex-vec3f(s),scale,depth,false);}
+    }
   }
   // Vertices on this brick's maximum faces. The cell beyond is another
   // brick's; this brick owns the dual cell only where every higher octant is a
   // coarser leaf, which needs the brick diagonally beyond the vertex to be one.
-  var plus:array<bool,8>;var graded=false;
-  for(var c=1u;c<8u;c+=1u){
-    let region=meshRegionAt(vec3f(base)+dmcCorner(c)*span+vec3f(.5*s));
-    plus[c]=region.voxel!=SVO_INVALID&&region.size>s;graded=graded||plus[c];
-  }
-  if(!graded){return;}
-  // The last slab also takes the face beyond it, and the last row the row beyond.
-  let layers=select(1u,2u,slab+1u==n);let rows=select(1u,2u,row+1u==n);
-  for(var layer=0u;layer<layers;layer+=1u){for(var y=row;y<row+rows;y+=1u){for(var x=0u;x<=n;x+=1u){
-    let v=vec3u(x,y,slab+layer);
-    let beyond=select(0u,1u,v.x==n)|select(0u,2u,v.y==n)|select(0u,4u,v.z==n);
-    if(beyond==0u||!plus[beyond]){continue;}
-    let owner=7u&~beyond;let vertex=vec3f(base+v*scale);
+  // A cell on the maximum face of an axis also takes the vertex one step
+  // beyond it along that axis, so each such vertex has one cell.
+  let high=select(0u,1u,cell.x+1u==n)|select(0u,2u,cell.y+1u==n)|select(0u,4u,cell.z+1u==n);
+  for(var beyond=1u;beyond<8u;beyond+=1u){
+    if((beyond&~high)!=0u){continue;}
+    let region=meshRegionAt(vec3f(base)+dmcCorner(beyond)*span+vec3f(.5*s));
+    if(region.voxel==SVO_INVALID||region.size<=s){continue;}
+    let v=cell+vec3u(dmcCorner(beyond));
+    let owner=7u&~beyond;let corner=vec3f(base+v*scale);
     dmcReset();var valid=true;var largest=s;
     for(var c=0u;c<8u;c+=1u){
       let q=vec3i(v)+vec3i(dmcCorner(c))-vec3i(1);
       if(all(q>=vec3i(0))&&all(q<vec3i(i32(n)))){
-        let cell=vec3u(q);dmcLoad(c,own.voxel+cell.x+n*cell.y+n*n*cell.z,s,vec3f(base)+vec3f(cell)*s);continue;
+        let at=vec3u(q);dmcLoad(c,payload+at.x+n*at.y+n*n*at.z,s,vec3f(base)+vec3f(at)*s);continue;
       }
-      let region=meshRegionAt(vertex+(dmcCorner(c)-vec3f(.5))*s);
-      if(region.voxel==SVO_INVALID||region.size<s||(region.size==s&&c>owner)){valid=false;break;}
-      largest=max(largest,region.size);dmcLoad(c,region.voxel,region.size,region.origin);
+      let neighbour=meshRegionAt(corner+(dmcCorner(c)-vec3f(.5))*s);
+      if(neighbour.voxel==SVO_INVALID||neighbour.size<s||(neighbour.size==s&&c>owner)){valid=false;break;}
+      largest=max(largest,neighbour.size);dmcLoad(c,neighbour.voxel,neighbour.size,neighbour.origin);
     }
     if(!valid){continue;}
-    dmcEmitMixed(vertex,scale,depth,largest);
-  }}}
+    dmcEmitMixed(corner,scale,depth,largest);
+  }
 }
 `;
