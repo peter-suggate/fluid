@@ -93,7 +93,7 @@ svoLatticeLookupBindGroupLayoutEntries,
 svoLatticeVisibilitySizing,
 svoLatticeWorkerBindGroupLayoutEntries,
 } from "../features/lighting-visibility/webgpu-svo-cone-fanout";
-import { SVO_SURFACE_MESH_BUILD_BRICKS_INITIAL,SVO_SURFACE_MESH_INITIAL_BYTES,SVO_SURFACE_MESH_HEADER_BYTES,SVO_SURFACE_MESH_INGEST_GROUPS,SVO_SURFACE_MESH_MODE,SVO_SURFACE_MESH_QUAD_BYTES,SVO_SURFACE_MESH_STATE,SVO_SURFACE_MESH_STATE_BYTES,type SvoSurfaceMeshStatus,interpretSurfaceMeshState,surfaceMeshBuildBricks, surfaceMeshGeometrySettled,surfaceMeshReserveQuads,surfaceMeshWorkBytes } from "../features/primary-visibility/svo-surface-mesh";
+import { SVO_SURFACE_MESH_BUILD_BRICKS_INITIAL,SVO_SURFACE_MESH_INITIAL_BYTES,SVO_SURFACE_MESH_HEADER_BYTES,SVO_SURFACE_MESH_INGEST_GROUPS,SVO_SURFACE_MESH_MODE,SVO_SURFACE_MESH_QUAD_BYTES,SVO_SURFACE_MESH_STATE,SVO_SURFACE_MESH_STATE_BYTES,type SvoSurfaceMeshStatus,interpretSurfaceMeshState,surfaceMeshBuildBricks, surfaceMeshGeometrySettled,surfaceMeshRampOnPublication,surfaceMeshReserveQuads,surfaceMeshWorkBytes } from "../features/primary-visibility/svo-surface-mesh";
 import {
 createSvoBrickRasterCullWGSL,
 createSvoRasterCoverageOverflowArgsWGSL,
@@ -5595,8 +5595,8 @@ export class SparseVoxelDrySceneRenderer {
       // leaves a formerly-ready mesh rebuilding at one batch for up to 30 frames.
       // GPU revision checks remain authoritative and completed builds do no work.
       if (this.surfaceMeshStatus) {
+        this.surfaceMeshBuildPresentations = surfaceMeshRampOnPublication(this.surfaceMeshStatus, this.surfaceMeshBuildPresentations);
         this.surfaceMeshStatus = { ...this.surfaceMeshStatus, state: "pending", buildPhase: "extracting" };
-        this.surfaceMeshBuildPresentations = 0;
       }
       this.pickingFrameToken += 1;
       this.lastPickingTarget = undefined;

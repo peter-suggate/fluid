@@ -10,6 +10,7 @@ import {
   surfaceMeshBuildPresentations,
   surfaceMeshConstructionFailed,
   surfaceMeshGeometrySettled,
+  surfaceMeshRampOnPublication,
 } from "../lib/svo/features/primary-visibility/svo-surface-mesh";
 
 test("camera withholding preserves settled geometry while pending and failed publications do not",()=>{
@@ -69,4 +70,26 @@ test("smooth reconstruction withholds the mesh by policy and must not halt live 
   assert.equal(surfaceMeshAllowsLiveStartup(undefined), true);
   assert.equal(surfaceMeshAllowsLiveStartup({ state: "ready" }), true);
   assert.equal(surfaceMeshAllowsLiveStartup({ state: "pending" }), false);
+});
+
+test("a player's edits restart a settled mesh's ramp but never a build under way", () => {
+  assert.equal(surfaceMeshRampOnPublication({ state: "ready" }, 7), 0, "a settled mesh's next build starts cheap");
+  assert.equal(surfaceMeshRampOnPublication(undefined, 7), 7);
+  assert.equal(surfaceMeshRampOnPublication({ state: "pending" }, 7), 7);
+  assert.equal(surfaceMeshRampOnPublication({ state: "blocked", fallbackReason: "budget", requirementComplete: true }, 7), 7);
+  // Canal Digger's first build with its surrounds, the player digging every
+  // fourth presentation: each dig publishes moved solids.
+  const bricks = 862_046, cold = surfaceMeshBuildPresentations(bricks, false);
+  const presentationsDigging = (rampOnPublication: (ramp: number) => number) => {
+    let remaining = bricks, ramp = 0, presentation = 0;
+    while (remaining > 0) {
+      if (presentation % 4 === 0) ramp = rampOnPublication(ramp);
+      remaining -= surfaceMeshBuildBricks(ramp, false); ramp += 1; presentation += 1;
+    }
+    return presentation;
+  };
+  assert.equal(presentationsDigging(ramp => surfaceMeshRampOnPublication({ state: "pending" }, ramp)), cold,
+    "digging does not slow the build");
+  // Restarting at every dig, as before, held the build to its first batches.
+  assert.ok(presentationsDigging(() => 0) > 4 * cold);
 });

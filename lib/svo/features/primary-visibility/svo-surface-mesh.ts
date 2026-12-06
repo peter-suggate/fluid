@@ -358,6 +358,20 @@ export function surfaceMeshBuildBricks(pendingPresentations: number, drawn: bool
   return Math.min(ceiling, SVO_SURFACE_MESH_BUILD_BRICKS_INITIAL * 2 ** Math.min(ramp, 30));
 }
 
+/**
+ * The ramp after the host publishes moved solids. A settled mesh starts a new
+ * build at the initial batch; a build already under way keeps its ramp. Count
+ * and emit are sized to the batch the schedule takes, so a large cap costs an
+ * edit's few dirty bricks nothing, while restarting at every publication held
+ * an undrawn first build of a large scene (Canal Digger with its surrounds,
+ * 862,046 bricks) to its first batches for as long as a player kept digging,
+ * and every one of those presentations traced the whole scene as its fallback.
+ */
+export function surfaceMeshRampOnPublication(status: Pick<SvoSurfaceMeshStatus,"state"|"fallbackReason"|"requirementComplete"> | undefined,
+  pendingPresentations: number): number {
+  return surfaceMeshGeometrySettled(status) ? 0 : pendingPresentations;
+}
+
 /** Presentations a build of `bricks` bricks needs under the ramp, from a cold start. */
 export function surfaceMeshBuildPresentations(bricks: number, drawn: boolean): number {
   let remaining = Math.max(0, bricks); let presentations = 0;
