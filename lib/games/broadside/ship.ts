@@ -111,8 +111,12 @@ const rules: Record<string, SettingRule> = {
   muzzle_m_s: { min: 1, max: 60 }, elevation_deg: { min: -10, max: 45 }, reload_s: { min: .2, max: 30 }, shotRadius_m: { min: .05, max: 1 },
   waterline_m: { min: -100, max: 100 }, capsize_deg: { min: 10, max: 120 }, waterlogged_m: { min: 0, max: 1 },
 };
+/** Elevation 2 deg: from the guns, 0.27 m over the sea, a 14 m/s shot reaches the enemy's waterline across the cove's
+ * sailing lanes. Box3D sweep: abeam at 3.5-5 m centre to centre it lands 0.02-0.21 m over the sea, so the shot's
+ * 0.2 m cut opens below the waterline; closer it holes the topsides. At -6 deg it fell into the sea short of 3 m, and
+ * the ships sail 4.4 m apart. */
 const schema = gameSchema({ player: "1", name: "Jackdaw", enemy: "kestrel", sailForce_N: 200, rudderLift_N_s2_m2: 130,
-  muzzle_m_s: 14, elevation_deg: -6, reload_s: 4, shotRadius_m: .2, waterline_m: 1, capsize_deg: 75, waterlogged_m: .12 }, rules);
+  muzzle_m_s: 14, elevation_deg: 2, reload_s: 4, shotRadius_m: .2, waterline_m: 1, capsize_deg: 75, waterlogged_m: .12 }, rules);
 const player = (ctx: BehaviorTickContext): BroadsidePlayer => (str(ctx.entity.config, "player") === "2" ? 2 : 1);
 const playing = (phase: { value: string }) => phase.value === "play";
 

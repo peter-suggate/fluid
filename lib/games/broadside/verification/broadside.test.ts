@@ -265,6 +265,32 @@ test("body-cut: a shot opens a body-local cut in the galleon it lands on, keeps 
   } finally { world.destroy(); }
 });
 
+test("cannons: at the schema's elevation a broadside across the sailing lanes holes the enemy below the waterline", async () => {
+  const { Box3DWorld } = await import("../../../interaction/adapters/box3d/world");
+  galleon();
+  const scene = createBroadsideScene(), y = galleonRestY();
+  scene.systems = { ...scene.systems, fluid: false };
+  // Abeam 4.4 m apart, centre to centre: the lanes the ships start in (z = -2.2 and 2.2).
+  const lane = { jackdaw: { z: -2.2, heading: 0 }, kestrel: { z: 2.2, heading: Math.PI } } as Record<string, { z: number; heading: number }>;
+  scene.interaction = { ...scene.interaction!, entities: scene.interaction!.entities.map(e => lane[e.id]
+    ? { ...e, transform: { position_m: { x: 0, y, z: lane[e.id]!.z }, orientation: galleonHeading(lane[e.id]!.heading) } } : e) };
+  const plan = interactionCatalog.planDocument(scene.interaction, interactionCatalog.hostCapabilities);
+  const ships = plan.document.entities.filter(e => e.kind === "broadside.ship").map(entity => ({ entity, recipe: helmRuntime.body!(entity) }));
+  const config = ships[0]!.entity.behaviors.find(b => b.type === "broadside.cannon")!.config as Record<string, number>;
+  const world = await Box3DWorld.create(scene, ships, 1);
+  try {
+    const [jackdaw, kestrel] = ["jackdaw", "kestrel"].map(id => world.bodies.get(id)!);
+    const pose = { position_m: jackdaw!.native.getPosition(), orientation: jackdaw!.native.getRotation() };
+    for (const gun of broadside(pose, { x: 0, y: 0, z: 0 }, kestrel!.native.getPosition(), config.muzzle_m_s!, config.elevation_deg!)) {
+      const hit = world.shoot({ command: "shot", ...gun, radius_m: config.shotRadius_m!, flight_s: 3, surface_y_m: ARENA.waterline_m, exclude: "jackdaw" });
+      assert.equal(hit.hull, "kestrel", JSON.stringify(hit));
+      const over = hit.point_m.y - ARENA.waterline_m;
+      assert.ok(over > -config.shotRadius_m! && over < config.shotRadius_m!, `the cut straddles the sea: ${over.toFixed(3)} m over it`);
+    }
+    assert.equal(kestrel!.description.cuts!.length, 3);
+  } finally { world.destroy(); }
+});
+
 test("body-cut and sails: three cuts in one tick over the rail keep the sails' anchors; the other ship's sails contact the cut hull", async () => {
   const { Box3DWorld } = await import("../../../interaction/adapters/box3d/world");
   const { clothStepFrames } = await import("../../../cloth/coupling");

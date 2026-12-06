@@ -482,8 +482,13 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
     round costs more: step 35 ms at tick 119, 39 ms at ticks 719-839.
   - Pools are unchanged by the sails (the same peaks, inside the caps). No GPU errors, no FAIL. Both ships' courses
     show in the final frame.
-  - GPU memory peak rises by 1.26 GB with the sails. That is much more than the 4.9 MB C1 field, so it is probably
-    the field's build at load or cloth scratch. Reported to lane N, not investigated here.
+  - GPU memory peak rises by 1.26 GB with the sails, but that is the gauge's noise: it samples the whole machine's
+    in-use memory once a second. Lane N counted live allocations (createBuffer/createTexture/destroy): 1267 MiB
+    without the sails, 1370 MiB with them, **+103 MiB**:
+    - a 32 MiB renderer shadow cache, which exists only with moving casters;
+    - about 71 MiB of cloth batch pools: detector grid, pairs, solver state with both C1 fields, plus a spare slot so
+      an edited document rebuilds without a hitch.
+    Peak-sizing the pools would save at most about 45 MiB.
   - Reported to the coordinator rather than cutting physics.
 - Why the frame grows over the round (coordinator, 2026-12-07), from data already recorded: **the render grows, not
   the step.**
@@ -509,3 +514,34 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
     render cost per pixel, or a camera that keeps the ships farther off (Codex's camera, lane G's render).
   - Caveat: the serial runs are at an older HEAD (pre-C1, pre-b38d312e), and the ships' poses there are the same plan
     rather than the same bits. A single serial run at HEAD would confirm it if needed.
+
+## 2026-12-07: a played round from hit to loss, end to end
+
+- Why no scripted shot had ever hit: the guns sit 0.27 m over the sea and fired at -6 deg, so a 14 m/s shot fell
+  into the sea short of about 3 m. The ships sail their lanes about 4.4 m apart.
+- Box3D sweep on the CPU (`fluid-scratch/games/broadside/aim/aim.mts`): Jackdaw abeam of Kestrel, three guns, height
+  of the hit over the sea (w = into the sea short):
+
+  | elevation | 2.5 m | 3 m | 3.5 m | 4 m | 4.4 m | 5 m |
+  |---|---|---|---|---|---|---|
+  | -6 deg | 0.07 | -0.03/w | w | w | w | w |
+  | 0 deg | 0.22 | 0.18 | 0.12 | 0.06 | 0.00/w | w |
+  | 2 deg | 0.27 | 0.25 | 0.21 | 0.16 | 0.11 | 0.02 |
+
+- The default elevation is now 2 deg (`ship.ts` schema). Across 3.5-5 m the shot's 0.2 m cut straddles the sea;
+  closer in, it holes the topsides. Regression: `broadside.test.ts` "cannons: at the schema's elevation a broadside
+  across the sailing lanes holes the enemy below the waterline" (4.4 m apart, all three guns).
+- Played round on the GPU (snapshot `hit-founder` = 48e77236 + ship.ts; plan broadside; check mode; 0 GPU errors;
+  no FAIL):
+  - Both ships fire abeam at tick 360 and both are holed.
+  - Kestrel's hold reads 200 L at tick 479. At **tick 540 (3.0 s after the hit)** the round ends: "Kestrel is
+    waterlogged and strikes her colours. Player 1 wins the broadside!"
+  - Jackdaw was filling too; both holds read 420 L by tick 599.
+  - The rule ended the round as specified. It fires about 3 s after a waterline breach, while the ship has settled
+    only about 4 cm (y 0.896 to 0.858). The probe's holed ship takes about 7 s to founder. The hold box lies wholly
+    below the sea, so it fills within seconds of a breach, and the deck band (0.12 m, against 0.131 m intact) is
+    crossed by the first few centimetres of settling.
+  - So the round ends reliably but before the ship visibly sinks. Holding the state longer (WATERLOGGED_S, now 1 s)
+    or a lower deck band would show more of the sinking. That is a design call, put to the coordinator.
+- Seen in the final frame, Codex's: Jackdaw's lane passes under the wooden pier at the left (x about 3, z about -2),
+  and its masts show through the planks.
