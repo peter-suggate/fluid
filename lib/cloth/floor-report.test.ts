@@ -31,3 +31,17 @@ test('floor report: a short record or a broken ratio fails explicitly', () => {
   assert.throws(() => clothFloorReport(new Float32Array(4), 2), /holds 1 vertices, not 2/);
   assert.throws(() => clothFloorReport(record([[0, 0, 0, NaN]]), 1), /floor ratio is NaN/);
 });
+
+test('floor stop: an unknown Newton stop is refused; the default and the net keep the tolerance stop', async () => {
+  const { validateClothDocument } = await import('./topology');
+  const { netClothDocument, NET_NEWTON } = await import('../games/duck-net/net-cloth');
+  const net = netClothDocument({ centre_m: [0, 1.2, 0], length_m: 0.45, width_m: 0.5, columns: 14, rows: 12, left: 'interactive:pole-left', right: 'interactive:pole-right' });
+  assert.deepEqual(validateClothDocument(net), []);
+  assert.equal(NET_NEWTON.stop, 'tolerance');
+  // The engine default is the old stop, so documents that name none (every gate and catalog scene) are unchanged.
+  const { CLOTH_NEWTON_DEFAULTS } = await import('./gpu-solver');
+  assert.equal(CLOTH_NEWTON_DEFAULTS.stop, 'tolerance');
+  for (const stop of ['floor', 'tolerance'] as const) assert.deepEqual(validateClothDocument({ ...net, solver: { ...net.solver, newton: { ...net.solver!.newton!, stop } } }), []);
+  const bad = { ...net, solver: { ...net.solver, newton: { ...net.solver!.newton!, stop: 'cap' as never } } };
+  assert.ok(validateClothDocument(bad).some(e => /Unknown cloth Newton stop cap/.test(e)));
+});

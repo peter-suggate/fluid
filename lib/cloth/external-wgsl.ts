@@ -463,7 +463,7 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
   }
   // Stationary: |g_l|^2 + |g_a / L|^2 within the Newton residual tolerance (the cloth's |P g|^2 test, newton1.z).
   let r2 = dot(gl, gl) + dot(ga, ga) / (L * L); let unsettled = r2 > bitcast<f32>(P.newton1.z);
-  // Reported only (gradientAngular .w; the stop above is unchanged): unsettled past the tolerance AND past the body's
+  // Past the floor (gradientAngular .w, reported; the stop's flag under the 'floor' stop): past the tolerance AND past the body's
   // f32 floor, as the cloth's vertices (nwGradient's gFloor): 4 eps (|terms| + |C| |pose|), the terms the inertia's and
   // the summed forces' magnitudes (mag), the pose c and the rotation (a unit quaternion's, rounding at 1 rad). A heavy
   // body's tolerance (that of the cloth's weight) lies below what f32 resolves of its momentum balance.
@@ -471,8 +471,10 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
   let Ctt = max(length(tt[0]), max(length(tt[1]), length(tt[2]))) + w * max(length(Iw[0]), max(length(Iw[1]), length(Iw[2])));
   let fl = 4.0 * EPS32 * (length(body.x * w * (c.xyz - ph)) + a[6].w + Cpp * length(c.xyz));
   let fa = 4.0 * EPS32 * (length(w * (Iw * theta)) + Ctt) / L;
-  state[base + ${CLOTH_EXT_FRAME.gradient}u] = vec4f(gl, select(0.0, 1.0, unsettled));
-  state[base + ${CLOTH_EXT_FRAME.gradientAngular}u] = vec4f(ga, select(0.0, 1.0, unsettled && r2 > fl * fl + fa * fa));
+  let pastFloor = unsettled && r2 > fl * fl + fa * fa;
+  // The stop's flag (extUnsettled): past the tolerance alone under the 'tolerance' stop, past the floor too under 'floor'.
+  state[base + ${CLOTH_EXT_FRAME.gradient}u] = vec4f(gl, select(0.0, 1.0, select(unsettled, pastFloor, P.newton4.w != 0u)));
+  state[base + ${CLOTH_EXT_FRAME.gradientAngular}u] = vec4f(ga, select(0.0, 1.0, pastFloor));
   let z = extInverse(f, ExtTwist(gl, ga));
   state[base + ${CLOTH_EXT_FRAME.rhs}u] = vec4f(z.l, 0.0); state[base + ${CLOTH_EXT_FRAME.rhs + 1}u] = vec4f(z.a, 0.0);
   state[base + ${CLOTH_EXT_FRAME.step}u] = vec4f(0.0); state[base + ${CLOTH_EXT_FRAME.step + 1}u] = vec4f(0.0);

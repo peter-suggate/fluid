@@ -197,7 +197,7 @@ export const CLOTH_CONTACT_LIN_AB_DEFAULTS = Object.freeze({ overflow: 'indirect
 
 export type ClothSolverMethod = 'newton';
 export type ClothNewtonOptions = ClothNewtonSettings;
-export const CLOTH_NEWTON_DEFAULTS = Object.freeze({ pcgTolerance: 1e-3, residualTolerance: 1e-4, velocityTolerance_m_s: 0, forcingMax: 0, trustRegion: 'off' as 'off' | 'hybrid', activeSet: 'on' as 'on' | 'off',
+export const CLOTH_NEWTON_DEFAULTS = Object.freeze({ stop: 'tolerance' as 'floor' | 'tolerance', pcgTolerance: 1e-3, residualTolerance: 1e-4, velocityTolerance_m_s: 0, forcingMax: 0, trustRegion: 'off' as 'off' | 'hybrid', activeSet: 'on' as 'on' | 'off',
   contactLinearization: 'off' as 'off' | 'factorized' | 'blocks', contactLinearizationRecords: 32 });
 
 export interface ClothStatusSlot {
@@ -642,6 +642,7 @@ export class ClothGPUSolver {
       throw new Error('Cloth Newton solver needs integer caps newton.iterations >= 1 and newton.pcgIterations >= 1');
     this.newton = { ...CLOTH_NEWTON_DEFAULTS, ...o };
     if (!(this.newton.pcgTolerance >= 0 && this.newton.residualTolerance >= 0 && this.newton.velocityTolerance_m_s >= 0)) throw new Error('Cloth Newton tolerances must be non-negative');
+    if (this.newton.stop !== 'floor' && this.newton.stop !== 'tolerance') throw new Error(`Unknown cloth Newton stop ${String(this.newton.stop)}`);
     if (!(this.newton.forcingMax >= 0 && this.newton.forcingMax < 1)) throw new Error(`Cloth Newton forcingMax must be in [0, 1), got ${this.newton.forcingMax}`);
     if(this.options.lazyLineSearch && this.newton.trustRegion !== 'off') throw new Error('Lazy line search requires ordinary Armijo mode');
     if(this.options.lazyLineSearch !== undefined && ![1,2].includes(this.options.lazyLineSearch)) throw new Error('Unknown lazy line search prefix');
@@ -708,7 +709,7 @@ export class ClothGPUSolver {
       const g = options.gravity_m_s2, gg = g[0] ** 2 + g[1] ** 2 + g[2] ** 2;
       let m2 = 0; for (let v = 0; v < this.N; v++) if (!(t.groups[v]! > 0)) m2 += t.mass_kg[v]! ** 2;
       F[5] = this.newton.pcgTolerance ** 2; F[6] = this.newton.residualTolerance ** 2 * m2 * gg; F[15] = this.newton.velocityTolerance_m_s;
-      F[18] = this.newton.forcingMax ** 2;
+      F[18] = this.newton.forcingMax ** 2; P[19] = this.newton.stop === 'floor' ? 1 : 0;
     }
     // One dispatch record per PCG dispatch i = 0 .. pcgIterations: (0, N, i, 0).
     const dispatches = Math.max(this.newton.pcgIterations + 1, 2 * (this.tables.pcg.multigrid?.levels.length ?? 0) + 1);

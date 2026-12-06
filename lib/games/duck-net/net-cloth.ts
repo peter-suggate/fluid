@@ -14,8 +14,10 @@ export const NETTING: ClothMaterial = { id: "netting", arealDensity_kg_m2: 0.06,
   compressionRatio: 0.05, bending_N_m: 1e-5, damping_s: 0.002, thickness_m: 2e-3, strainLimit: 0.05,
   fluid: { normalDrag: 0.4, tangentialDrag: 0.05, density_kg_m3: 1140 } };
 
-/** Newton caps for a small net at 1/60 s: a few hundred vertices converge well inside these. */
-export const NET_NEWTON = { iterations: 4, pcgIterations: 40, pcgTolerance: 1e-3, residualTolerance: 1e-4 } as const;
+/** Newton caps for a small net at 1/60 s. The 'tolerance' stop (stated, not left to the default) until the C1 contact
+ * field and the OGC activation margin land: the net does not reach the f32 floor at these caps (0 of 136 steps), so
+ * its steps run to the caps either way, and it stays bit-identical to the solver before the floor stop. */
+export const NET_NEWTON = { iterations: 4, pcgIterations: 40, pcgTolerance: 1e-3, residualTolerance: 1e-4, stop: "tolerance" } as const;
 
 export interface NetClothOptions {
   readonly id?: string;

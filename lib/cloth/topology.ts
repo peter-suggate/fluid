@@ -162,6 +162,7 @@ export function validateClothDocument(document: ClothDocument): string[] {
       const n = solver.newton;
       if (!n || !(Number.isInteger(n.iterations) && n.iterations >= 1) || !(Number.isInteger(n.pcgIterations) && n.pcgIterations >= 1)) errors.push("Cloth Newton caps must be positive integers");
       else if ((n.pcgTolerance !== undefined && !(n.pcgTolerance >= 0)) || (n.residualTolerance !== undefined && !(n.residualTolerance >= 0)) || (n.velocityTolerance_m_s !== undefined && !(n.velocityTolerance_m_s >= 0 && Number.isFinite(n.velocityTolerance_m_s)))) errors.push("Cloth Newton tolerances must be non-negative");
+      else if (n.stop !== undefined && n.stop !== "floor" && n.stop !== "tolerance") errors.push(`Unknown cloth Newton stop ${String(n.stop)}`);
       else if (n.forcingMax !== undefined && !(n.forcingMax >= 0 && n.forcingMax < 1)) errors.push("Cloth Newton forcingMax must be in [0, 1)");
       else if (n.trustRegion !== undefined && n.trustRegion !== "off" && n.trustRegion !== "hybrid") errors.push(`Unknown cloth Newton trustRegion ${String(n.trustRegion)}`);
       else if (n.contactLinearization !== undefined && n.contactLinearization !== "off" && n.contactLinearization !== "factorized" && n.contactLinearization !== "blocks") errors.push(`Unknown cloth Newton contactLinearization ${String(n.contactLinearization)}`);

@@ -88,7 +88,7 @@ struct Params {
   newton1: vec4u, // bending stencil records (topo4 index), PCG tolerance^2 and residual tolerance^2 |m g|^2 (f32 bits)
   newton2: vec4u, // compiled topology (topo words): patch table, face corner slots, edge slots, stencil destinations
   newton3: vec4u, // PCG partials (nw record), patches, PCG scalars (nw record), unused
-  newton4: vec4u, // compiled topology (topo words): vertex of each patch slot, patch slot of each vertex; Eisenstat-Walker eta_max^2 (f32 bits), unused
+  newton4: vec4u, // compiled topology (topo words): vertex of each patch slot, patch slot of each vertex; Eisenstat-Walker eta_max^2 (f32 bits), the stop (0 'tolerance', 1 'floor')
   ext: vec4u,    // external terms (external-wgsl.ts): region record, frame count, enabled, frame table record
   extK: vec4f,   // external terms: body contact stiffness kc (N/m), contact radius r (m), step dt (s), unused
 }

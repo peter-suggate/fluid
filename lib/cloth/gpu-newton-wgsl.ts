@@ -219,7 +219,8 @@ ${phase === 'product' ? '' : `  if (i > 0u) {
       // Done at the iterate: |P g|^2 within the residual tolerance and (C1 RESULT 50, as for nwChoose's small step and
       // stall) every vertex's whole gradient within its f32 floor (sums.w: the rows with g.w > 1). |P g| alone is the
       // round's constrained residual: certificates carrying load hold the rest of g, and the step is not solved there.
-      if (sums.z <= bitcast<f32>(P.newton1.z) && (${typeof process !== 'undefined' && process.env?.CLOTH_RES_STOP === '1' ? 'ctl.w > 0.0' : 'false'} || sums.w == 0.0)) { if (lead) { nwDoneAtSolve(); } return; }
+      // The floor stop (P.newton4.w): sums.w is sum_v |g_v|^2 - gFloor_v^2 instead (nwStopShare), converged at <= 0.
+      if (nwFloorStop(sums.w) || (sums.z <= bitcast<f32>(P.newton1.z) && (${typeof process !== 'undefined' && process.env?.CLOTH_RES_STOP === '1' ? 'ctl.w > 0.0' : 'false'} || (P.newton4.w == 0u && sums.w == 0.0)))) { if (lead) { nwDoneAtSolve(); } return; }
     }
     // The last dispatch's step reached the trust boundary (its alpha record -1): the solve is done.
     if (i >= 2u && scal.y < 0.0) { if (lead) { nw[nwControl()].y = 1.0; } return; }
@@ -288,7 +289,7 @@ ${phase === 'prepare' ? `}` : `
     ${contact ? `if (!nwPinned(v)) { w = nwProjectP(v, w + ${hv}); }` : proximity ? 'if (!nwPinned(v)) { w += pxVertexHv(v); }' : ''}
     nw[nseg(${S.w0}u + i % 2u, v)] = vec4f(w, 0.0);
   }
-  ${reduce(`vec4f(dot(r, u), dot(w, u), select(0.0, dot(r, r), i == 0u), select(0.0, f32(own && nw[nseg(${S.g}u, v)].w > 1.0), i == 0u))`)}
+  ${reduce(`vec4f(dot(r, u), dot(w, u), select(0.0, dot(r, r), i == 0u), select(0.0, nwStopShare(own, v), i == 0u))`)}
   if (lane == 0u) { nw[pcgPartial(i % 3u, p)] = total; }
 }`}`;
   };
@@ -312,6 +313,21 @@ fn nwTrustModel() -> u32 { return nwControl() + 6u; }
 // PCG's stop at the iterate (|P g| within tolerance, no vertex over its floor): Newton done; no vertex needs a new round
 // there (control + 2 .w, the last accepted trial's count, is of the iterate before).
 fn nwDoneAtSolve() { nw[nwControl()].x = ${DONE}; nw[nwControl() + 2u].w = 0.0; }
+// Vertex v's share of the stop test (PCG's first reduction, own rows), by the document's stop (P.newton4.w):
+// - 'tolerance' (0): whether its whole gradient is past its f32 floor (nwGradient's g.w > 1); done when |P g| is within
+//   the residual tolerance and no vertex is past its floor.
+// - 'floor' (1): |g_v|^2 - gFloor_v^2 (g.w = |g_v|^2 / gFloor_v^2; a zero floor counts |g_v|^2 whole); done when the sum
+//   is at most 0, |g| within the floor's norm: the residual of a step with every vertex exactly at its floor, which
+//   "every vertex within its floor" implies. It certifies what f32 can reach (floor-report.ts: 1e-4 |m g| lies 3.6-4
+//   orders below the floor's norm on the sails).
+fn nwStopShare(own: bool, v: u32) -> f32 {
+  if (!own) { return 0.0; }
+  let g = nw[nseg(${S.g}u, v)];
+  if (P.newton4.w == 0u) { return f32(g.w > 1.0); }
+  let g2 = dot(g.xyz, g.xyz);
+  return g2 - select(0.0, g2 / g.w, g.w > 0.0);
+}
+fn nwFloorStop(share: f32) -> bool { return P.newton4.w != 0u && share <= 0.0; }
 fn nwPinned(v: u32) -> bool { return vertexGroup(v) > 0u; }
 // Trial k's move of vertex j (alpha = 2^-k): alpha d_j, or with contact the projected arc's move Pi_j(x_j + alpha d_j) - x_j
 // (nwProject; exactly alpha d_j where the projection keeps the trial point; d_j.w != 0 marks a vertex the arc cuts on some trial).
@@ -803,7 +819,7 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
         gamma0 = gam;
         tol2 = pcgForcing(sums.z, prior, ctl.w);
         if (lead) { var rr = prior; if (ctl.w == 0.0) { rr.x = sums.z; } rr.y = sums.z; rr.z = tol2; nw[nwControl() + 1u] = rr; nw[pcgScalar(0u)] = vec4f(gam, tol2, 0.0, 0.0); }
-        if (sums.z <= bitcast<f32>(P.newton1.z) && sums.w == 0.0${external ? ' && extM.y == 0u' : ''}) { stop = 2u; break; }
+        if ((nwFloorStop(sums.w) || (P.newton4.w == 0u && sums.z <= bitcast<f32>(P.newton1.z) && sums.w == 0.0))${external ? ' && extM.y == 0u' : ''}) { stop = 2u; break; }
       }
       if (!(gam > tol2 * gamma0)) { stop = 1u; break; }
       var beta = 0.0; var denom = sums.y;
@@ -900,7 +916,7 @@ ${pcgStepWGSL('pcgStepOverflow', 'overflow')}` : ''}
     }`}` : ''}
     // The reduction's barriers also order this iteration's reads of the staged u before the next one overwrites it;
     // pcgOut is read after the next iteration's uniform load (a barrier).
-    ${reduce(`vec4f(dot(r, u), dot(w, u), select(0.0, dot(r, r), i == 0u), select(0.0, f32(own && nw[nseg(${S.g}u, v)].w > 1.0), i == 0u))`)}
+    ${reduce(`vec4f(dot(r, u), dot(w, u), select(0.0, dot(r, r), i == 0u), select(0.0, nwStopShare(own, v), i == 0u))`)}
     if (lane == 0u) { pcgOut = total; }
   }
   if (own) { nw[nseg(${S.d}u, v)] = vec4f(d, 0.0); }

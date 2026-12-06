@@ -139,7 +139,14 @@ export interface ClothNewtonSettings {
   readonly pcgIterations: number;
   /** PCG stops when r.z <= tol^2 r0.z0 (default 1e-3). */
   readonly pcgTolerance?: number;
-  /** Newton stops when |g| <= tol |m g| over free vertices (default 1e-4). */
+  /** When a step is converged: 'tolerance' (default), |P g| <= residualTolerance |m g| with every vertex within its own
+   * floor and every dynamic body within residualTolerance (below f32's reach for most cloth: such a step runs to the
+   * caps); 'floor', |g| within the f32 floor's norm, sum_v |g_v|^2 <= sum_v gFloor_v^2 (floor-report.ts), and every
+   * dynamic body within residualTolerance or its own f32 floor (tests/cloth-floor-report-gpu.test.ts: the galleon
+   * sails land within 0.3 mm of the capped step, from the same state, on 2 or 3 Newton iterations). */
+  readonly stop?: "floor" | "tolerance";
+  /** Newton stops when |g| <= tol |m g| over free vertices (default 1e-4; the 'tolerance' stop's, and the dynamic
+   * bodies'). */
   readonly residualTolerance?: number;
   /** Newton also stops after an accepted step that moves no vertex faster than this (|alpha d_v| <= tol h, m/s;
    * default 0, off): the step's velocities are then settled to this tolerance. */
