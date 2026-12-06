@@ -2716,6 +2716,17 @@ fn dcFieldGradient(p:vec3f,cell:vec3f,dirty:u32,count:u32)->vec4f{
     return vec4f(vec3f(d[0]-d[1],d[2]-d[3],d[4]-d[5])/(2.*e),value);
   }
   let primitive=primitives[dmcCandidateIndex(dirty,dcArgmin)];
+  ${sculptCutOffsetWords === undefined ? "" : `// A carved candidate's distance is the greater of its own and the cut
+  // union's negation, so away from their crease its derivative is the greater
+  // one's alone. The value pass held the union's distance at p, so which one
+  // is greater is decided on the bits the value took. A cut that wins gives
+  // its derivative from one page lookup, in place of one at every probe; an
+  // uncut distance that wins is differenced alone.
+  if(primitiveReceivesSculptCuts(primitive)){
+    if(-sceneSculptDistanceValue>=value){return vec4f(-svoSculptCutDerivative(p,e).xyz,value);}
+    for(var i=0u;i<6u;i+=1u){var q=p;let axis=i>>1u;q[axis]+=select(-e[axis],e[axis],(i&1u)==0u);d[i]=primitiveUncutDistance(primitive,q);}
+    return vec4f(vec3f(d[0]-d[1],d[2]-d[3],d[4]-d[5])/(2.*e),value);
+  }`}
   for(var i=0u;i<6u;i+=1u){var q=p;let axis=i>>1u;q[axis]+=select(-e[axis],e[axis],(i&1u)==0u);d[i]=primitiveDistance(primitive,q);}
   return vec4f(vec3f(d[0]-d[1],d[2]-d[3],d[4]-d[5])/(2.*e),value);
 }

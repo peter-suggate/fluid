@@ -139,19 +139,63 @@ fn sculptFieldSlot(p:vec3i)->u32{
   }return 0xffffffffu;
 }
 fn sculptFieldValue(slot:u32,p:vec3u)->f32{return bitcast<f32>(${load}(${SCULPT_VALUES}u+slot*${SCULPT_PAGE_SAMPLES}u+p.x+9u*(p.y+9u*p.z)));}
-fn sculptFieldTrilinear(world:vec3f)->SvoSculptCutSample{
+// The interpolant's value in w and its derivative in xyz, from one cell's corners.
+fn sculptFieldDerivative(world:vec3f)->vec4f{
   let h=sculptFieldCell();let grid=(world-sculptFieldOrigin())/h-vec3f(0.5);let page=vec3i(floor(grid/8.0));let slot=sculptFieldSlot(page);
-  if(slot==0xffffffffu){return SvoSculptCutSample(sculptFieldBand(),vec3f(0));}
+  if(slot==0xffffffffu){return vec4f(0.0,0.0,0.0,sculptFieldBand());}
   let local=clamp(grid-vec3f(page)*8.0,vec3f(0),vec3f(8));let p=vec3u(min(floor(local),vec3f(7)));let t=local-vec3f(p);
   let a=sculptFieldValue(slot,p);let b=sculptFieldValue(slot,p+vec3u(1,0,0));
   let c=sculptFieldValue(slot,p+vec3u(0,1,0));let d=sculptFieldValue(slot,p+vec3u(1,1,0));
   let e=sculptFieldValue(slot,p+vec3u(0,0,1));let f=sculptFieldValue(slot,p+vec3u(1,0,1));
   let g=sculptFieldValue(slot,p+vec3u(0,1,1));let j=sculptFieldValue(slot,p+vec3u(1,1,1));
   let value=mix(mix(mix(a,b,t.x),mix(c,d,t.x),t.y),mix(mix(e,f,t.x),mix(g,j,t.x),t.y),t.z);
-  var normal=vec3f(mix(mix(b-a,d-c,t.y),mix(f-e,j-g,t.y),t.z),
-    mix(mix(c-a,d-b,t.x),mix(g-e,j-f,t.x),t.z),mix(mix(e-a,f-b,t.x),mix(g-c,j-d,t.x),t.y))/h;
+  return vec4f(vec3f(mix(mix(b-a,d-c,t.y),mix(f-e,j-g,t.y),t.z),
+    mix(mix(c-a,d-b,t.x),mix(g-e,j-f,t.x),t.z),mix(mix(e-a,f-b,t.x),mix(g-c,j-d,t.x),t.y))/h,value);
+}
+// The interpolant at world, whose page is \`page\`, held at \`slot\`, unless world has left it.
+fn sculptFieldValueIn(world:vec3f,page:vec3i,slot:u32)->f32{
+  let h=sculptFieldCell();let grid=(world-sculptFieldOrigin())/h-vec3f(0.5);let at=vec3i(floor(grid/8.0));
+  var held=slot;if(any(at!=page)){held=sculptFieldSlot(at);}
+  if(held==0xffffffffu){return sculptFieldBand();}
+  let local=clamp(grid-vec3f(at)*8.0,vec3f(0),vec3f(8));let p=vec3u(min(floor(local),vec3f(7)));let t=local-vec3f(p);
+  let a=sculptFieldValue(held,p);let b=sculptFieldValue(held,p+vec3u(1,0,0));
+  let c=sculptFieldValue(held,p+vec3u(0,1,0));let d=sculptFieldValue(held,p+vec3u(1,1,0));
+  let e=sculptFieldValue(held,p+vec3u(0,0,1));let f=sculptFieldValue(held,p+vec3u(1,0,1));
+  let g=sculptFieldValue(held,p+vec3u(0,1,1));let j=sculptFieldValue(held,p+vec3u(1,1,1));
+  return mix(mix(mix(a,b,t.x),mix(c,d,t.x),t.y),mix(mix(e,f,t.x),mix(g,j,t.x),t.y),t.z);
+}
+// The interpolant's value in w, and in xyz its central difference \`step\`
+// apart, as six evaluations of it would take that difference, from one page
+// lookup. Within a cell the interpolant is linear along each axis, so a
+// difference whose probes stay in the cell is the cell's slope. A probe past a
+// knot plane, where the slope changes, is evaluated in its own cell: that
+// axis's difference blends the two cells' slopes as the six evaluations did.
+fn sculptFieldCentralDifference(world:vec3f,step:vec3f)->vec4f{
+  let h=sculptFieldCell();let grid=(world-sculptFieldOrigin())/h-vec3f(0.5);let page=vec3i(floor(grid/8.0));
+  let slot=sculptFieldSlot(page);var sample=vec4f(0.0,0.0,0.0,sculptFieldBand());
+  if(slot!=0xffffffffu){
+    let local=clamp(grid-vec3f(page)*8.0,vec3f(0),vec3f(8));let p=vec3u(min(floor(local),vec3f(7)));let t=local-vec3f(p);
+    let a=sculptFieldValue(slot,p);let b=sculptFieldValue(slot,p+vec3u(1,0,0));
+    let c=sculptFieldValue(slot,p+vec3u(0,1,0));let d=sculptFieldValue(slot,p+vec3u(1,1,0));
+    let e=sculptFieldValue(slot,p+vec3u(0,0,1));let f=sculptFieldValue(slot,p+vec3u(1,0,1));
+    let g=sculptFieldValue(slot,p+vec3u(0,1,1));let j=sculptFieldValue(slot,p+vec3u(1,1,1));
+    sample=vec4f(vec3f(mix(mix(b-a,d-c,t.y),mix(f-e,j-g,t.y),t.z),
+      mix(mix(c-a,d-b,t.x),mix(g-e,j-f,t.x),t.z),mix(mix(e-a,f-b,t.x),mix(g-c,j-d,t.x),t.y))/h,
+      mix(mix(mix(a,b,t.x),mix(c,d,t.x),t.y),mix(mix(e,f,t.x),mix(g,j,t.x),t.y),t.z));
+  }
+  for(var axis=0u;axis<3u;axis+=1u){
+    let reach=step[axis]/h[axis];let cell=floor(grid[axis]);
+    // Outside the baked pages a probe may still reach one.
+    if(slot!=0xffffffffu&&floor(grid[axis]+reach)==cell&&floor(grid[axis]-reach)==cell){continue;}
+    var high=world;var low=world;high[axis]+=step[axis];low[axis]-=step[axis];
+    sample[axis]=(sculptFieldValueIn(high,page,slot)-sculptFieldValueIn(low,page,slot))/(2.0*step[axis]);
+  }
+  return sample;
+}
+fn sculptFieldTrilinear(world:vec3f)->SvoSculptCutSample{
+  let sample=sculptFieldDerivative(world);var normal=sample.xyz;
   ${normalizeGradient ? "let magnitude=length(normal);if(magnitude>1e-12){normal/=magnitude;}" : "// Collision needs the derivative of the interpolant, before normalization."}
-  return SvoSculptCutSample(value,normal);
+  return SvoSculptCutSample(sample.w,normal);
 }
 fn sculptFieldSample(world:vec3f)->SvoSculptCutSample{
   let h=sculptFieldCell()*0.5;var normal=vec3f(0);

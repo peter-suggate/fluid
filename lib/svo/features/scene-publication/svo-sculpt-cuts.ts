@@ -203,5 +203,19 @@ fn svoSculptCutDistance(world:vec3f)->f32{
   return distance;
 }
 fn svoSculptApplyDistance(distance:f32,world:vec3f)->f32{return max(distance,-svoSculptCutDistance(world));}
+// svoSculptCutDistance in w and in xyz its central difference \`step\` apart:
+// a baked field's from one page lookup (sculptFieldCentralDifference), or the
+// nearest record's alone, the union's own wherever no other record is nearer.
+fn svoSculptCutDerivative(world:vec3f,step:vec3f)->vec4f{
+  if(svoSculptCutCount()==0u){return vec4f(0.0,0.0,0.0,1e20);}
+  if(svoSculptBaked()){return sculptFieldCentralDifference(world,step);}
+  var nearest=0xffffffffu;var distance=1e20;
+  for(var i=0u;i<svoSculptCutCount();i+=1u){let d=svoSculptCutRecordDistance(i,world);if(d<distance){distance=d;nearest=i;}}
+  if(nearest==0xffffffffu){return vec4f(0.0,0.0,0.0,distance);}
+  var gradient=vec3f(0.0);
+  for(var a=0u;a<3u;a+=1u){var high=world;var low=world;high[a]+=step[a];low[a]-=step[a];
+    gradient[a]=(svoSculptCutRecordDistance(nearest,high)-svoSculptCutRecordDistance(nearest,low))/(2.0*step[a]);}
+  return vec4f(gradient,distance);
+}
 `;
 }
