@@ -253,8 +253,6 @@ export const SVO_SURFACE_MESH_STATE = Object.freeze({
   liveQuads: 29,
   /** Bit 0 markAll, bit 2 scanned, bit 3 scheduled. */
   flags: 30,
-  /** host: threads of the count and emit dispatches. */
-  hostExtractThreads: 31,
   /** host: bricks one batch extracts. */
   bricksPerBatch: 32,
   /** The voxelizer's completed revision when the mesh last looked. */
@@ -303,6 +301,8 @@ export const SVO_SURFACE_MESH_STATE = Object.freeze({
   /** Near/far normal-quality draws share the two ends of the visible list. */
   nearNormalDraw: 104,
   farNormalDraw: 108,
+  /** Count and emit dispatch: one thread a (brick, job) pair of this presentation's batch, written by the schedule. */
+  extractDispatch: 112,
   cullDispatch: 120,
   candidateDispatch: 124,
   wordCount: 128,
@@ -1080,22 +1080,24 @@ fn surfaceMeshIngest(@builtin(global_invocation_id) id:vec3u){
 @compute @workgroup_size(1)
 fn surfaceMeshSchedule(){
   atomicStore(&meshState[${W.batchBegin}],0u);atomicStore(&meshState[${W.batchEnd}],0u);
+  atomicStore(&meshState[${W.extractDispatch}],0u);atomicStore(&meshState[${W.extractDispatch+1}],1u);atomicStore(&meshState[${W.extractDispatch+2}],1u);
   if(atomicLoad(&meshState[${W.building}])==0u){return;}
   if((atomicLoad(&meshState[${W.errorFlags}])&1u)!=0u){return;}
   let begin=atomicLoad(&meshState[${W.processedBricks}]);
   let end=begin+min(atomicLoad(&meshState[${W.worklistCount}])-begin,max(atomicLoad(&meshState[${W.bricksPerBatch}]),1u));
   atomicStore(&meshState[${W.batchBegin}],begin);atomicStore(&meshState[${W.batchEnd}],end);
+  atomicStore(&meshState[${W.extractDispatch}],min(((end-begin)*meshJobsPerBrick()+63u)/64u,65535u));
   atomicStore(&meshState[${W.checkpoint}],atomicLoad(&meshState[${W.frontCursor}]));
   atomicOr(&meshState[${W.flags}],${F.scheduled}u);
 }
-// Count and emit are fixed direct dispatches of the thread count the host
-// stamps; a thread strides over the batch's (brick, job) pairs.
-fn meshExtractThreads()->u32{return max(atomicLoad(&meshState[${W.hostExtractThreads}]),64u);}
+// Count and emit are indirect dispatches the schedule sizes to the batch: a
+// thread a (brick, job) pair, striding past the largest dispatch. A fixed
+// dispatch sized for the batch ceiling ran up to a million threads that each
+// read the batch span and left, when an edit's batch is a few dozen bricks.
 // Count phase: size every brick of the batch.
 @compute @workgroup_size(64)
-fn surfaceMeshCount(@builtin(global_invocation_id) id:vec3u){
-  let threads=meshExtractThreads();
-  if(id.x>=threads){return;}
+fn surfaceMeshCount(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) dispatchGroups:vec3u){
+  let threads=dispatchGroups.x*64u;
   let begin=atomicLoad(&meshState[${W.batchBegin}]);
   let jobsPerBrick=meshJobsPerBrick();
   let jobs=(atomicLoad(&meshState[${W.batchEnd}])-begin)*jobsPerBrick;
@@ -1158,10 +1160,9 @@ fn surfaceMeshAllocate(@builtin(global_invocation_id) id:vec3u){
 // released: an overflowing batch never reaches it, and the drawn mesh keeps
 // every brick until its replacement is written in the same presentation.
 @compute @workgroup_size(64)
-fn surfaceMeshEmit(@builtin(global_invocation_id) id:vec3u){
+fn surfaceMeshEmit(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) dispatchGroups:vec3u){
   if((atomicLoad(&meshState[${W.errorFlags}])&1u)!=0u){return;}
-  let threads=meshExtractThreads();
-  if(id.x>=threads){return;}
+  let threads=dispatchGroups.x*64u;
   let begin=atomicLoad(&meshState[${W.batchBegin}]);
   let jobsPerBrick=meshJobsPerBrick();
   let jobs=(atomicLoad(&meshState[${W.batchEnd}])-begin)*jobsPerBrick;

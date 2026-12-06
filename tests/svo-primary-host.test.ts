@@ -54,7 +54,7 @@ function meshFixture() {
     surfaceMeshComputeGroup: {}, surfaceMeshDrawGroup: {}, bindGroup: {},
     surfaceMeshStatus: { state: 'ready', drawn: true }, surfaceMeshSeenActivity: 0,
     surfaceMeshPresentation: 0, surfaceMeshBuildPresentations: 0,
-    surfaceMeshBatchWords: new Uint32Array(2), surfaceMeshReadbackAt_ms: performance.now(),
+    surfaceMeshBatchWords: new Uint32Array(1), surfaceMeshReadbackAt_ms: performance.now(),
     surfaceMeshWorkLeafCapacity: 64, experiments: {}, renderTuning: DEFAULT_SVO_RENDER_TUNING,
     importedSurfaceInstances: [], disabledStages: new Set(), rigidBodyCount: 0,
     splitGeometryView: {}, splitOpaqueIdentityView: {}, ensureSurfaceMeshWork() {},

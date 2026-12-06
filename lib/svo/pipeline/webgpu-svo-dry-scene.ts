@@ -93,7 +93,7 @@ svoLatticeLookupBindGroupLayoutEntries,
 svoLatticeVisibilitySizing,
 svoLatticeWorkerBindGroupLayoutEntries,
 } from "../features/lighting-visibility/webgpu-svo-cone-fanout";
-import { SVO_SURFACE_MESH_BUILD_BRICKS_INITIAL,SVO_SURFACE_MESH_INITIAL_BYTES,SVO_SURFACE_MESH_HEADER_BYTES,SVO_SURFACE_MESH_INGEST_GROUPS,SVO_SURFACE_MESH_MODE,SVO_SURFACE_MESH_QUAD_BYTES,SVO_SURFACE_MESH_STATE,SVO_SURFACE_MESH_STATE_BYTES,type SvoSurfaceMeshStatus,interpretSurfaceMeshState,surfaceMeshBuildBricks, surfaceMeshGeometrySettled,surfaceMeshJobsPerBrick,surfaceMeshReserveQuads,surfaceMeshWorkBytes } from "../features/primary-visibility/svo-surface-mesh";
+import { SVO_SURFACE_MESH_BUILD_BRICKS_INITIAL,SVO_SURFACE_MESH_INITIAL_BYTES,SVO_SURFACE_MESH_HEADER_BYTES,SVO_SURFACE_MESH_INGEST_GROUPS,SVO_SURFACE_MESH_MODE,SVO_SURFACE_MESH_QUAD_BYTES,SVO_SURFACE_MESH_STATE,SVO_SURFACE_MESH_STATE_BYTES,type SvoSurfaceMeshStatus,interpretSurfaceMeshState,surfaceMeshBuildBricks, surfaceMeshGeometrySettled,surfaceMeshReserveQuads,surfaceMeshWorkBytes } from "../features/primary-visibility/svo-surface-mesh";
 import {
 createSvoBrickRasterCullWGSL,
 createSvoRasterCoverageOverflowArgsWGSL,
@@ -1284,7 +1284,7 @@ export class SparseVoxelDrySceneRenderer {
   /** Arena buffers created and bind groups rebuilt; reported so a probe can see an edit cause neither. */
   private surfaceMeshArenaAllocations = 0;
   private surfaceMeshRebinds = 0;
-  private readonly surfaceMeshBatchWords = new Uint32Array(2);
+  private readonly surfaceMeshBatchWords = new Uint32Array(1);
   private surfaceMeshReadbackAt_ms = -Infinity;
   private readonly surfaceMeshReceiptWords = new Uint32Array(SVO_SURFACE_MESH_STATE_BYTES / 4);
   /** Consecutive presentations the current build has spent pending; paces the brick ramp. */
@@ -2069,7 +2069,7 @@ export class SparseVoxelDrySceneRenderer {
     this.surfaceMeshState = this.device.createBuffer({ label: "Voxel surface mesh publication",
       size: SVO_SURFACE_MESH_STATE_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-    this.surfaceMeshCullIndirect = this.device.createBuffer({ label: "Voxel mesh cull dispatch", size: 12,
+    this.surfaceMeshCullIndirect = this.device.createBuffer({ label: "Voxel mesh indirect dispatch", size: 12,
       usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
     const requestedBytes = this.experiments.surfaceMeshMaxBytes ?? this.device.limits.maxStorageBufferBindingSize;
     if (!Number.isSafeInteger(requestedBytes) || requestedBytes < 32) throw new RangeError("Surface mesh budget must be an integer of at least 32 bytes");
@@ -2268,10 +2268,14 @@ export class SparseVoxelDrySceneRenderer {
     label: string, pipeline: GPUComputePipeline, groups = 1): void {
     const pipelines = this.surfaceMeshPipelines!;
     const state = this.surfaceMeshState!;
-    const indirect = pipeline === pipelines.cull || pipeline === pipelines.candidates;
-    if (indirect) encoder.copyBufferToBuffer(state,
-      (pipeline === pipelines.cull ? SVO_SURFACE_MESH_STATE.cullDispatch : SVO_SURFACE_MESH_STATE.candidateDispatch) * 4,
-      this.surfaceMeshCullIndirect!, 0, 12);
+    // The indirect passes read their dispatch from state words a preceding
+    // pass wrote; a buffer bound for storage in the pass cannot also be its
+    // indirect argument, so the words are copied out first.
+    const indirectWord = pipeline === pipelines.cull ? SVO_SURFACE_MESH_STATE.cullDispatch
+      : pipeline === pipelines.candidates ? SVO_SURFACE_MESH_STATE.candidateDispatch
+        : pipeline === pipelines.count || pipeline === pipelines.emit ? SVO_SURFACE_MESH_STATE.extractDispatch : undefined;
+    const indirect = indirectWord !== undefined;
+    if (indirect) encoder.copyBufferToBuffer(state, indirectWord * 4, this.surfaceMeshCullIndirect!, 0, 12);
     let descriptor = SparseVoxelDrySceneRenderer.meshComputeDescriptors.get(label);
     if (!descriptor) {
       descriptor = { label };
@@ -2328,22 +2332,19 @@ export class SparseVoxelDrySceneRenderer {
     const drawn = this.surfaceMeshStatus?.drawn === true;
     const bricks = pending ? surfaceMeshBuildBricks(this.surfaceMeshBuildPresentations, drawn) : SVO_SURFACE_MESH_BUILD_BRICKS_INITIAL;
     this.surfaceMeshBuildPresentations = pending ? this.surfaceMeshBuildPresentations + 1 : 0;
-    // Count and emit are fixed direct dispatches sized for the batch; their
-    // threads read the batch's real span from the state and stride over it.
-    const jobs = bricks * surfaceMeshJobsPerBrick(this.source?.structural?.domain.brickSize ?? 8, this.renderTuning.surfaceMeshing === "dual-marching-cubes");
-    const extractGroups = Math.min(65535, Math.ceil(jobs / 64));
-    if (this.surfaceMeshBatchWords[0] !== extractGroups * 64 || this.surfaceMeshBatchWords[1] !== bricks) {
-      this.surfaceMeshBatchWords[0] = extractGroups * 64;
-      this.surfaceMeshBatchWords[1] = bricks;
-      this.device.queue.writeBuffer(state, W.hostExtractThreads * 4, this.surfaceMeshBatchWords);
+    // Count and emit are dispatched indirectly, sized by the schedule to the
+    // batch it takes from the worklist; the host caps only the batch.
+    if (this.surfaceMeshBatchWords[0] !== bricks) {
+      this.surfaceMeshBatchWords[0] = bricks;
+      this.device.queue.writeBuffer(state, W.bricksPerBatch * 4, this.surfaceMeshBatchWords);
     }
     this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh revision check", pipelines.prepare);
     if (pending) {
       this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh dirty journal ingestion", pipelines.ingest, SVO_SURFACE_MESH_INGEST_GROUPS);
       this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh batch schedule", pipelines.schedule);
-      this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh quad count", pipelines.count, extractGroups);
+      this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh quad count", pipelines.count);
       this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh range allocation", pipelines.allocate, Math.ceil(bricks / 64));
-      this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh quad emission", pipelines.emit, extractGroups);
+      this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh quad emission", pipelines.emit);
     }
     this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh publication", pipelines.publish);
     tracePhase?.("surface-mesh-update");
