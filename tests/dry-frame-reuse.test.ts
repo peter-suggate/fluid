@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ExactDryFrameReuse, canReuseDryFrame, type DryFrameReuseEligibility, type DryFrameReuseKey } from "../lib/svo/features/lighting-visibility/dry-frame-reuse";
+import { DRY_FRAME_PENDING_MESH_RECEIPT, ExactDryFrameReuse, canReuseDryFrame, type DryFrameReuseEligibility, type DryFrameReuseKey } from "../lib/svo/features/lighting-visibility/dry-frame-reuse";
 const eligible:DryFrameReuseEligibility={enabled:true,viewValid:true,splitReady:true,meshReady:true,derivedSettled:true,hasBodies:false,waterShadows:false,diagnostic:false,evolvingVisibilityCache:false};
 function key():DryFrameReuseKey{return {viewRevision:1,parameterRevision:2,controlRevision:1,sourceRevision:3,sceneRevision:4,meshReceipt:"complete:5",sceneMaintenanceActivity:6,derivedContentRevision:7,source:{},scene:{},bindings:{},pipeline:{},optimizedPipeline:{},precomputedPipeline:{},target:{},gBuffer:{}};}
 test("exact dry frame reuse requires static settled deterministic inputs",()=>{
@@ -72,4 +72,24 @@ test("a roster nothing can move keeps a still dry frame; its drawn state keys it
  set(key,[fixed.description]);assert.equal(receiver.dryFrameControlRevision,1,"unchanged roster keeps the frame");
  set(key,[{...fixed.description}]);assert.equal(receiver.dryFrameControlRevision,2,"an edited description redraws");
  set(undefined,[]);assert.equal(receiver.dryFrameControlRevision,3,"a movable roster withdraws");
+});
+
+test("a frame drawn while the mesh receipt was pending is reused only once a receipt copied at or before it confirms it",()=>{
+ const base=key(),pending={...base,meshReceipt:DRY_FRAME_PENDING_MESH_RECEIPT};
+ // An edit lands at presentation 10; the frame at 11 is drawn before the receipt copied at 10 arrives.
+ const cache=new ExactDryFrameReuse();assert.equal(cache.matches(pending),false,"a pending key never matches");
+ cache.publish(pending,11);
+ assert.equal(cache.matches(base),false,"unconfirmed: the frame may show a build still running");
+ cache.publish(pending,11);cache.confirmPendingMesh("complete:5",12);
+ assert.equal(cache.matches(base),false,"a receipt copied after the frame cannot vouch for what it drew");
+ cache.publish(pending,11);cache.confirmPendingMesh("complete:5",10);
+ assert.equal(cache.matches(base),true,"a receipt copied at or before the frame confirms it");
+ cache.publish(pending,11);cache.confirmPendingMesh("complete:6",11);
+ assert.equal(cache.matches(base),false,"the confirmed receipt is still compared");
+ cache.publish(pending,11);cache.confirmPendingMesh("complete:5",11);
+ assert.equal(cache.matches({...base,sceneMaintenanceActivity:7}),false,"other fields are still compared");
+ cache.publish(base);cache.confirmPendingMesh("complete:6",0);
+ assert.equal(cache.matches(base),true,"a confirmed key is not rewritten by a later receipt");
+ cache.publish(pending,11);cache.invalidate();cache.confirmPendingMesh("complete:5",10);
+ assert.equal(cache.matches(base),false,"invalidation drops the pending frame");
 });

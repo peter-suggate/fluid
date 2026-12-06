@@ -46,18 +46,40 @@ export function dryFrameReuseReason(state:DryFrameReuseEligibility):string {
 export function canReuseDryFrame(state:DryFrameReuseEligibility):boolean {
   return dryFrameReuseReason(state)==="eligible";
 }
+/** The mesh receipt of a key published before any receipt described the mesh the frame drew. */
+export const DRY_FRAME_PENDING_MESH_RECEIPT="pending";
 export class ExactDryFrameReuse {
   private previous?:DryFrameReuseKey;
+  /** The mesh presentation a pending-mesh key's frame drew, until a receipt confirms it. */
+  private pendingPresentation?:number;
   private hits=0;
   private rendered=0;
-  invalidate():void {this.previous=undefined;}
+  invalidate():void {this.previous=undefined;this.pendingPresentation=undefined;}
   matches(key:DryFrameReuseKey|undefined):boolean {
-    if(!key){this.previous=undefined;return false;}
+    if(!key){this.invalidate();return false;}
     const previous=this.previous;
-    if(!previous)return false;
+    if(!previous||this.pendingPresentation!==undefined||key.meshReceipt===DRY_FRAME_PENDING_MESH_RECEIPT)return false;
     if(!(Object.keys(key) as (keyof DryFrameReuseKey)[]).every(field=>Object.is(key[field],previous[field])))return false;
     this.hits++;return true;
   }
-  publish(key:DryFrameReuseKey|undefined):void {this.previous=key;this.rendered++;}
+  /**
+   * `pendingPresentation`: the key carries DRY_FRAME_PENDING_MESH_RECEIPT and
+   * its frame drew the mesh as presentation `pendingPresentation` left it.
+   */
+  publish(key:DryFrameReuseKey|undefined,pendingPresentation?:number):void {
+    this.previous=key;this.rendered++;
+    this.pendingPresentation=key?.meshReceipt===DRY_FRAME_PENDING_MESH_RECEIPT?pendingPresentation??Number.NEGATIVE_INFINITY:undefined;
+  }
+  /**
+   * The mesh is ready by a receipt copied after presentation `copied`, and no
+   * voxel maintenance was encoded since it. A pending-mesh frame drawn at or
+   * after that presentation drew the complete mesh the receipt describes, so
+   * its key takes the receipt and may match; one drawn before it may have
+   * drawn a build still running, and stays unmatched.
+   */
+  confirmPendingMesh(meshReceipt:string,copied:number):void {
+    if(!this.previous||this.pendingPresentation===undefined||copied>this.pendingPresentation)return;
+    this.previous={...this.previous,meshReceipt};this.pendingPresentation=undefined;
+  }
   get statistics(){return {reusedFrames:this.hits,renderedFrames:this.rendered,retained:this.previous!==undefined};}
 }

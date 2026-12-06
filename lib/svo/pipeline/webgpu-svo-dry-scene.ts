@@ -10,7 +10,7 @@ import { SculptWallMesh, sculptWallVertexLayout, type SculptWallPipelines } from
 import { WebgpuSculptSubstrate } from "../features/scene-publication/webgpu-sculpt-substrate";
 import { SurfaceTextureAtlasGpu } from "../features/materials/surface-texture-atlas-gpu";
 import { SvoWaterWorldReflections, type SvoWaterWorldReflectionInputs } from "../features/shading/water-world-reflections";
-import { ExactDryFrameReuse, dryFrameReuseReason, type DryFrameReuseKey } from "../features/lighting-visibility/dry-frame-reuse";
+import { DRY_FRAME_PENDING_MESH_RECEIPT, ExactDryFrameReuse, dryFrameReuseReason, type DryFrameReuseKey } from "../features/lighting-visibility/dry-frame-reuse";
 import { rasterVisibilityViewsEqual } from "../features/lighting-visibility/raster-visibility-view";
 import { rasterVisibilityLayers } from "../features/lighting-visibility/raster-light-visibility";
 import { planImportedSurfaceGroups, type ImportedSurfaceGroup } from "../features/primary-visibility/imported-surface-groups";
@@ -2209,6 +2209,8 @@ export class SparseVoxelDrySceneRenderer {
    * sees a larger binding.
    */
   private surfaceMeshShadowReceipt = "";
+  /** The presentation whose state the receipt behind the current status copied. */
+  private surfaceMeshStatusPresentation = -1;
 
   private applySurfaceMeshReceipt(words: Uint32Array, arenaBytes: number, epoch: number, presentation: number): void {
     // A map can complete after a structural reset. Its counters belong to the
@@ -2219,6 +2221,7 @@ export class SparseVoxelDrySceneRenderer {
     const receipt = interpretSurfaceMeshState(words, { arenaBytes, maximumBytes: this.surfaceMeshMaximumBytes, growable: this.surfaceMeshGrowable });
     const previous = this.surfaceMeshStatus;
     this.surfaceMeshStatus = receipt.status;
+    this.surfaceMeshStatusPresentation = presentation;
     // Voxels finalized after this receipt was copied start a build it cannot show.
     if (receipt.status.state === "ready" && presentation < this.surfaceMeshActivityPresentation) {
       this.surfaceMeshStatus = { ...receipt.status, state: "pending", buildPhase: "extracting" };
@@ -7060,17 +7063,27 @@ export class SparseVoxelDrySceneRenderer {
     this.dryFrameReuseEligibility = dryFrameReuseReason(reuseState);
     const canRetainPrimary = this.bodyRect && this.experiments.surfaceMesh && this.rasterRigidActive
       && dryFrameReuseReason({ ...reuseState, hasBodies: false }) === "eligible";
+    // A frame drawn while only the mesh receipt is outstanding is kept under
+    // a pending key: an edit's build completes on the GPU in the frame its
+    // voxels land, but its receipt arrives two frames later. The receipt then
+    // confirms the kept frame if it was copied at or before the frame's
+    // presentation, so the frame after it can be reused rather than drawn.
+    const meshPendingOnly = this.experiments.surfaceMesh === true && this.dryFrameReuseEligibility === "mesh-pending"
+      && dryFrameReuseReason({ ...reuseState, meshReady: true }) === "eligible";
+    if (reuseState.meshReady) this.dryFrameReuse.confirmPendingMesh(this.surfaceMeshShadowReceipt, this.surfaceMeshStatusPresentation);
 
-    const sceneKey: DryFrameReuseKey | undefined = (this.dryFrameReuseEligibility === "eligible" || canRetainPrimary)
+    const sceneKey: DryFrameReuseKey | undefined = (this.dryFrameReuseEligibility === "eligible" || canRetainPrimary || meshPendingOnly)
       && this.source && this.scene && targetTexture ? {
       viewRevision: this.visibilityViewRevision, parameterRevision: this.visibilityInputsRevision, controlRevision: this.dryFrameControlRevision,
       sourceRevision: this.source.revision, sceneRevision: this.scene.renderRevision ?? 0,
-      meshReceipt: this.surfaceMeshShadowReceipt, sceneMaintenanceActivity: this.source.structural?.sceneMaintenance?.activity ?? 0, derivedContentRevision: derivedRequired ? content?.revision ?? 0 : 0,
+      meshReceipt: meshPendingOnly ? DRY_FRAME_PENDING_MESH_RECEIPT : this.surfaceMeshShadowReceipt, sceneMaintenanceActivity: this.source.structural?.sceneMaintenance?.activity ?? 0, derivedContentRevision: derivedRequired ? content?.revision ?? 0 : 0,
       source: this.source, scene: this.scene, bindings: this.bindGroup,
       pipeline: this.splitLightingPipeline!, optimizedPipeline: this.splitOptimizedLightingPipeline, precomputedPipeline: this.splitPrecomputedLightingPipeline, target: targetTexture, gBuffer: gBufferViews,
     } : undefined;
     const dryFrameKey = reuseState.hasBodies ? undefined : sceneKey;
     const primaryKey = canRetainPrimary ? sceneKey : undefined;
+    // The presentation this frame's mesh passes encode, before they advance it.
+    const meshPresentation = this.surfaceMeshPresentation;
     this.primaryRedrawRect = this.staticPrimaryReuse.matches(primaryKey) && this.previousBodyRect && this.bodyRect
       ? enclosingScreenRect(this.previousBodyRect, this.bodyRect) : undefined;
     const encodeSerial = ++this.dryEncodeSerial;
@@ -7568,7 +7581,7 @@ export class SparseVoxelDrySceneRenderer {
       if (bandPartitioner) encoder = bandPartitioner.boundary("svo-primary");
     }
     this.lastPickingTarget = targetTexture;
-    this.dryFrameReuse.publish(dryFrameKey);
+    this.dryFrameReuse.publish(dryFrameKey, meshPresentation);
     this.staticPrimaryReuse.publish(primaryKey);
     this.previousBodyRect = this.bodyRect;
     this.previousBodyShade = this.bodyShade;
