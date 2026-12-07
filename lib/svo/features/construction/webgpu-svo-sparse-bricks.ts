@@ -1,6 +1,7 @@
 import { Compiled } from "../../../core/compiled";
 import { SPARSE_SCENE_CANDIDATE_SCRATCH_BRICKS } from "../../../core/webgpu-sparse-scene-proxies";
 import { buriedSolidClassifier } from "./svo-buried-solid";
+import { svoNativeProxyResolution } from "./svo-native-proxy-resolution";
 import { meshAssetHeader, sampledVolumeExtraWords, sampledVolumeHorizontalSlab, sampledVolumeSupport } from "../../../core/imported-assets/asset-library";
 import { sampledVolumeMaterialRecords, sculptMaterialTable, writeSculptMaterialMirrors } from "../materials/svo-sampled-materials";
 import { SVO_MATERIAL_FLAGS } from "../../contracts/svo-material-flags";
@@ -48,6 +49,7 @@ import {
   solidWorldContentStamp,
   solidWorldForScene,
   solidWorldPageCoordinates,
+  solidWorldVoxelPatchBounds_m,
   type SolidWorld,
 } from "../../../core/solid-world";
 import {
@@ -2115,6 +2117,37 @@ export class OctreeSparseBrickWorld {
         ? BACKDROP_DETAIL_DUAL_APRON_BRICKS * backdropDetailLattice_m! : 0);
       this.backdropDetailBounds = { minimum: [box.min.x, box.min.y, box.min.z], maximum: [box.max.x, box.max.y, box.max.z] };
     }
+    // Static sampled volumes draw their own surface: on a dual grid their
+    // voxels are the occupancy, lighting and shadow proxy alone, and stop at the
+    // asset's own resolution unless something else needs the finest lattice
+    // there (`svo-native-proxy-resolution.ts`).
+    const nativeProxy = options.surfaceDualMarchingCubes && (dryWorld || rendererOnly) ? (() => {
+      const box = (p: (typeof environmentPrimitives)[number]): SparseSceneAxisAlignedBounds => ({
+        minimum: [p.aabb_m.min.x, p.aabb_m.min.y, p.aabb_m.min.z], maximum: [p.aabb_m.max.x, p.aabb_m.max.y, p.aabb_m.max.z] });
+      const native = (p: (typeof environmentPrimitives)[number]) => p.kind === "field-program" && !!p.program.sampledVolume && !p.sway
+        && !meshAssetHeader(p.program.sampledVolume.asset).horizontalSlab;
+      const unbounded = 1e9;
+      const ground: SparseSceneAxisAlignedBounds[] = renderTerrain
+        ? [{ minimum: [renderTerrain.origin_m[0], -unbounded, renderTerrain.origin_m[1]], maximum: [
+          renderTerrain.origin_m[0] + renderTerrain.cellSize_m[0] * renderTerrain.dimensions[0], unbounded,
+          renderTerrain.origin_m[1] + renderTerrain.cellSize_m[1] * renderTerrain.dimensions[1]] }]
+        : visibleSolidWorld.ground ? [{ minimum: [-unbounded, -unbounded, -unbounded], maximum: [unbounded, unbounded, unbounded] }] : [];
+      return svoNativeProxyResolution({
+        natives: environmentPrimitives.flatMap(p => p.kind === "field-program" && p.program.sampledVolume && native(p) ? [{
+          ...box(p), cellSize_m: meshAssetHeader(p.program.sampledVolume.asset).cellSize,
+          intersectsSupport: sampledVolumeSupport(p.program.sampledVolume, p.center_m, p.orientation) }] : []),
+        blockers: [
+          ...environmentPrimitives.filter(p => !native(p)).map(box),
+          ...solidWorldBounds,
+          ...(visibleSolidWorld.regions ?? []).map(region => solidWorldVoxelPatchBounds_m(scene, region)),
+          ...ground,
+          ...scene.rigidBodies.flatMap((body, ownerId) => rigidBodyHasVisibleFixedPose(body)
+            ? [sparseScenePrimitiveBounds(sparseScenePrimitiveForRigidBody(body, ownerId))] : []),
+          ...(this.backdropDetailBounds ? [this.backdropDetailBounds] : []),
+        ],
+        worldOrigin_m: worldOrigin, nodeEdge_m, brickSize, maximumDepth,
+      });
+    })() : undefined;
     reportStage("Plan the adaptive octree");
     yield;
     // The interruptible form of the same plan. This is the longest block in a
@@ -2166,7 +2199,8 @@ export class OctreeSparseBrickWorld {
       // SolidWorld boxes already claim their exact voxel bricks and therefore
       // need no heightfield-shaped refinement arm.
       refineEnvironmentLeaf: (level, coordinate) =>
-        !buried?.(level, coordinate) && (((options.surfaceDualContouring === true || options.surfaceDualMarchingCubes === true) && level < maximumDepth)
+        !buried?.(level, coordinate) && (((options.surfaceDualContouring === true || options.surfaceDualMarchingCubes === true) && level < maximumDepth
+          && !nativeProxy?.(level, coordinate))
         || terrainRefinement?.refineEnvironmentLeaf(level, coordinate)
         || solidPatchRefinement?.refineEnvironmentLeaf(level, coordinate)
         || (!gpuNodeClassification && (planarLeafClassifier.requiresFineVoxelResidual(level, coordinate)
