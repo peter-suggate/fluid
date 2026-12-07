@@ -33,7 +33,11 @@ import { SVO_SCREEN_SPACE_TERMINATION_CONTRACT } from "../lighting-visibility/sv
 export interface SvoSurfaceMeshStatus {
   state: "pending" | "ready" | "blocked";
   quads?: number;
-  /** Surface-bearing resident bricks selected at each level, before frustum culling. */
+  /**
+   * Surface-bearing resident bricks selected at each level, before frustum
+   * culling, as the last whole-table selection counted them: a selection
+   * that re-selects only the bricks an edit listed leaves the counts as they were.
+   */
   lodBricks?: readonly number[];
   detail?: string;
   requiredQuads?: number;
@@ -134,7 +138,7 @@ export const SVO_SURFACE_MESH_INITIAL_BYTES = 16 * 1024 * 1024;
 export const SVO_SURFACE_MESH_QUAD_BYTES = 32;
 export const SVO_SURFACE_MESH_HEADER_BYTES = 64;
 /** First 64 bytes retain the public draw/diagnostic ABI; tail is builder state. */
-export const SVO_SURFACE_MESH_STATE_BYTES = 512;
+export const SVO_SURFACE_MESH_STATE_BYTES = 640;
 /** Historical arena size used to preserve the edit-reserve contract. */
 export const SVO_SURFACE_MESH_MINIMUM_QUADS = SVO_SURFACE_MESH_BYTES / SVO_SURFACE_MESH_QUAD_BYTES;
 /**
@@ -303,7 +307,11 @@ export const SVO_SURFACE_MESH_STATE = Object.freeze({
   farNormalDraw: 108,
   /** Count and emit dispatch: one thread a (brick, job) pair of this presentation's batch, written by the schedule. */
   extractDispatch: 112,
-  /** Leaf scan (detail selection) dispatch, written by prepare: the whole table on a whole build, else up to the high-water mark below. */
+  /**
+   * Leaf scan (detail selection) dispatch, written by prepare: the whole table
+   * on a whole build, else up to the high-water mark below. Publication
+   * replaces it with the listed bricks when the selection runs as a list.
+   */
   selectDispatch: 116,
   /**
    * The most leaf slots the tree has published since the last whole build.
@@ -314,7 +322,21 @@ export const SVO_SURFACE_MESH_STATE = Object.freeze({
   leafScanHighWater: 119,
   cullDispatch: 120,
   candidateDispatch: 124,
-  wordCount: 128,
+  /**
+   * What the last whole-table selection depended on: the table's extent, the
+   * tree's topology generations, the detail settings and, while detail
+   * levels are filtered, the camera terms of a brick's footprint.
+   */
+  selectKey: 128,
+  /** Nonzero once a whole-table selection has stored its key. */
+  selectKeyed: 141,
+  /** Nonzero: this presentation's selection runs over worklist entries `selectBegin` to `selectEnd`, not the table. */
+  selectMode: 142,
+  /** The first worklist entry no selection has run over since it was listed. */
+  selectRead: 143,
+  selectBegin: 144,
+  selectEnd: 145,
+  wordCount: 160,
 } as const);
 
 /**
@@ -1117,7 +1139,8 @@ fn surfaceMeshPrepare(){
   var building=atomicLoad(&meshState[${W.building}])!=0u;
   var flags=atomicLoad(&meshState[${W.flags}])&~${F.scheduled}u;
   // The leaf scan a flag asked for ran with the last presentation's selection.
-  if((flags&${F.scanned}u)!=0u){flags=0u;}
+  // Every brick it listed it also selected, in the same invocation.
+  if((flags&${F.scanned}u)!=0u){flags=0u;atomicStore(&meshState[${W.selectRead}],atomicLoad(&meshState[${W.worklistCount}]));}
   let bound=meshMaintenanceBound();
   let write=meshJournalWrite();
   var cursor=atomicLoad(&meshState[${W.journalCursor}]);
@@ -1141,7 +1164,7 @@ fn surfaceMeshPrepare(){
     if(first){reason=1u;}else if(lapped){reason=5u;}else if(contourChanged){reason=4u;}else if(topologyChanged){reason=2u;}else{reason=3u;}
     cursor=write;atomicStore(&meshState[${W.journalCursor}],write);
     atomicStore(&meshState[${W.frontCursor}],0u);atomicStore(&meshState[${W.liveQuads}],0u);atomicStore(&meshState[${W.usable}],0u);
-    atomicStore(&meshState[${W.worklistCount}],0u);atomicStore(&meshState[${W.processedBricks}],0u);
+    atomicStore(&meshState[${W.worklistCount}],0u);atomicStore(&meshState[${W.processedBricks}],0u);atomicStore(&meshState[${W.selectRead}],0u);
     atomicStore(&meshState[${W.errorFlags}],0u);atomicStore(&meshState[${W.overflowLength}],0u);
     atomicStore(&meshState[${W.boxCount}],0u);meshUnionReset();
     for(var rangeClass=0u;rangeClass<MESH_CLASS_COUNT;rangeClass+=1u){atomicStore(&meshWork[meshStackAt(rangeClass)],0u);}
@@ -1312,10 +1335,47 @@ fn surfaceMeshEmit(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgrou
     meshExtractJob(leaf,local);
   }
 }
+// Whether this presentation's selection scans the table, and over what. A
+// whole-table selection settles every current brick's level and lists every
+// slot a topology change freed or re-keyed. While nothing it read has changed
+// since, a second one finds nothing to list, and the hysteresis keeps each
+// settled level where it is. What changes is the bricks listed since the last
+// selection: listing voided their history. So the selection runs over those
+// worklist entries alone while its key holds: the table's extent, the tree's
+// mutation and published generations, which every scatter of brick slots
+// stamps and every topology publication advances, the topology revision,
+// the detail settings, and while detail is filtered the camera terms of a
+// footprint. Returns whether the table is scanned.
+fn meshPlanSelection(listed:u32,settled:bool,skip:bool,markAll:bool)->bool{
+  let read=min(atomicLoad(&meshState[${W.selectRead}]),listed);
+  // A skipped selection returns at once, so it is dispatched no workgroups.
+  // It leaves its entries for the next, unless the build that listed them
+  // completed and its worklist starts again.
+  if(skip){meshSelectDispatch(0u);if(settled){atomicStore(&meshState[${W.selectRead}],0u);}return false;}
+  let threshold=dryMeshLodPixels();
+  var eye=vec3f(0.0);var lens=vec2f(0.0);
+  if(threshold>0.0){eye=dryRasterPrimaryCamera()[0];lens=vec2f(uniforms.viewport.y,cameraTanHalfFov());}
+  let key=array<u32,13>(meshLeafCapacity(),arrayLength(&meshWork),svoControlLoad(3u),svoControlLoad(31u),dryPublicationWord(2u),
+    bitcast<u32>(threshold),min(meshLevelCount()-1u,u32(dry.meshFilter.z)),bitcast<u32>(dry.meshFilter.w),
+    bitcast<u32>(eye.x),bitcast<u32>(eye.y),bitcast<u32>(eye.z),bitcast<u32>(lens.x),bitcast<u32>(lens.y));
+  var list=!markAll&&atomicLoad(&meshState[${W.selectKeyed}])!=0u;
+  for(var i=0u;i<13u;i+=1u){list=list&&atomicLoad(&meshState[${W.selectKey}u+i])==key[i];atomicStore(&meshState[${W.selectKey}u+i],key[i]);}
+  atomicStore(&meshState[${W.selectKeyed}],1u);
+  atomicStore(&meshState[${W.selectMode}],select(0u,1u,list));
+  atomicStore(&meshState[${W.selectBegin}],read);atomicStore(&meshState[${W.selectEnd}],listed);
+  // A table scan lists the slots it finds past \`listed\`, which the next
+  // selection takes; a completed build's worklist starts again from zero.
+  atomicStore(&meshState[${W.selectRead}],select(listed,0u,settled));
+  if(list){meshSelectDispatch(listed-read);}
+  return !list;
+}
 @compute @workgroup_size(1)
 fn surfaceMeshPublish(){
   let flags=atomicLoad(&meshState[${W.flags}]);
   atomicAnd(&meshState[${W.flags}],~${F.scheduled}u);
+  // The worklist as ingestion left it, before a completed build clears it.
+  let listed=atomicLoad(&meshState[${W.worklistCount}]);
+  var settled=false;
   if(atomicLoad(&meshState[${W.building}])!=0u){
     let begin=atomicLoad(&meshState[${W.batchBegin}]);let end=atomicLoad(&meshState[${W.batchEnd}]);
     if((flags&${F.scheduled}u)!=0u){
@@ -1352,6 +1412,7 @@ fn surfaceMeshPublish(){
       atomicStore(&meshState[${W.building}],0u);atomicStore(&meshState[${W.mode}],0u);
       atomicStore(&meshState[${W.worklistCount}],0u);atomicStore(&meshState[${W.processedBricks}],0u);
       atomicStore(&meshState[${W.boxCount}],0u);meshUnionReset();
+      settled=true;
     }
   }
   let usable=atomicLoad(&meshState[${W.usable}])!=0u&&atomicLoad(&meshState[${W.withheld}])==0u&&(atomicLoad(&meshState[${W.errorFlags}])&2u)==0u;
@@ -1371,7 +1432,8 @@ fn surfaceMeshPublish(){
   atomicStore(&meshState[${W.candidateDispatch}],min(candidateGroups,65535u));
   atomicStore(&meshState[${W.candidateDispatch+1}],max(1u,(candidateGroups+65534u)/65535u));
   atomicStore(&meshState[${W.candidateDispatch+2}],1u);
-  if(!reuse||dryMeshLodPixels()>0.0){
+  // Selection returns at once on a reused list while no detail is filtered.
+  if(meshPlanSelection(listed,settled,reuse&&dryMeshLodPixels()<=0.0,(flags&${F.markAll}u)!=0u)){
     for(var level=0u;level<8u;level+=1u){atomicStore(&meshState[${W.lodBricks}u+level],0u);}
   }
   atomicStore(&meshState[${W.drawInstanceCount}],${culling ? "0u" : "quads"});
@@ -1436,11 +1498,12 @@ fn surfaceMeshBoxes(@builtin(local_invocation_index) lane:u32){
   atomicStore(&meshState[${W.boxCount}],1u);
 }
 // Which of a brick's levels this camera draws. Selection has one writer per
-// leaf, before culling, so all quads use the same hysteresis history. It is
-// also the one pass that visits every leaf slot each presentation, so the
-// leaf scans ride on it: a whole build lists every current brick and voids
-// the rest of the table, and every presentation lists the slots a topology
-// change freed or re-keyed, which no journal entry names.
+// leaf, before culling, so all quads use the same hysteresis history. Its
+// table scan is the one pass that visits every leaf slot, so the leaf scans
+// ride on it: a whole build lists every current brick and voids the rest of
+// the table, and a scan lists the slots a topology change freed or re-keyed,
+// which no journal entry names. Run as a list (meshPlanSelection), it
+// re-selects only the bricks listed since the last selection.
 fn meshCellFootprint(base:vec3u,brickLattice:u32)->f32{
   let camera=dryRasterPrimaryCamera();
   let half=vec3f(f32(brickLattice))*dry.mapping.cellSize*0.5;
@@ -1461,10 +1524,34 @@ fn meshSelectLevel(footprint:f32,threshold:f32,maximum:u32,previous:u32,valid:bo
   while(selected>0u&&footprint*f32(1u<<selected)>threshold*(1.0+hysteresis)){selected-=1u;}
   return selected;
 }
+// One current brick's level, from its history unless listing voided it.
+fn meshSelectBrick(leaf:u32)->u32{
+  let table=meshTableAt(leaf);
+  let box=meshLeafBox(leaf);let threshold=dryMeshLodPixels();
+  let maximum=min(meshLevelCount()-1u,u32(dry.meshFilter.z));
+  let valid=atomicLoad(&meshWork[table+5u])!=0u
+    &&atomicLoad(&meshWork[table+6u])==bitcast<u32>(threshold)
+    &&atomicLoad(&meshWork[table+7u])==maximum;
+  let level=meshSelectLevel(meshCellFootprint(box.minimum,box.maximum.x-box.minimum.x),threshold,maximum,
+    atomicLoad(&meshWork[table+4u]),valid,dry.meshFilter.w);
+  atomicStore(&meshWork[table+4u],level);atomicStore(&meshWork[table+5u],1u);
+  atomicStore(&meshWork[table+6u],bitcast<u32>(threshold));atomicStore(&meshWork[table+7u],maximum);
+  return level;
+}
 @compute @workgroup_size(64)
 fn surfaceMeshSelect(@builtin(global_invocation_id) id:vec3u){
   if(atomicLoad(&meshState[${W.primaryListReuse}])!=0u&&dryMeshLodPixels()<=0.0){return;}
-  let leaf=id.x+id.y*65535u*64u;
+  let index=id.x+id.y*65535u*64u;
+  if(atomicLoad(&meshState[${W.selectMode}])!=0u){
+    // A listed slot that holds no current brick had its history voided by
+    // the listing, which is all a table scan does for it.
+    let entry=atomicLoad(&meshState[${W.selectBegin}])+index;
+    if(entry>=atomicLoad(&meshState[${W.selectEnd}])){return;}
+    let leaf=atomicLoad(&meshWork[meshListAt(meshEntrySlot(entry))]);
+    if(leaf<meshLeafCapacity()&&meshLeafCurrent(leaf)){meshSelectBrick(leaf);}
+    return;
+  }
+  let leaf=index;
   let flags=atomicLoad(&meshState[${W.flags}]);
   if(leaf==0u&&(flags&${F.markAll}u)!=0u){atomicOr(&meshState[${W.flags}],${F.scanned}u);}
   if(leaf>=meshLeafCapacity()){return;}
@@ -1481,15 +1568,7 @@ fn surfaceMeshSelect(@builtin(global_invocation_id) id:vec3u){
     if((current&&!held.same)||(!current&&held.held)){meshClaimDirty(leaf);}
   }
   if(!current){atomicStore(&meshWork[table+5u],0u);return;}
-  let box=meshLeafBox(leaf);let threshold=dryMeshLodPixels();
-  let maximum=min(meshLevelCount()-1u,u32(dry.meshFilter.z));
-  let valid=atomicLoad(&meshWork[table+5u])!=0u
-    &&atomicLoad(&meshWork[table+6u])==bitcast<u32>(threshold)
-    &&atomicLoad(&meshWork[table+7u])==maximum;
-  let level=meshSelectLevel(meshCellFootprint(box.minimum,box.maximum.x-box.minimum.x),threshold,maximum,
-    atomicLoad(&meshWork[table+4u]),valid,dry.meshFilter.w);
-  atomicStore(&meshWork[table+4u],level);atomicStore(&meshWork[table+5u],1u);
-  atomicStore(&meshWork[table+6u],bitcast<u32>(threshold));atomicStore(&meshWork[table+7u],maximum);
+  let level=meshSelectBrick(leaf);
   if((atomicLoad(&meshWork[table+1u])&MESH_COUNT_MASK)>0u){atomicAdd(&meshState[${W.lodBricks}u+level],1u);}
 }
 fn meshQuadBrickBase(quad:SurfaceQuad)->vec3u{
