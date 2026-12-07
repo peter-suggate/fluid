@@ -46,10 +46,12 @@ tools/gpu/fluid-gpu-run.sh timing env SCENE=dam-keeper PLAN=dam PIPELINE=1 TICKS
 | `MARKS=1` | per-frame host marks in a pipelined run: step done to advance, advance to draw start, draw start to first queue submit (`MARKS`) |
 | `PROBE_ALL` | the harness's whole-container volume probe (`probe/all`, which the app does not run): sampled every 60 ticks and at the end by default; `every` adds it to every step as before |
 | `PROBE_ALL_AB=N` | the probe every tick or sampled, in alternating N-tick blocks; prints the frame period of each (`PROBE_ALL_AB`) |
+| `AHEAD=0`, `AHEAD_AB=N` | the renderer's surface extraction ahead of the frame (`waterExtractionAhead`) off for the run, or off and on in alternating N-tick blocks (`AHEAD_AB`: period p50/p90/mean of each) |
+| `AHEAD_CHECK=1` | at each shot tick: the frame and mesh as drawn, a redraw with the mesh kept, and a redraw that extracts inside the frame; meshes compared triangle by triangle, frames pixel by pixel (`AHEAD_CHECK`) |
 | `COMPOSITE_PROBE=a,b;c` | with `BENCH=tick:K`: for each `;` group, the composite and dry grade drawn with the shader patched by the group's probes on alternate redraws (`COMPOSITE_PROBE`: shipped and probed render GPU p50/mean, `probe-<group>.png`) |
 | `FLUID_WEBGPU_DAWN_FEATURES` | passed to Dawn (`capture.sh` sets `use_user_defined_labels_in_backend`) |
 
 ## Outputs (stdout, and `report-<plan>.json` in `OUT`)
 
 `T` lines per sampled tick, `GATE`, `REPORT`, `SPLIT` (player, advance, step, cpu, gpu, yield, frame and period, each
-mean/p50/p90 over the drawn ticks), `PASSTRACE`, `SHADE`, `BENCH`, `BENCH_AB`, `PIPE_AB`, `SUBMIT_AB`, `AERATION_AB`, `EXTRACT_PARTS`, `MARKS`, `PROBE_ALL_AB`, `COMPOSITE_PROBE`.
+mean/p50/p90 over the drawn ticks), `PASSTRACE`, `SHADE`, `BENCH`, `BENCH_AB`, `PIPE_AB`, `SUBMIT_AB`, `AERATION_AB`, `EXTRACT_PARTS`, `MARKS`, `PROBE_ALL_AB`, `COMPOSITE_PROBE`, `AHEAD`, `AHEAD_AB`, `AHEAD_CHECK`.

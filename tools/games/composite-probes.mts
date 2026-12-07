@@ -30,8 +30,38 @@ export const COMPOSITE_PROBES: Record<string, { what: string; subs: Sub[] }> = {
     { from: "let reflected=filteredWaterReflection(frontReflections,frontPosition,frontNormal,textureUV,front.xyz,n,reflectedDir,cellSize);", to: "let reflected=vec3f(.5);" }] },
   noworld: { what: "no world transmission lookup", subs: [
     { from: "if(waterWorldTransmissionEligible(meshExitValid,opaqueSolidExit,worldTransmission.a,thickness)){", to: "if(false){" }] },
-  nofilm: { what: "no wall film recovery", subs: [
-    { from: "let filmDensity=recoveredWallFilm(front,frontNormalSample);", to: "let filmDensity=0.0;" }] },
+  nofilm: { what: "no wall film recovery on the front surface", subs: [
+    { from: "let frontNormalSample=safeInterfaceSample(frontNormal,textureUV);let filmDensity=recoveredWallFilm(front,frontNormalSample);",
+      to: "let frontNormalSample=safeInterfaceSample(frontNormal,textureUV);let filmDensity=0.0;" }] },
+  // Splits of norigidcam: the band test (rigidHitMayLieWithin) against the march it gates, and the test's two halves.
+  nocammarch: { what: "camera-ray band test kept, the march it gates replaced by a miss", subs: [
+    { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{rigidFront=RigidHit(5e19,vec3f(0,1,0));}" }] },
+  nobandsampled: { what: "band test never answers true for a sampled volume (its brick-index box read)", subs: [
+    { from: "if(sampledRasterSegmentMayHit(qinv(body.orientation,ro-body.positionRadius.xyz),qinv(body.orientation,rd),i,max(lo,0.0),hi)){return true;}", to: "{}" }] },
+  nobandclosed: { what: "band test never answers true for a closed-form body", subs: [
+    { from: "else{let t=bodyRigidHitBefore(ro,rd,body,i,1e20).t;if(t>=lo&&t<=hi){return true;}}", to: "else{}" }] },
+  clipband: { what: "candidate (exact): the band brick test clips its segment to the volume's grid box before reading bricks", subs: [
+    { from: " let v=sampledRasterVolume(bodyIndex);let s=1.0/(8.0*v.cell);let a=(o+d*lo-v.origin)*s;let b=(o+d*hi-v.origin)*s;",
+      to: " let v=sampledRasterVolume(bodyIndex);let s=1.0/(8.0*v.cell);let E=v.cell;let gmin=v.origin;let gmax=gmin+vec3f(v.dims*8)*E;var t0=lo;var t1=hi;" +
+        "for(var k=0u;k<3u;k++){if(abs(d[k])<1e-15){if(o[k]<gmin[k]-1e-3*E||o[k]>gmax[k]+1e-3*E){return false;}continue;}" +
+        "let ta=(gmin[k]-o[k])/d[k];let tb=(gmax[k]-o[k])/d[k];t0=max(t0,min(ta,tb));t1=min(t1,max(ta,tb));}" +
+        "let pad=1e-3*E+4e-7*max(abs(t0),abs(t1));t0=max(lo,t0-pad);t1=min(hi,t1+pad);if(!(t0<=t1)){return false;}" +
+        "let a=(o+d*t0-v.origin)*s;let b=(o+d*t1-v.origin)*s;" }] },
+  walkband: { what: "candidate (exact): clipband, then the brick test walks the segment in pieces no longer than a brick (a padded box each) instead of one box of its ends (and no 64-brick 'march' fallback)", subs: [
+    { from: " let v=sampledRasterVolume(bodyIndex);let s=1.0/(8.0*v.cell);let a=(o+d*lo-v.origin)*s;let b=(o+d*hi-v.origin)*s;",
+      to: " let v=sampledRasterVolume(bodyIndex);let s=1.0/(8.0*v.cell);let E=v.cell;let gmin=v.origin;let gmax=gmin+vec3f(v.dims*8)*E;var t0=lo;var t1=hi;" +
+        "for(var k=0u;k<3u;k++){if(abs(d[k])<1e-15){if(o[k]<gmin[k]-1e-3*E||o[k]>gmax[k]+1e-3*E){return false;}continue;}" +
+        "let ta=(gmin[k]-o[k])/d[k];let tb=(gmax[k]-o[k])/d[k];t0=max(t0,min(ta,tb));t1=min(t1,max(ta,tb));}" +
+        "let pad=1e-3*E+4e-7*max(abs(t0),abs(t1));t0=max(lo,t0-pad);t1=min(hi,t1+pad);if(!(t0<=t1)){return false;}" +
+        "let pieces=max(1u,u32(ceil((t1-t0)*length(d)*s)));if(pieces>32u){return true;}" +
+        "for(var j=0u;j<pieces;j++){let pa=mix(t0,t1,f32(j)/f32(pieces));let pb=select(mix(t0,t1,f32(j+1u)/f32(pieces)),t1,j+1u==pieces);" +
+        "let a=(o+d*pa-v.origin)*s;let b=(o+d*pb-v.origin)*s;" },
+    { from: " let n=high-low+vec3i(1);if(n.x*n.y*n.z>64){return true;}\n for(var z=low.z;z<=high.z;z++){for(var y=low.y;y<=high.y;y++){for(var x=low.x;x<=high.x;x++){if(sampledRasterBrick(v,vec3i(x,y,z)).x>=0.0){return true;}}}}",
+      to: " for(var z=low.z;z<=high.z;z++){for(var y=low.y;y<=high.y;y++){for(var x=low.x;x<=high.x;x++){if(sampledRasterBrick(v,vec3i(x,y,z)).x>=0.0){return true;}}}}}" }] },
+  showband: { what: "diagnostic image: paints red every pixel whose band test answers 'march'", subs: [
+    { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{return vec4f(1.0,0.0,0.0,1.0);}" }] },
+  norefine: { what: "no contact refine after a band hit", subs: [
+    { from: "let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){", to: "let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(false&&contact.valid){" }] },
 };
 
 function occurrences(text: string, part: string) { let n = 0; for (let i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + part.length)) n++; return n; }

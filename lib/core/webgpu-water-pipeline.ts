@@ -3353,6 +3353,10 @@ export class RasterWaterPipeline {
   private sampleGrid?: GPUTexture;
   private interpolateSamples = false;
   private sampleFraction = 1;
+  /** The revision `encodeExtractionAhead` extracted, until the frame that draws it closes its extraction stage. */
+  private extractedAheadRevision = -1;
+  /** Frames that drew a mesh extracted ahead (diagnostic). */
+  framesExtractedAhead = 0;
   private extractedFraction = 1;
   private sampleHistory?: {
     older: GPUTexture; previous: GPUTexture; current: GPUTexture;
@@ -4623,6 +4627,63 @@ export class RasterWaterPipeline {
     return bindGroup;
   }
 
+  /** Contour the field of `revision` into the mesh (classify, size, polygonise) and record it as extracted. */
+  private encodeSurfaceExtraction(encoder: GPUCommandEncoder, nx: number, ny: number, nz: number, revision: number, now_ms: number, forced: boolean) {
+    this.extractionCount += 1;
+    if (forced) this.surfaceExtractionReason = "forced receipt";
+    else if (this.extractedRevision >= 0) this.surfaceExtractionReason = `revision ${this.extractedRevision} → ${revision}`;
+    const indirectReset = this.indirectResetTemplate ??= this.createIndirectResetTemplate();
+    encoder.copyBufferToBuffer(indirectReset,32,this.indirectBuffer!,0,44);
+    if (this.surfaceWindows) encoder.copyBufferToBuffer(indirectReset,32,this.surfaceWindows,0,4);
+    this.clearWallPatchMarks(encoder, nx, ny, nz);
+    // Classify appends surface-crossing cubes to the worklist, the prepare
+    // kernel sizes the indirect dispatch, and polygonise emits triangles for
+    // just those cubes. The writable prepare binding and its later INDIRECT
+    // use must occupy distinct WebGPU usage scopes.
+    // A fluid-less scene has no field to contour: its source hands the
+    // renderer a constant-zero stub, and a zero level set is a surface
+    // against the empty border on every container face. The reset above is
+    // the whole extraction, an empty mesh.
+    if (this.sceneHasFluid) {
+      this.sampleContour(encoder, undefined, revision);
+      let compute=encoder.beginComputePass({label:"Extract water isosurface"});compute.setBindGroup(0,this.extractBindGroup);
+      const prepareAndPolygonise=(pipeline:GPUComputePipeline,group:GPUBindGroup)=>{
+        compute.setPipeline(this.preparePipeline!);compute.setBindGroup(0,this.prepareBindGroup!);compute.dispatchWorkgroups(1);
+        compute.end();
+        compute=encoder.beginComputePass({label:"Polygonise water isosurface"});
+        compute.setPipeline(pipeline);compute.setBindGroup(0,group);compute.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!,0);
+        this.dispatchTransitions(compute, this.surfaceClassify);
+      };
+      this.dispatchDenseClassify(compute, nx, ny, nz, this.surfaceClassify, false);
+      prepareAndPolygonise(this.polygonisePipeline!,this.extractBindGroup!);
+      compute.end();
+    }
+    this.surfaceDiagnosticsDirty = true;
+    this.extractedFraction = this.sampleFraction;
+    this.extractedRevision = revision; this.lastExtractionAt_ms = advancePresentationClock(this.lastExtractionAt_ms, now_ms);
+  }
+
+  /**
+   * Extract the surface of `revision` on an encoder of its own, ahead of the frame that draws it. The caller submits it
+   * once the step that wrote `revision` is queued and before it awaits the step's readback, so the GPU contours the field
+   * in the gap where it would otherwise wait for the frame. Queue order keeps it exact: the step precedes it, and the
+   * frame (which then finds the mesh current and only closes its stage) follows it. Nothing is encoded, and false is
+   * returned, unless the frame would extract this very surface: the same grid, no interpolated samples (their fraction is
+   * the frame's to choose), the stage not withheld, and the frame's own cadence rule.
+   */
+  encodeExtractionAhead(encoder: GPUCommandEncoder, nx: number, ny: number, nz: number, revision: number, revisionCadenceBypass = false): boolean {
+    if (this.interpolateSamples || this.sampleFraction !== 1 || this.disabledStages.has("surface-extraction") || this.meshOverflowVertices) return false;
+    this.ensureGeometry(nx, ny, nz);
+    this.prepareStaticContour(encoder);
+    if (!this.extractPipeline || !this.preparePipeline || !this.polygonisePipeline || !this.extractBindGroup || !this.prepareBindGroup
+      || !this.indirectBuffer || !this.polygoniseDispatchBuffer || !this.volume) return false;
+    const now_ms = performance.now();
+    if (this.extractedFraction === this.sampleFraction && !shouldUpdateWaterSurface(this.extractedRevision, revision, this.lastExtractionAt_ms, now_ms, revisionCadenceBypass)) return false;
+    this.encodeSurfaceExtraction(encoder, nx, ny, nz, revision, now_ms, false);
+    this.extractedAheadRevision = revision;
+    return true;
+  }
+
   /** Start source-specific compilation before opening a presentation encoder.
    * Pending specialization is a retryable state; compilation errors still fail.
    */
@@ -4665,46 +4726,19 @@ export class RasterWaterPipeline {
         && (this.extractedFraction !== this.sampleFraction || shouldUpdateWaterSurface(this.extractedRevision, revision,
           this.lastExtractionAt_ms, now_ms, revisionCadenceBypass)));
     let surfaceDiagnosticsCaptured = false;
+    // This revision's mesh was extracted ahead (encodeExtractionAhead), on its own submit: it is this frame's
+    // extraction, already queued, so everything that follows a fresh mesh follows it too.
+    const extractedAhead = !updateSurface && this.extractedAheadRevision === revision && this.extractedRevision === revision;
+    this.extractedAheadRevision = -1;
     // The map follows the mesh: a retained surface deposits the same bundles,
     // so re-projecting it would spend a full pass to write the same texels. A
     // scene that authors zero caustic strength never encodes the pass at all.
     const updateCaustics = this.causticStrength > 0 && !this.disabledStages.has("caustics")
-      && (updateSurface || !this.causticsValid);
+      && (updateSurface || extractedAhead || !this.causticsValid);
     if (updateSurface) {
-      this.extractionCount += 1;
-      if (forceSurfaceDiagnostics) this.surfaceExtractionReason = "forced receipt";
-      else if (this.extractedRevision >= 0) this.surfaceExtractionReason = `revision ${this.extractedRevision} → ${revision}`;
-      const indirectReset = this.indirectResetTemplate ??= this.createIndirectResetTemplate();
-      encoder.copyBufferToBuffer(indirectReset,32,this.indirectBuffer,0,44);
-      if (this.surfaceWindows) encoder.copyBufferToBuffer(indirectReset,32,this.surfaceWindows,0,4);
-      this.clearWallPatchMarks(encoder, nx, ny, nz);
-      // Classify appends surface-crossing cubes to the worklist, the prepare
-      // kernel sizes the indirect dispatch, and polygonise emits triangles for
-      // just those cubes. The writable prepare binding and its later INDIRECT
-      // use must occupy distinct WebGPU usage scopes.
-      // A fluid-less scene has no field to contour: its source hands the
-      // renderer a constant-zero stub, and a zero level set is a surface
-      // against the empty border on every container face. The reset above is
-      // the whole extraction, an empty mesh.
-      if (this.sceneHasFluid) {
-        this.sampleContour(encoder, undefined, revision);
-        let compute=encoder.beginComputePass({label:"Extract water isosurface"});compute.setBindGroup(0,this.extractBindGroup);
-        const prepareAndPolygonise=(pipeline:GPUComputePipeline,group:GPUBindGroup)=>{
-          compute.setPipeline(this.preparePipeline!);compute.setBindGroup(0,this.prepareBindGroup!);compute.dispatchWorkgroups(1);
-          compute.end();
-          compute=encoder.beginComputePass({label:"Polygonise water isosurface"});
-          compute.setPipeline(pipeline);compute.setBindGroup(0,group);compute.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!,0);
-          this.dispatchTransitions(compute, this.surfaceClassify);
-        };
-        this.dispatchDenseClassify(compute, nx, ny, nz, this.surfaceClassify, false);
-        prepareAndPolygonise(this.polygonisePipeline,this.extractBindGroup);
-        compute.end();
-      }
-      this.surfaceDiagnosticsDirty = true;
-      this.extractedFraction = this.sampleFraction;
-      this.extractedRevision = revision; this.lastExtractionAt_ms = advancePresentationClock(this.lastExtractionAt_ms, now_ms);
+      this.encodeSurfaceExtraction(encoder, nx, ny, nz, revision, now_ms, forceSurfaceDiagnostics);
       tracePhase?.("surface-extraction");
-    }
+    } else if (extractedAhead) { this.framesExtractedAhead += 1; tracePhase?.("surface-extraction"); }
     // Diagnostics have their own bounded cadence. Retry the copy independently
     // of surface extraction: the solver revision may remain unchanged forever
     // after a paused/manual step, while the most recent extraction still needs
@@ -4909,7 +4943,7 @@ export class RasterWaterPipeline {
       this.drawExtraSurface(wireframePass);
       wireframePass.end();
     }
-    tracePhase?.("optical-composite");return { surfaceUpdated: updateSurface, surfaceDiagnosticsCaptured };
+    tracePhase?.("optical-composite");return { surfaceUpdated: updateSurface || extractedAhead, surfaceDiagnosticsCaptured };
   }
 
   destroy() {

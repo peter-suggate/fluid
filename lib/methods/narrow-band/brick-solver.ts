@@ -395,7 +395,11 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
       // The probe reads the presentation: a run that skips presenting (timing) still presents a step it measures.
       if (probe && !this.presentEnabled) this.present();
       const measured = probe ? probe.measure(probes.map(p => ({ min_m: [p.min_m.x, p.min_m.y, p.min_m.z], max_m: [p.max_m.x, p.max_m.y, p.max_m.z] }))) : Promise.resolve([]);
-      const words = rigid ? await rigid.readExternal() : new Int32Array(GPU_RIGID_EXCHANGE_BYTES / 4);
+      const exchange = rigid ? rigid.readExternal() : Promise.resolve(new Int32Array(GPU_RIGID_EXCHANGE_BYTES / 4));
+      // Both readbacks are mapped by now, so the work the caller queues next (FluidStepRequest.onQueued) runs while they
+      // travel back instead of ahead of them.
+      request.onQueued?.();
+      const words = await exchange;
       const volumes = await measured;
       if (this.brickEngine.failure) throw new Error(`Brick engine: ${this.brickEngine.failure}`);
       this.info.completedTime_s = Math.max(this.info.completedTime_s ?? 0, request.time_s);

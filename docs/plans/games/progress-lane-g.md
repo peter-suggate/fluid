@@ -1388,6 +1388,74 @@ So every pipelined harness figure before today overstates the app's frame by abo
 as recorded, comparable among themselves. Figures from today on use the sampled probe, so they are not comparable
 with earlier ones without this correction. `validate/probeab-l2-h25`, `validate/probeab-dam-h25`.
 
+### Surface extraction queued ahead of the render (uncommitted, g-ahead1 = g-head25 + 4 lib files)
+
+The renderer now queues the water isosurface extraction as soon as the step's readbacks are mapped
+(`FluidStepRequest.onQueued`, called by the brick solver after mapAsync), so it fills the bubble above instead of
+waiting for the render's encode. Queue order keeps it exact: it reads only the solver's field and brick buffers and
+two uniforms. The frame still closes the `surface-extraction` seam, so the split submit's part 1 goes early, and the
+caustics re-project when the mesh came ahead. `AHEAD=0` turns it off; `AHEAD_AB=N` alternates it in N-tick blocks.
+
+Exactness, `AHEAD_CHECK=1` (the mesh as drawn against an in-frame re-extraction, sorted triangles, and frames as
+drawn / redrawn / redrawn with an in-frame extraction): Canal 2 ticks 150, 299, Dam 300, 600, Duck Net 3 tick 240.
+All meshes are identical and every frame differs in 0 pixels. `ahead/check-{l2,dam,duck}`.
+
+One pipelined run each, `AHEAD_AB=30`:
+
+| Scene (ticks) | off: period p50 / mean | ahead: p50 / mean | saved p50 / mean | load |
+|---|---|---|---|---|
+| Canal 2, `canal2u` (600) | 16.63 / 17.18 | 16.04 / 17.21 | 0.59 / -0.03 | 3.9 start, 2.6 end |
+| Dam, `dam` (900, sealed at 720) | 20.04 / 19.40 | 19.53 / 19.33 | 0.51 / 0.07 | 2.6 start, 2.3 end |
+| Duck Net 3, `duck` (600, 960x540) | 48.18 / 49.49 | 48.62 / 51.81 | -0.44 / -2.32 | 2.3 start, **27.1 end: contended** |
+
+Canal 2 and Dam gain about half a millisecond on the p50 and nothing on the mean. The Duck Net run was contended by
+its end, so it is being rerun in a quiet window before this lands. `ahead/ab-{l2,dam,duck}`.
+
+### Water optical composite priced on Duck Net (coordinator's request; g-head25, contended)
+
+`COMPOSITE_PROBE`, Duck Net 3 at tick 240, 960x540, 40 alternating pairs a probe. The GPU guard reported another
+process 67% busy, so these are contended figures. The probes are diagnostics (each changes the image).
+
+| Probe | render GPU saved, ms (p50) |
+|---|---|
+| `same` (control) | -0.05 |
+| `nocomp` (the composite's whole water cost) | 13.92 |
+| `norigidcam` (camera-ray rigid trace and contact refine) | 12.50 |
+| `norigidexit` (refracted-ray rigid trace) | 1.13 |
+| both rigid traces | 14.19 |
+| `noaer`, `norear`, `nointernal`, `nocontact`, `nosubmerged`, `norefl`, `noworld` | -0.4 to 0.3 (noise) |
+
+So on Duck Net the camera-ray rigid trace is nearly the composite's whole cost. Every Duck Net body (the ducks, the
+poles, the basket) is a sampled volume. The band test that gates the trace (`rigidHitMayLieWithin`, through
+`sampledRasterSegmentMayHit`) clamps the segment's brick box onto the volume's grid, so a segment that never enters a
+body's box still reads that body's edge bricks, and an occupied edge brick answers "march". The march then visits
+every body from the camera. The exact candidate (`clipband`) clips the segment to the grid box first, with padding,
+before reading bricks. A false answer still proves no hit in the window. The Dam pricing did not run: the `nofilm`
+probe matched two sites and stopped the job. That is fixed. A second round (`probe2-{duck,dam}-h25`) splits the trace
+(`nocammarch`, `nobandsampled`, `nobandclosed`, `norefine`) and prices `clipband`. `comp/probe-duck-h25`.
+
+Second round (`comp/probe2-{duck,dam}-h25`, g-head25, 40 pairs a probe; the GPU guard saw another process 7-8%
+busy, so lightly contended). Saved render GPU, ms p50:
+
+| Probe | Duck Net 3 (240, 960x540) | Dam (600, 1200x720) |
+|---|---|---|
+| `same` (control) | -0.39 | -0.08 |
+| `nocomp` | (13.92, round 1) | 1.83 |
+| `norigidcam` | 10.20 | 1.42 |
+| `nocammarch` (band test kept, march gone) | 10.20 | 1.24 |
+| `nobandsampled` | 8.13 | 0.00 |
+| `nobandclosed` | 1.17 | 1.07 |
+| both band halves | 8.53 | |
+| `norefine` | 1.80 | 1.40 |
+| **`clipband` (exact candidate)** | **2.52** | 0.12 |
+| other stages (Dam) | | -0.18 to 0.22 |
+
+`clipband` is exact by image: 0 differing pixels against `same` on both scenes. On Duck Net the march itself is the
+cost (10.2 ms); sampled bodies trigger 8.1 ms of it, and clipping recovers 2.5. Clipped segments that still span
+more than 64 bricks answer "march" without reading any. The next candidate, `walkband`, tests the clipped segment in
+pieces no longer than a brick (a padded box each), so that fallback goes. `showband` paints the pixels that still
+march. Dam's composite is 1.8 ms; its trace is Bub (closed form) and the contact refine, about 1.4 ms.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag

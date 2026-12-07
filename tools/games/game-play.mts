@@ -118,6 +118,11 @@ let lastDraw = { cpu: 0, gpu: 0, yield: 0 };
 const pipelined = process.env.PIPELINE === "1"; let serialDraw = true;
 const split: { player: number; advance: number; step: number; cpu: number; gpu: number; yield: number; frame: number; period: number }[] = [];
 let lastT0 = NaN, previousT0 = NaN;
+// AHEAD=0: the renderer's surface extraction ahead (waterExtractionAhead) off for the run; AHEAD_AB=N: off and on in
+// alternating N-tick blocks, the periods booked like SUBMIT_AB's (AHEAD_AB line). AHEAD_CHECK=1: at each shot tick, the
+// frame and mesh as drawn against the same state extracted again inside the frame (AHEAD_CHECK line).
+const aheadAB = Number(process.env.AHEAD_AB ?? 0), aheadPeriods = { on: [] as number[], off: [] as number[] };
+if (process.env.AHEAD === "0") internals.waterExtractionAhead = false;
 const submitAB = Number(process.env.SUBMIT_AB ?? 0), submitSeamsOn = internals.frameSubmitSeams, submitPeriods = { on: [] as number[], off: [] as number[] };
 if (process.env.FRAME_SUBMIT_SEAMS === "none") internals.frameSubmitSeams = new Set();
 // OVERLAY=motion|speed|fine|water: the particle layer composed over the frame at full opacity (whitewater pricing probe).
@@ -272,6 +277,9 @@ for (tick = 0; tick < ticks; tick++) {
   // tick's draw is booked to that tick's mode, skipping each block's first two ticks.
   if (probeAllAB) { const prev = tick - 1, block = Math.floor(prev / probeAllAB);
     if (prev >= probeAllAB && prev - block * probeAllAB >= 2 && Number.isFinite(lastT0)) (block % 2 ? probeAllPeriods.every : probeAllPeriods.sampled).push(t0 - lastT0); }
+  if (aheadAB) { const prev = tick - 1, block = Math.floor(prev / aheadAB);
+    if (prev >= aheadAB && prev - block * aheadAB >= 2 && Number.isFinite(lastT0)) (block % 2 ? aheadPeriods.on : aheadPeriods.off).push(t0 - lastT0);
+    internals.waterExtractionAhead = Math.floor(tick / aheadAB) % 2 === 1; }
   if (submitAB) { const prev = tick - 1, block = Math.floor(prev / submitAB), mode = block % 2;
     if (prev >= submitAB && prev - block * submitAB >= 2 && Number.isFinite(lastT0)) (mode ? submitPeriods.on : submitPeriods.off).push(t0 - lastT0);
     internals.frameSubmitSeams = Math.floor(tick / submitAB) % 2 ? submitSeamsOn : new Set(); }
@@ -279,12 +287,26 @@ for (tick = 0; tick < ticks; tick++) {
   await player(tick, { send, nextSeq: () => ++seq, view: () => host!.getView(), scene: () => scene, camera: () => viewCamera });
   const t = performance.now();
   await host.advance(1 / 60); time_s += 1 / 60; const advanced = performance.now();
+  const aheadAtDraw: number = internals.waterPipeline?.framesExtractedAhead ?? 0;
   if (tick % drawEvery === 0 || shots.has(tick)) { await draw(); const r = internals.svoDryScenePipeline?.bodyShadeRect; shadeStats.frames++; if (r) { shadeStats.partial++; shadeStats.area += r.width * r.height / (width * height); } else { const k = String(internals.svoDryScenePipeline?.bodyShadeDecline ?? "none").split(" ")[0]; (shadeStats.declines as any)[k] = ((shadeStats.declines as any)[k] ?? 0) + 1; } const ao = internals.svoDryScenePipeline?.rasterAo; if (ao?.temporalStatistics) { const k = String(ao.temporalDecline ?? "temporal"); shadeStats.temporal[k] = (shadeStats.temporal[k] ?? 0) + 1; } }
   rows.push({ tick, stepMs, frameMs: performance.now() - t, volumes: tick % 60 === 59 ? lastVolumes : undefined });
   if (process.env.MARKS === "1" && tick % drawEvery === 0 && !shots.has(tick) && firstSubmitAt) marks.push({ host: advanced - stepDoneAt, between: lastDrawStart - advanced, firstSubmit: firstSubmitAt - lastDrawStart });
   if (tick % drawEvery === 0 && !gateTicks.has(tick) && !shots.has(tick)) split.push({ player: t - t0, advance: advanced - t, step: stepMs, ...lastDraw, frame: performance.now() - t, period: t0 - lastT0 });
   if (shots.has(tick)) await shoot(`t${tick}.png`);
   if (process.env.AERATION_AB && shots.has(tick)) await aerationAB(tick);
+  if (process.env.AHEAD_CHECK === "1" && shots.has(tick)) {
+    const W = internals.waterPipeline;
+    const mesh = async () => { const n = W.indirectBuffer, v = W.vertexBuffer, c = device!.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), m = device!.createBuffer({ size: v.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const e = device!.createCommandEncoder(); e.copyBufferToBuffer(n, 0, c, 0, 4); e.copyBufferToBuffer(v, 0, m, 0, v.size); device!.queue.submit([e.finish()]);
+      await Promise.all([c.mapAsync(GPUMapMode.READ), m.mapAsync(GPUMapMode.READ)]); const count = new Uint32Array(c.getMappedRange())[0]!, bytes = new Uint8Array(m.getMappedRange().slice(0, count * 32));
+      c.destroy(); m.destroy(); const tris: string[] = []; for (let o = 0; o + 96 <= bytes.length; o += 96) tris.push(Buffer.from(bytes.subarray(o, o + 96)).toString("hex")); return tris.sort(); };
+    const a = await readTexture(swap!, 4), ma = await mesh(), drawnAhead = W.framesExtractedAhead > aheadAtDraw;
+    // b: the same state redrawn with the mesh kept (the redraw's own noise); c: redrawn after extracting inside the frame.
+    const keep: boolean = serialDraw; serialDraw = true; await draw(); const b = await readTexture(swap!, 4);
+    W.invalidateExtraction("ahead check"); await draw(); serialDraw = keep;
+    const c = await readTexture(swap!, 4), mc = await mesh(); let same = 0; for (let i = 0; i < Math.min(ma.length, mc.length); i++) if (ma[i] === mc[i]) same++;
+    console.log("AHEAD_CHECK", JSON.stringify({ tick, drawnAhead, triangles: [ma.length, mc.length], meshIdentical: ma.length === mc.length && same === ma.length, asDrawnVsRedraw: compare(a, b, 4), redrawVsInFrame: compare(b, c, 4) }));
+  }
   // PIPE_AB=1 (snapshots with compositePipelineLegacy): the same state composited by the changed and the legacy pipeline.
   if (process.env.PIPE_AB && shots.has(tick)) {
     const F = process.env.AB_FIELD ?? "compositePipeline", wp = process.env.AB_OBJ === "renderer" ? internals : internals.waterPipeline, now = wp[F], legacy = wp[F + "Legacy"] ?? (F === "frameSubmitSeams" ? new Set() : undefined);
@@ -442,12 +464,15 @@ if (split.length > 30) {
   console.log("SUBMIT_AB", JSON.stringify({ block: submitAB, on: { n: submitPeriods.on.length, p50: q(submitPeriods.on, .5), p90: q(submitPeriods.on, .9), mean: +(submitPeriods.on.reduce((a, b) => a + b, 0) / submitPeriods.on.length).toFixed(3) }, off: { n: submitPeriods.off.length, p50: q(submitPeriods.off, .5), p90: q(submitPeriods.off, .9), mean: +(submitPeriods.off.reduce((a, b) => a + b, 0) / submitPeriods.off.length).toFixed(3) } })); }
 if (marks.length > 20) { const m = marks.slice(10), st = (k: keyof typeof m[0]) => { const v = m.map(r => r[k]).sort((a, b) => a - b); return { p50: +v[v.length >> 1]!.toFixed(3), mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3), p90: +v[Math.floor(0.9 * v.length)]!.toFixed(3) }; };
   console.log("MARKS", JSON.stringify({ n: m.length, host: st("host"), between: st("between"), firstSubmit: st("firstSubmit") })); }
+if (aheadAB) { const st = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return { n: v.length, p50: +s[s.length >> 1]!.toFixed(3), p90: +s[Math.floor(0.9 * s.length)]!.toFixed(3), mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3) }; };
+  console.log("AHEAD_AB", JSON.stringify({ block: aheadAB, on: st(aheadPeriods.on), off: st(aheadPeriods.off) })); }
 if (probeAllAB) { const st = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return { n: v.length, p50: +s[s.length >> 1]!.toFixed(3), mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3) }; };
   console.log("PROBE_ALL_AB", JSON.stringify({ block: probeAllAB, every: st(probeAllPeriods.every), sampled: st(probeAllPeriods.sampled) })); }
 console.log("SPLIT", JSON.stringify(Object.fromEntries(keys.map(k => [k, { mean: +(tail.reduce((a, r) => a + r[k], 0) / tail.length).toFixed(2), p50: q(k, .5), p90: q(k, .9) }]))));
 }
 if (process.env.QUEUELOG) writeFileSync(resolve(outDir, "queue.log"), queueLog.map((l, i) => `## ${i - 1}\n${(l ?? []).join("\n")}`).join("\n") + "\n");
 writeFileSync(resolve(outDir, `report-${planName}.json`), JSON.stringify({ ...report, rows }, null, 1));
+console.log("AHEAD", JSON.stringify({ framesExtractedAhead: internals.waterPipeline?.framesExtractedAhead ?? 0, extractions: internals.waterPipeline?.extractionCount ?? 0 }));
 console.log("SHADE", JSON.stringify({ ...shadeStats, meanArea: shadeStats.partial ? shadeStats.area / shadeStats.partial : 0 }));
 console.log("REPORT", JSON.stringify(report));
 await host.dispose(); renderer.destroy?.();

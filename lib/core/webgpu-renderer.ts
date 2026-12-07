@@ -2715,11 +2715,29 @@ export class FluidLabRenderer {
     this.rigidPresentation = {solver:fluid,generation:request.generation,time_s:request.time_s,
       started_ms:performance.now(),dt_s:request.dt_s,current:request.bodies,
       previous:contiguous ? previous.current : request.bodies, older:contiguous ? previous.previous : request.bodies};
-    const result = await fluid.advanceExternalRigidStep(request);
+    const result = await fluid.advanceExternalRigidStep(this.waterExtractionAhead ? { ...request, onQueued: () => this.extractWaterAhead(fluid) } : request);
     if (this.gpuFluid !== fluid || !this.lifecycle.open) throw new Error("Fluid generation changed during interactive step");
     this.gpuAccountedSubmittedTime_s = request.time_s;
     this.gpuInfoCallback?.({ ...fluid.info });
     return result;
+  }
+
+  /** The water surface of an interactive step, extracted as soon as the step is queued (see `extractWaterAhead`). */
+  waterExtractionAhead = true;
+
+  /**
+   * Queue the surface extraction the next frame would encode, right behind the step that wrote its field, while the
+   * host waits for the step's readbacks: the GPU would otherwise idle until the frame reaches it. Only the surface that
+   * frame would draw: the same solver and source attached, its grid and revision (RasterWaterPipeline.encodeExtractionAhead
+   * applies the rest of the frame's rule). Queue order keeps the frame exact.
+   */
+  private extractWaterAhead(fluid: GPUSolverInstance) {
+    const water = this.waterPipeline;
+    if (!this.device || !water || !this.lifecycle.open || this.gpuFluid !== fluid) return;
+    if ((fluid.surfaceFieldTexture ?? fluid.volumeTexture) !== this.attachedSurfaceTexture) return;
+    const info = fluid.info, encoder = this.device.createCommandEncoder({ label: "Water surface extraction ahead" });
+    if (water.encodeExtractionAhead(encoder, info.tankCells?.[0] ?? info.nx ?? 1, info.tankCells?.[1] ?? info.ny ?? 1, info.tankCells?.[2] ?? info.nz ?? 1,
+      info.surfaceRevision ?? info.encodedSteps ?? 0, !this.simulationRunning)) this.device.queue.submit([encoder.finish()]);
   }
 
   private submitPreparedGPUFluid(fluid: GPUSolverInstance, time_s: number, bodies: RigidBodyState[], maximumPendingAdvances = 1, resource?: ResourcePluginDefinition) {

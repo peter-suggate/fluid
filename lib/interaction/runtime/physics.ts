@@ -49,6 +49,10 @@ export interface FluidStepRequest extends TickIdentity {
   volumeProbes?: readonly FluidVolumeProbe[];
   /** The inflow this step runs (the `fluid-source` capability's gate and aim); absent, the authored inflow as written. */
   inflow?: FluidInflowGate;
+  /** The renderer's, never the host's: called once the step's GPU work and its readbacks are queued, before the step
+   * awaits them, so the renderer can queue work that reads the step's field (its surface extraction) into the time the
+   * readbacks take. An engine that does not call it loses nothing but that overlap. */
+  onQueued?: () => void;
 }
 /**
  * The scene's inflow as a step runs it: run state the interaction host holds for its world and carries on every fluid
