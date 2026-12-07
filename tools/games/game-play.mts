@@ -469,7 +469,10 @@ if (physTraces.length) { const labels = [...new Set(physTraces.flatMap(t => Obje
   const m = (v: number[]) => +([...v].sort((x, y) => x - y)[v.length >> 1] ?? NaN).toFixed(3), mean = (v: number[]) => +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3);
   console.log("PHYSTRACE", JSON.stringify({ samples: tail.length, total: { p50: m(tail.map(t => t.total)), mean: mean(tail.map(t => t.total)) },
     phases: Object.fromEntries(labels.map(l => [l, { p50: m(tail.map(t => t.phases[l] ?? 0)), mean: mean(tail.map(t => t.phases[l] ?? 0)) }])) }));
-  const info = solver.info; console.log("DOMAIN", JSON.stringify({ lattice: [info.nx, info.ny, info.nz], h: info.cellSize_m, cap, peak, allocatedMB: +(info.allocatedBytes / 2 ** 20).toFixed(1),
+  // The engine's own latched peaks (brick-abi.ts H.PEAK_F..PEAK_PARTICLES, words 192-196), every pool's.
+  const hdr: ArrayLike<number> | undefined = solver.brickEngine?.receipt?.header, at = (i: number) => hdr?.[i];
+  const info = solver.info; console.log("DOMAIN", JSON.stringify({ lattice: [info.nx, info.ny, info.nz], h: info.cellSize_m, cap, peak,
+    enginePeak: hdr ? { f: at(192), c: at(193), b: at(194), k: at(195), particles: at(196) } : undefined, allocatedMB: +(info.allocatedBytes / 2 ** 20).toFixed(1),
     pressureIterations: Object.fromEntries([...pressureIterations].sort((a, b) => a[0] - b[0])), cappedFrames: info.uniformPressureCappedFrames })); }
 if (split.length > 30) {
   const tail = split.slice(30), keys = Object.keys(tail[0]!) as (keyof typeof tail[0])[];

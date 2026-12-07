@@ -56,12 +56,14 @@ export function createDamKeeperScene(): SceneDescription {
     // switches it in waves.
     inflow: { center_m: v(m.inlet.center), radius_m: m.inlet.radius, length_m: 0.05, velocity_m_s: v(m.inlet.velocity),
       start_s: 0, end_s: ROUND_S + 10, ramp_s: 0.5, enabled: true },
-    // Brick pools, authored from the measured peaks plus 25% (GPU, 2026-12-05): an unplayed round (every leak left open,
-    // the valley floods) peaked at f 283, c 16 and 48613 particles; the scripted win at f 274, c 16, 9685. No round used
-    // a BULK16 record (b 0); b keeps 4 so a deep pool latches nothing. K is not a peak: a live leak or patch must fit
-    // every brick the voxels cut (brickStaticCutBricks, 401, unchanged by the round's edits) plus the engine's
-    // BRICK_STATIC_EDIT_K (64). No runtime growth.
-    brickPools: { f: 354, c: 20, b: 4, k: 465, particles: 60767 } };
+    // Brick pools, authored from the worst measured peak plus 25% (GPU, c74c75c45, 2026-12-08): the unplayed round, every
+    // leak left open, the village floods at 13 s and the river runs on behind the result card (the HUD does not pause an
+    // ended round) to the end of the inflow, 8000 ticks: f 229, c 16, 25777 particles, k 121. The scripted win peaks
+    // lower (f ~210, ~8.3k particles). No round used a BULK16 record (b 0); b keeps 4 so a deep pool latches nothing.
+    // K is not a peak: a live leak or patch must fit every brick the voxels cut (brickStaticCutBricks, 401, unchanged
+    // by the round's edits) plus the engine's BRICK_STATIC_EDIT_K (64). No runtime growth: a pool exceeded latches
+    // FAIL.POOL_F / POOL_C / POOL_B / POOL_K or FAIL.PARTICLES and the engine refuses further steps with that failure.
+    brickPools: { f: 287, c: 20, b: 4, k: 465, particles: 32222 } };
   delete scene.terrain;
   // The authored valley and dam lead the patches and are published as a voxel-collision boundary (the galleons' and
   // Duck Net's rule): the fluid, Bub and the sandbags meet these voxels and the leaks and patches edit them, while the

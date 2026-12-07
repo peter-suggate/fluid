@@ -1594,6 +1594,57 @@ free-surface area (a smaller reservoir) saves in proportion, but that changes th
 **Exact engine levers:** there are no idle gaps inside the step. Part 2 is one Metal encoder, back to back in
 `xt/dam-pipe-h26`; Dam's GPU gaps are on the render side. Nothing else was found redundant at this level.
 
+### Coordinator's rulings acted on (2026-12-08; g-head28 = c74c75c45, quiet starts, load 2.2-5.6)
+
+Logs are in `step/phys{4,5,6,7}-*`. DOMAIN now also prints the engine's own latched peaks (brick-abi.ts PEAK_F..PEAK_PARTICLES,
+including k and b).
+
+**Pools: the scripted plan is not the worst case.**
+- The 10k-particle figure in the table above came from the scripted plan (~8.3k peak). It would overflow.
+- The worst case is the unplayed round. The village floods at 13 s and the round ends "lost". The HUD does not pause an
+  ended round, so the river runs on behind the result card until the inflow ends.
+- Run for 8000 ticks, Dam peaks at f 229, c 16, 25777 particles, k 121, b 0 (`phys5`). That is below the 2026-12-05
+  figures (f 283, 48613), which came from an older build.
+
+Landed Dam at peak + 25%: f 287, c 20, b 4, particles 32222. K stays 465 (cut bricks 401 + edit 64).
+
+- Rerun on the new pools (`phys6`, `g-pool28`): peaks f 230 / 287 and particles 26429 / 32222. Nothing latched, 0 GPU
+  errors.
+- Memory 70.6→58.1 MB (-12.5 MB, not 19).
+- Overflow stays explicit: an exceeded pool latches FAIL.POOL_* / PARTICLES and the engine throws "Brick engine failure
+  ..." and refuses further steps.
+
+Canal 2 is unchanged. Its unplayed round (`phys7`) peaks at f 237, c 16, 23244 particles, k 131. That is within its
+authored pools (f 334, 30472, from f 267 / 24377 + 25%). Tightening would save about 5 MB against an older peak that some
+play may still reach.
+
+**What a closed pressure slot costs (Dam, 600 ticks, `phys4`).** Pressure-solve phase, ms:
+
+The brick step's code is the same across these trees (`git diff 7c7d79e46 c74c75c45 -- lib/methods lib/core` is empty).
+
+| Slots | Dawn validation on (the browser) | `skip_validation` (Node only) |
+|---|---|---|
+| 8 | p50 3.15 / mean 3.16 | 2.56 / 2.55 |
+| 4 | 2.75 / 2.70 | 2.43 / 2.39 |
+| 8→4 (4 closed slots) | -0.39 / -0.46 | -0.13 / -0.16 |
+
+- **About 0.1 ms per closed slot, of which about 0.07 ms is Dawn's indirect-dispatch validation.** Dawn inserts one serial
+  1x1x1 dispatch before every indirect dispatch (gpu-shape/m7-dispatch.md §1), and a closed slot still encodes about 25
+  of them.
+- The remaining ~0.035 ms is the slot's direct launches, which run one workgroup each (check, top, down3 and up3 at C
+  capacity), plus the zero-group dispatches.
+- Validation cannot be turned off in the browser. A dispatch skipped on the GPU's say-so does not exist in WebGPU: every
+  encoded dispatch is paid, so a closed slot cannot be made near-free.
+- The exact lever left is fewer dispatches per slot, whether live or closed, at about 3-4 µs each in situ. Candidates:
+  - The native smoothers' plain and seam lists in one launch: -4 a slot. This is the A4 split reversed. The fused kernel
+    carries the seam sums' workgroup arrays (about 6.5 KB) and registers on plain pages, which cost 0.09 ms a kernel on
+    the 16x lake. It needs those arrays aliased onto wN first.
+  - The two CG folds (pmgFoldRZ/PQ): moving them back into direction/update is the 58 M-load regression they replaced.
+  - c2 (up3 into up2): already a no-go in m7 §5.
+- Bound: -4 dispatches x 8 slots ≈ 0.1-0.13 ms a step on Dam, with a regression risk on large scenes. That is well short
+  of the 0.5-0.6 ms that "a cheap closed slot" implied. Not built; reported to the coordinator.
+- Side figure: the whole step's validation tax on Dam is 0.9 ms p50 (step 9.70 → 8.78 with skip_validation).
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
