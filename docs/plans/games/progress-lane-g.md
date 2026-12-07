@@ -1163,6 +1163,51 @@ and |diff| x32, and every diff panel is black (0 px).
   Timing runs now rely on the runner's exclusive timing lock and its busy guard, and any run the guard flags is
   reported as contended.
 
+## Play harness rebuilt in the repo (lane G, 2026-12-07)
+
+Freeing disk cleared `~/code/me/fluid-scratch`, and the play harness, plans, xctrace reducers and every output
+went with it. That includes the snapshots, crops, logs and `xt/pp-*.md` tables that the sections above cite. The
+figures in this file survive; the files behind them do not.
+
+- **Rebuilt in the repo (fb82850e4), under `tools/games/`.** It holds `game-play.mts`, `plans.mts`, `snapshot.sh`,
+  `iso.sh` (the isosurface bench), `crops.mts`, `xt/capture.sh` and the reducers (`xt/reduce`, `overlap`, `gaps`, `split`, `cbs`, `channels`,
+  `encode`, `enc-cpu`, `blit`, `pp-join`), plus `README.md` with every switch.
+  - Scratch now holds outputs only.
+  - The CLI and output lines are the old ones. The harness was recovered from this session's transcript.
+  - Changes from the old copy:
+    - `R` defaults to the repo the harness is in.
+    - `PLANS_MODULE` is a path.
+    - `FLUID_WEBGPU_DAWN_FEATURES` reaches Dawn, so a capture needs no separate copy.
+    - New bench switches: `BENCH_EXTRACT`, `AB_MODE=extract` and `AB_SETTER`, to price the isosurface and thin
+      sheets.
+    - The files type-check under `tsc --noEmit`.
+  - Broadside's plans stay lane B's (`tools/games/broadside/plans.mts`).
+- **Recovery fix.** `plans.mts` `canal2` came back in an older form (`...line(...)` spreads). With the current
+  one-drag-per-line player, that form would make no digs. It is the drag-per-line form again, like `canal2u`/`canal3`.
+- **Validation** (timing mode, PIPELINE=1, 900 ticks):
+
+  | Run | period p50 | p90 | mean | recorded |
+  |---|---|---|---|---|
+  | Dam, HEAD 9281ee42a | 21.16 | 34.20 | 24.74 | split-on arm 20.32 / 34.46 / 24.63 (g-head22) |
+  | Broadside no sails, 3cbad6c6, contended (load 25) | 37.43 | 45.03 | 39.18 | 34.96 / 37.79 (lane B) |
+  | Broadside rerun (load 5 at start, 26 at end) | 36.96 | 42.25 | 38.15 | as above |
+
+  - Dam agrees: mean and p90 are within 1%. The p50 is 0.8 ms higher, inside the sampling difference: the record
+    is one arm of a `SUBMIT_AB` block run and skips each block's first two ticks.
+  - The round itself replays as recorded: it ends at tick 857, lost, with 0 of 1 leaks sealed.
+  - Broadside: both runs had other sessions' work start during the run, so neither is a clean comparison. Lane
+    B's 120-tick step medians were 31.1 31.0 31.5 32.3 34.3 34.4 34.9. These runs give
+    31.7 31.9 32.7 33.2 35.5 35.4 35.4 and 33.1 32.6 32.0 32.9 34.1 35.8 35.5. Same growth over the round,
+    +0.6 to 1.2 ms (2-3%) on the step, about 2 ms on the period p50.
+  - That is inside what contention gives here, but it is not proven to be noise. No more repeats (the gate policy
+    allows one run). The next quiet Broadside timing will settle it.
+  - All runs end with three `nb-brick.present.*` "used in submit while destroyed" errors after the REPORT
+    (teardown). Lane B's runs with the old harness show them too.
+- **Dam plan defect (dates from before the wipe, not fixed here).** Since 89def43c3 (screen-relative walking), the
+  `dam` plan's tank steering (`move [-turn, -ahead]`) no longer walks Bub to the leak. Every Dam timing since then,
+  including the 20.3 ms above, is a round where no leak is patched and the village floods at tick 766. Fixing the
+  steering changes what the Dam figures measure, so it waits for a decision.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
