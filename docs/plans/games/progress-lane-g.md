@@ -918,7 +918,7 @@ Probe (`ww-probe.sh`, g-head12, serial, one run each after an idle GPU, none con
 | Scene | Render GPU p50 off | With Motion | Cost |
 |---|---|---|---|
 | Duck Net 1 (240 ticks, no plan) | 16.52 | 16.74 | +0.2 ms |
-| Dam Keeper (600 ticks, plan dam) | 11.79 | 12.62 | +0.8 ms |
+| Dam Keeper (600 ticks, plan dam; flooded round, nothing patched (pre-fix plan)) | 11.79 | 12.62 | +0.8 ms |
 
 Single runs from two non-reproducible sims, so treat the cost as within about 0.5 ms. Pictures:
 `fluid-scratch/games/ww/*/t*.png`, `ww/dam-diff-crop.png` (off | motion at the inlet), `ww/duck-diff.png`.
@@ -975,7 +975,7 @@ Exactness. Where the depth is zero, `aerated()` returns its input unchanged.
 | Duck Net 1 t120 | 0 | - | 0 (no energy over the onset) |
 | Duck Net 1 t239 | 16,604 | 16,604 | 0 |
 | Dam Keeper t300 | 4,476 | 4,474 | 2 |
-| Dam Keeper t599 | 47,002 | 46,943 | 59 |
+| Dam Keeper t599 (flooded round, nothing patched (pre-fix plan)) | 47,002 | 46,943 | 59 |
 
   The 61 outside pixels are all 2-3 px from the footprint and differ by 1 LSB. That is the presentation's directional
   FXAA (`webgpu-renderer.ts` `antialiasMain`), which reads neighbours after the composite. The composite itself
@@ -987,7 +987,7 @@ the wait after the render's submit.
 | Scene | Render GPU p50 (p90), aeration off | On | Frame p50 off / on |
 |---|---|---|---|
 | Duck Net 1 (240 ticks) | 29.43 (33.25) | 28.94 (32.40) | 52.02 / 51.71 |
-| Dam Keeper (600 ticks, plan dam) | 13.71 (18.43) | 13.94 (18.30) | 33.69 / 33.78 |
+| Dam Keeper (600 ticks, plan dam; flooded round, nothing patched (pre-fix plan)) | 13.71 (18.43) | 13.94 (18.30) | 33.69 / 33.78 |
 
 The "on" runs are the requested one timed run each. The "off" runs are a same-snapshot baseline, added because HEAD
 moved since the g-head12 pricing. Cost: about +0.2 ms on Dam. On Duck Net it is within run-to-run noise.
@@ -1025,6 +1025,11 @@ alone.
   machine state, so only the pairing within one run is meaningful.
 - Scenes: Broadside (`bs`, tick 200), Dam Keeper (`dam`, tick 450, plan dam), Canal Digger 2 (`l2`, tick 300, plan
   canal2u) and Duck Net 1 (`duck`, tick 240).
+- Relabelled 2026-12-07 (coordinator): every Dam figure in this section from a run past tick 359, which covers the
+  tick-450 benches, the pipelined walls (20.6, 20.32/22.58) and the camera-window row, is a **flooded round, nothing patched (pre-fix plan)**.
+  The `dam` plan's tank steering stopped walking Bub after 89def43c3, so the first leak (open by tick 479) was never
+  reached and the village flooded at tick 766. The xctrace per-pass tables (serial, 300 ticks) end before any leak
+  opens, so the plan does not touch them. The figures stay as recorded; the new baseline is in "Dam plan ported".
 
 ### Probe table: where Broadside's composite time goes
 
@@ -1048,7 +1053,7 @@ code's presence (register pressure and occupancy) more than the march's work.
 ### Retargeted to Dam and Canal 2
 
 Midway, the coordinator passed on the user's decision: Broadside is accepted at about 27 fps. The work now aims at
-Dam and Canal 2, which have the 16.7 ms bar (20.6 and 21.6 ms pipelined). On those two scenes the per-pixel water
+Dam and Canal 2, which have the 16.7 ms bar (20.6 and 21.6 ms pipelined; the Dam figure is a flooded round, nothing patched (pre-fix plan)). On those two scenes the per-pixel water
 passes are small: composite 0.85 / 0.75 ms, reflections 0.69 / 0.35, dry lighting 0.95 / 0.74 (per-pass table of
 2026-12-06). The largest exact lever on their wall is gap (a): the GPU idles from the step's end until the render
 reaches it, 3.35 / 4.19 ms a frame. Most of that is the render being recorded and then encoded into Metal at its one
@@ -1080,7 +1085,7 @@ submit.
 | Change | Exact | Dam | Canal 2 | Broadside | Duck |
 |---|---|---|---|---|---|
 | 1 camera window, render GPU p50, new vs legacy (g-head15) | 0 px, all four scenes, both ticks | 12.73 vs 13.08 | 11.50 vs 11.49 | 19.00 vs 19.35 | 28.06 vs 28.65 |
-| 2 split submit, pipelined wall p50 (p90), on vs off in 30-tick blocks of one run (g-head22) | 0 px, Dam and Canal 2, both ticks | 20.32 (34.46) vs 22.58 (36.04) | 18.59 (21.44) vs 20.02 (23.06) | not run | not run |
+| 2 split submit, pipelined wall p50 (p90), on vs off in 30-tick blocks of one run (g-head22) | 0 px, Dam and Canal 2, both ticks | 20.32 (34.46) vs 22.58 (36.04), flooded round, nothing patched (pre-fix plan) | 18.59 (21.44) vs 20.02 (23.06) | not run | not run |
 
 Wall timing for change 2 uses `SUBMIT_AB=30` in `game-play.mts`: one 900-tick pipelined run that switches the split
 off and on in alternating 30-tick blocks. Each period is booked to the mode of the draw it holds, and each block's
@@ -1188,7 +1193,7 @@ figures in this file survive; the files behind them do not.
 
   | Run | period p50 | p90 | mean | recorded |
   |---|---|---|---|---|
-  | Dam, HEAD 9281ee42a | 21.16 | 34.20 | 24.74 | split-on arm 20.32 / 34.46 / 24.63 (g-head22) |
+  | Dam, HEAD 9281ee42a (flooded round, nothing patched (pre-fix plan)) | 21.16 | 34.20 | 24.74 | split-on arm 20.32 / 34.46 / 24.63 (g-head22), same plan |
   | Broadside no sails, 3cbad6c6, contended (load 25) | 37.43 | 45.03 | 39.18 | 34.96 / 37.79 (lane B) |
   | Broadside rerun (load 5 at start, 26 at end) | 36.96 | 42.25 | 38.15 | as above |
 
@@ -1203,7 +1208,7 @@ figures in this file survive; the files behind them do not.
     allows one run). The next quiet Broadside timing will settle it.
   - All runs end with three `nb-brick.present.*` "used in submit while destroyed" errors after the REPORT
     (teardown). Lane B's runs with the old harness show them too.
-- **Dam plan defect (dates from before the wipe, not fixed here).** Since 89def43c3 (screen-relative walking), the
+- **Dam plan defect (dates from before the wipe; fixed in "Dam plan ported" below).** Since 89def43c3 (screen-relative walking), the
   `dam` plan's tank steering (`move [-turn, -ahead]`) no longer walks Bub to the leak. Every Dam timing since then,
   including the 20.3 ms above, is a round where no leak is patched and the village floods at tick 766. Fixing the
   steering changes what the Dam figures measure, so it waits for a decision.
@@ -1237,13 +1242,52 @@ table is `xt/pp-l2-h23.md`.
 
 | Scene | extraction: re-extract vs keep the mesh, render GPU p50 | thin sheets on vs off (both re-extract) |
 |---|---|---|
-| Dam (tick 450) | 10.488 vs 8.379: **2.11 ms** | 10.675 vs 10.526: 0.15 ms |
+| Dam (tick 450; flooded round, nothing patched (pre-fix plan)) | 10.488 vs 8.379: **2.11 ms** | 10.675 vs 10.526: 0.15 ms |
 | Canal 2 (tick 300) | 9.468 vs 8.864: **0.60 ms** | 9.247 vs 9.246: 0.00 ms |
 
 - Dam's 2.11 ms matches its xctrace isosurface figure (2.26 ms). Thin sheets cost almost nothing, so the lever on
   Dam is the extraction itself, which re-runs every frame the water moves.
 - On Canal 2 the extraction is small. Its frame is bound by the step (6.5 ms GPU) plus dry lighting and mesh raster
   (2.5 ms).
+
+### Dam plan ported: the new Dam baseline (aeec971b9 = g-head24, quiet, load 2.4 at start, 4.1 at end)
+
+The coordinator's ruling: the gate has to time real play.
+
+- **Port.** The `dam` and `damThrow` plans now walk with the player's own screen-relative stick (`screenStick` in
+  `tools/games/plans.mts`, the inverse of `screenMove` from 89def43c3). The stick comes from the camera the harness now
+  sends as the app's `view` command (`game-play.mts`, resent whenever the host rebuilds the scene).
+- **Assert.** The plan throws at tick `DAM_SEAL_BY` (720) unless the published `game.hud` "leaks" objective shows a
+  sealed leak. Its first run at HEAD failed it: Bub walked to the stand and stopped 0.11 m short, held at z -0.576 by the
+  meadow's collision, never within the 0.04 m arrival test. The plan now also counts as arrived when Bub has stalled
+  (under 3 mm of movement in 15 ticks) within 0.12 m of the stand. The patch reaches 0.9 m, so it then patches from
+  there. That is the player's own move.
+- **Round played** (`validate/dam-base-h24b`): the leak opens at tick 361 (y 0.40, z -0.70). Bub stalls at tick 458 and
+  patches at tick 466. The HUD reads "leaks 1/1", score 25, and the round is still in play at 900 (the flooded round was
+  lost at tick 766). Edits: 2 (the leak and the patch) against 1. No GPU errors.
+
+| Dam, timing mode, PIPELINE=1, 900 ticks | period p50 | p90 | mean | step p50 | peak fine tiles / particles |
+|---|---|---|---|---|---|
+| **New baseline: patched round, aeec971b9** | **20.27** | **23.11** | **20.71** | 17.71 | 190 / 8,108 |
+| Flooded round, nothing patched (pre-fix plan), 9281ee42a | 21.16 | 34.20 | 24.74 | 18.51 | 232 / 12,890 |
+
+Frame ms by phase of the round (per-tick rows of each report, mean):
+
+| Ticks | patched round | flooded round | difference |
+|---|---|---|---|
+| 30-360 (before the leak; the same play) | 18.35 | 18.40 | -0.05 |
+| 360-466 (leak open, Bub walking) | 22.14 | 20.36 | +1.8 (one hitch in the window: the p50s are 20.40 vs 20.06) |
+| 466-766 (patched vs water running into the village) | 22.10 | 30.71 | **-8.6** |
+| 766-end (patched vs flooded, lost) | 21.13 | 32.70 | **-11.6** |
+
+- Which way: the patched round costs **less**, by 0.9 ms on the period p50, 11.1 ms on the p90 and 4.0 ms on the mean.
+  The cost the old figures carried was the water flooding the village: up to 22% more fine tiles and 59% more particles
+  at the peak, and a step of about 28-30 ms once it ran. The one extra edit (the patch, 11 ms to apply, once) is not
+  visible in the phase means.
+- Before the leak both rounds play the same, and they agree to 0.05 ms. So the revision change (9281ee42a to
+  aeec971b9) does not move Dam. The difference is the plan.
+- The bar is 16.7 ms. The new baseline is 3.6 ms over it on the p50. The steady patched frame is about 21-22 ms
+  (step about 19 ms).
 
 ## Dam Keeper scripted throws (parked)
 

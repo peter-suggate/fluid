@@ -243,6 +243,13 @@ await host.ready; await host.setRunning(true);
 let seq = 0;
 const send = (command: any) => { const v = host!.getView(); return host!.dispatch({ id: `play:${++seq}`, generation: v.generation, documentRevision: v.documentRevision, command }); };
 const player = PLANS[planName]?.(scene) ?? (() => undefined);
+// The player's camera as the app's `view` command, for screen-relative walking: the UI sends it on change, and the host
+// forgets it when it rebuilds the scene (a new generation), so it is sent again then.
+const { cameraBasis } = await import(R + "lib/core/math.ts");
+const basis = cameraBasis(camera), viewCamera = { position_m: basis.position, forward: basis.forward, right: basis.right };
+let viewGeneration = -1;
+const sendView = async () => { const g = host!.getView().generation; if (g === viewGeneration) return; viewGeneration = g;
+  const r: any = await send({ kind: "view", camera: viewCamera }); if (r && r.accepted === false) console.log("VIEW REFUSED", JSON.stringify(r)); };
 const hud = () => { const p = host!.getView().publications?.find((p: any) => p.representation === "game.hud"); return p && gameHudState(p.value); };
 let finishedAt = -1;
 serialDraw = false;
@@ -253,7 +260,8 @@ for (tick = 0; tick < ticks; tick++) {
   if (submitAB) { const prev = tick - 1, block = Math.floor(prev / submitAB), mode = block % 2;
     if (prev >= submitAB && prev - block * submitAB >= 2 && Number.isFinite(lastT0)) (mode ? submitPeriods.on : submitPeriods.off).push(t0 - lastT0);
     internals.frameSubmitSeams = Math.floor(tick / submitAB) % 2 ? submitSeamsOn : new Set(); }
-  await player(tick, { send, nextSeq: () => ++seq, view: () => host!.getView(), scene: () => scene });
+  await sendView();
+  await player(tick, { send, nextSeq: () => ++seq, view: () => host!.getView(), scene: () => scene, camera: () => viewCamera });
   const t = performance.now();
   await host.advance(1 / 60); time_s += 1 / 60; const advanced = performance.now();
   if (tick % drawEvery === 0 || shots.has(tick)) { await draw(); const r = internals.svoDryScenePipeline?.bodyShadeRect; shadeStats.frames++; if (r) { shadeStats.partial++; shadeStats.area += r.width * r.height / (width * height); } else { const k = String(internals.svoDryScenePipeline?.bodyShadeDecline ?? "none").split(" ")[0]; (shadeStats.declines as any)[k] = ((shadeStats.declines as any)[k] ?? 0) + 1; } const ao = internals.svoDryScenePipeline?.rasterAo; if (ao?.temporalStatistics) { const k = String(ao.temporalDecline ?? "temporal"); shadeStats.temporal[k] = (shadeStats.temporal[k] ?? 0) + 1; } }
@@ -270,6 +278,39 @@ for (tick = 0; tick < ticks; tick++) {
       wp[F] = now;
       console.log("PIPE_AB", JSON.stringify({ tick, newRedraw: compare(a, a2, 4), newVsLegacy: compare(a, b, 4) }));
     }
+  }
+  // EXTRACT_PARTS=tick:K: freeze at that tick and run the water pipeline's production extraction K times, each stage in
+  // its own timestamped pass (sample, classify with the LOD's wall and coarse blocks, prepare, polygonise, transitions),
+  // then stop. Prints EXTRACT_PARTS with each stage's GPU p50/mean in ms. The mesh it writes is the frozen state's own.
+  if (process.env.EXTRACT_PARTS && tick === Number(process.env.EXTRACT_PARTS.split(":")[0])) {
+    const K = Number(process.env.EXTRACT_PARTS.split(":")[1] ?? 60), W = internals.waterPipeline, dev = device!;
+    let dims: number[] | undefined; const encode = W.encode; W.encode = function (...a: any[]) { dims = a.slice(2, 5); return encode.apply(W, a); };
+    W.invalidateExtraction("parts"); const keep = serialDraw; serialDraw = true; await draw(); W.encode = encode; assert.ok(dims, "EXTRACT_PARTS: the draw did not encode the water");
+    const [nx, ny, nz] = dims as [number, number, number], names = ["sample", "classify", "prepare", "polygonise", "transitions"];
+    const qs = dev.createQuerySet({ type: "timestamp", count: 2 * names.length });
+    const res = dev.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+    const rd = dev.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const tw = (i: number) => ({ querySet: qs, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 });
+    const ms: number[][] = names.map(() => []);
+    for (let k = 0; k < K; k++) {
+      const e = dev.createCommandEncoder({ label: "extract parts" });
+      W.sampleContour(e, tw(0), undefined);
+      const reset = W.indirectResetTemplate ??= W.createIndirectResetTemplate();
+      e.copyBufferToBuffer(reset, 32, W.indirectBuffer, 0, 44); if (W.surfaceWindows) e.copyBufferToBuffer(reset, 32, W.surfaceWindows, 0, 4);
+      W.clearWallPatchMarks(e, nx, ny, nz);
+      let p = e.beginComputePass({ label: "parts classify", timestampWrites: tw(1) }); p.setBindGroup(0, W.extractBindGroup); W.dispatchDenseClassify(p, nx, ny, nz, W.surfaceClassify, false); p.end();
+      p = e.beginComputePass({ label: "parts prepare", timestampWrites: tw(2) }); p.setPipeline(W.preparePipeline); p.setBindGroup(0, W.prepareBindGroup); p.dispatchWorkgroups(1); p.end();
+      p = e.beginComputePass({ label: "parts polygonise", timestampWrites: tw(3) }); p.setPipeline(W.polygonisePipeline); p.setBindGroup(0, W.extractBindGroup); p.dispatchWorkgroupsIndirect(W.polygoniseDispatchBuffer, 0); p.end();
+      p = e.beginComputePass({ label: "parts transitions", timestampWrites: tw(4) }); p.setBindGroup(0, W.extractBindGroup); W.dispatchTransitions(p, W.surfaceClassify); p.end();
+      e.resolveQuerySet(qs, 0, 2 * names.length, res, 0); e.copyBufferToBuffer(res, 0, rd, 0, 16 * names.length);
+      dev.queue.submit([e.finish()]); await rd.mapAsync(GPUMapMode.READ); const t = new BigUint64Array(rd.getMappedRange().slice(0)); rd.unmap();
+      // A stage that encodes nothing (no sampler, no LOD) leaves its pair at zero.
+      if (k >= 5) names.forEach((_, i) => { const d = Number(t[2 * i + 1]! - t[2 * i]!) / 1e6; if (t[2 * i + 1]! > 0n && d >= 0) ms[i]!.push(d); });
+    }
+    const st = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return v.length ? { p50: +s[s.length >> 1]!.toFixed(3), mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3), n: v.length } : null; };
+    console.log("EXTRACT_PARTS", JSON.stringify({ tick, grid: [nx, ny, nz], classify: W.surfaceClassify, ...Object.fromEntries(names.map((n, i) => [n, st(ms[i]!)])) }));
+    W.invalidateExtraction("parts done"); serialDraw = keep; qs.destroy(); res.destroy(); rd.destroy();
+    break;
   }
   // BENCH=tick:K: freeze at that tick and redraw the same state K times (serial), reporting the render's GPU wait; then stop.
   if (process.env.BENCH && tick === Number(process.env.BENCH.split(":")[0])) {

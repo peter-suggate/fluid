@@ -3,7 +3,19 @@
  * scene's box patches, updated with each stroke the player makes (as the editor's visible-surface query would see it,
  * less the scenery props, which these paths avoid).
  */
-type Io = { send: (command: any) => Promise<any>; nextSeq: () => number; view: () => any; scene?: () => any };
+type Io = { send: (command: any) => Promise<any>; nextSeq: () => number; view: () => any; scene?: () => any; camera?: () => { right: { x: number; y: number; z: number } } | undefined };
+
+/**
+ * The move stick that walks toward world (dx, dz) at `speed` (0..1) under the screen-relative controls (kit
+ * screenMove): x along the camera's right on the ground, -y along the ground away from the viewer. Without a camera
+ * the view looks along -z, as the behavior assumes.
+ */
+function screenStick(io: Io, dx: number, dz: number, speed: number): [number, number] {
+  const r = io.camera?.()?.right ?? { x: 1, y: 0, z: 0 }, flat = Math.hypot(r.x, r.z), d = Math.hypot(dx, dz);
+  if (flat < 1e-6 || d < 1e-9) return [0, 0];
+  const rx = r.x / flat, rz = r.z / flat, ux = dx / d, uz = dz / d;
+  return [(ux * rx + uz * rz) * speed, -(ux * rz - uz * rx) * speed];
+}
 type Stroke = { action: "dig" | "build"; x: number; z: number; radius: number };
 export type Player = (tick: number, io: Io) => Promise<void>;
 
@@ -66,32 +78,43 @@ const D1 = .11, B = .08, D3 = .15;
 
 /**
  * Dam Keeper: possess Bub; each new leak (a clear patch through the dam in the live scene's solidVoxels) is walked
- * to on the meadow at x STAND, faced, and patched at the dam's downstream face. Steering is the player's own: the
- * move axis (A/D turn, W/S walk) from Bub's snapshot pose.
+ * to on the meadow at x STAND and patched at the dam's downstream face. Steering is the player's own: the move axis
+ * relative to the screen (screenStick, the controls of 89def43c3), from Bub's snapshot position and the camera the
+ * harness sends as the app's `view` command. The plan throws if no leak is sealed by DAM_SEAL_BY (720).
  */
 type Idle = (tick: number, io: any, me: any, last: { y: number; z: number } | undefined) => Promise<boolean>;
 function damKeeper(scene0: any, idle?: Idle): Player {
   const h = scene0.voxelDomain.finestCellSize_m, D = scene0.container.depth_m, known = scene0.solidVoxels.length;
   const STAND = -0.08, FACE = -0.35, leaks: { y: number; z: number; done: boolean }[] = [];
   let seen = known, wait = 0, phase: "walk" | "aim" | "release" | "rest" = "walk";
+  const sealBy = Number(process.env.DAM_SEAL_BY ?? 720), track: { x: number; z: number }[] = [];
   return async (tick, io) => {
+    // A plan that walks nowhere still produces timings, of a flooded round. Fail instead: by SEAL_BY the HUD's
+    // "leaks" objective must show a sealed leak (the published game.hud, as the UI reads it).
+    if (tick === sealBy) {
+      const hud = io.view().publications?.find((p: any) => p.representation === "game.hud")?.value;
+      const sealed = hud?.objectives?.find((o: any) => o.id === "leaks")?.value ?? 0;
+      if (!(sealed > 0)) throw new Error(`dam plan: no leak sealed by tick ${sealBy} (HUD ${JSON.stringify(hud?.objectives)}); the plan is not playing`);
+      console.log("DAM SEALED", tick, sealed);
+    }
     if (tick === 0) { await io.send({ kind: "possess", entityId: "bub" }); return; }
     const act = (actionId: string, value: any, edge?: "pressed" | "released") => io.send({ kind: "action", action: { entityId: "bub", behaviorId: "keeper", actionId, value, ...(edge ? { edge } : {}), sequence: io.nextSeq() } });
     const sv = io.scene!().solidVoxels as any[];
-    for (; seen < sv.length; seen++) { const p = sv[seen]; if (p.operation === "clear" && p.affectsScenery && p.maximumExclusive[0] - p.minimum[0] >= 4 && p.maximumExclusive[1] - p.minimum[1] === 2) leaks.push({ y: p.minimum[1] * h + h, z: p.minimum[2] * h - D / 2 + h, done: false }); }
+    for (; seen < sv.length; seen++) { const p = sv[seen]; if (p.operation === "clear" && p.affectsScenery && p.maximumExclusive[0] - p.minimum[0] >= 4 && p.maximumExclusive[1] - p.minimum[1] === 2) { leaks.push({ y: p.minimum[1] * h + h, z: p.minimum[2] * h - D / 2 + h, done: false }); console.log("LEAK", tick, JSON.stringify(leaks.at(-1))); } }
     const target = leaks.find(l => !l.done);
     if (wait > 0) { wait--; return; }
     const me = io.view().snapshot?.bodies.find((b: any) => b.entityId === "bub");
     if (!target && me && idle && phase !== "aim" && phase !== "release" && await idle(tick, io, me, leaks.at(-1))) { phase = "walk"; return; }
     if (!target || !me) { if (phase !== "rest") { await act("move", [0, 0]); phase = "rest"; } return; }
     if (phase === "rest") phase = "walk";
-    const p = me.transform.position_m, q = me.transform.orientation, yaw = 2 * Math.atan2(q.y, q.w);
+    const p = me.transform.position_m;
     if (phase === "walk") {
       const dx = STAND - p.x, dz = target.z - p.z, dist = Math.hypot(dx, dz);
-      if (dist < 0.04) { await act("move", [0, 0]); phase = "aim"; wait = 6; return; }
-      let err = Math.atan2(dx, dz) - yaw; err = Math.atan2(Math.sin(err), Math.cos(err));
-      const turn = Math.max(-1, Math.min(1, err * 2)), ahead = Math.abs(err) < 0.6 ? Math.min(1, dist / 0.25 + 0.15) : 0;
-      await act("move", [-turn, -ahead]);
+      // Arrived, or stalled near the stand (the meadow's collision can hold Bub a few cm off it; the patch reaches 0.9 m).
+      track.push({ x: p.x, z: p.z }); if (track.length > 15) track.shift();
+      const stalled = track.length === 15 && Math.hypot(p.x - track[0]!.x, p.z - track[0]!.z) < 0.003 && dist < 0.12;
+      if (dist < 0.04 || stalled) { await act("move", [0, 0]); phase = "aim"; wait = 6; track.length = 0; console.log("AIM", tick, stalled ? "stalled" : "arrived", "dist", +dist.toFixed(3)); return; }
+      await act("move", screenStick(io, dx, dz, Math.min(1, dist / 0.25 + 0.15)));
       return;
     }
     if (phase === "aim") {
@@ -119,12 +142,11 @@ function damThrow(scene0: any): Player {
     const act = (actionId: string, value: any, edge?: "pressed" | "released") => io.send({ kind: "action", action: { entityId: "bub", behaviorId: "keeper", actionId, value, ...(edge ? { edge } : {}), sequence: io.nextSeq() } });
     const bag = io.view().snapshot?.bodies.find((b: any) => b.entityId === bags[i]);
     if (!bag) { i++; return true; }
-    const p = me.transform.position_m, q = me.transform.orientation, yaw = 2 * Math.atan2(q.y, q.w), b = bag.transform.position_m;
+    const p = me.transform.position_m, b = bag.transform.position_m;
     if (step === "walk") {
       const dx = b.x + 0.25 - p.x, dz = b.z - p.z, dist = Math.hypot(dx, dz);
       if (dist < 0.06) { await act("move", [0, 0]); step = "aim"; wait = 6; return true; }
-      let err = Math.atan2(dx, dz) - yaw; err = Math.atan2(Math.sin(err), Math.cos(err));
-      await act("move", [-Math.max(-1, Math.min(1, err * 2)), Math.abs(err) < 0.6 ? -Math.min(1, dist / 0.25 + 0.15) : 0]);
+      await act("move", screenStick(io, dx, dz, Math.min(1, dist / 0.25 + 0.15)));
       return true;
     }
     if (step === "aim") {
