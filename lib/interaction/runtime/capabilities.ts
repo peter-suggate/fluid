@@ -49,8 +49,9 @@ export type SceneCommand =
  * axis-aligned (body-local) cube of half-size `radius_m` about the hit, through the shared cut path (the fluid's
  * boundary and the drawn surface open together). `exclude` is the firing hull. */
 export interface BodyCutShot { readonly command: "shot"; readonly origin_m: Vec3; readonly velocity_m_s: Vec3; readonly radius_m: number; readonly flight_s: number; readonly surface_y_m?: number; readonly exclude?: string }
-/** What a shot did, reported as the behavior's `observations["body-cut"]` on its next tick. */
-export interface BodyCutHit { readonly hull?: string; readonly entityId?: string; readonly point_m: Vec3; readonly time_s: number }
+/** What a shot did, reported as the behavior's `observations["body-cut"]` on its next tick. `full`: the hull it struck
+ * already held BODY_CUT_CAPACITY cuts (authored and shot), so this one opened nothing. */
+export interface BodyCutHit { readonly hull?: string; readonly entityId?: string; readonly point_m: Vec3; readonly time_s: number; readonly full?: true }
 export const BODY_CUT_MAX_RADIUS_M = 1;
 export const BODY_CUT_MAX_FLIGHT_S = 6;
 export function bodyCutCommand(command: string, payload: JsonValue): BodyCutShot {

@@ -657,3 +657,21 @@ the same validator.
 - Your planned Broadside regressions (authored galleon cut: validates, save/load, revert restores it, shots add to
   it up to the cap) build on `sceneWithSolidStroke` with a square box over the hull, or on a document with
   `EntityRecord.cuts` set.
+
+## 2026-12-08: authored cuts on a galleon (on lane N's entity body cuts, 5326e96e6)
+
+- Regressions in `lib/games/broadside/verification/authored-cut.test.ts` (CPU, Box3D):
+  - Picking meets Kestrel's topsides 0.15 m over the sea. A square-nib clear there is one box cut on Kestrel's
+    entity, and only hers. The ray then passes the opening. Outside the cut, 2900+ probes keep their side of the
+    hull's surface.
+  - Save and load round-trip the cut. The document before the stroke draws the intact hull (undo).
+  - A round starts from the authored hull. A broadside adds three live cuts after it and keeps it. A rebuild from
+    the same document (what the round's revert does) has the authored cut alone again, and shots never reach the
+    document.
+  - Over capacity fails at build.
+- Shot at the cap: the hit now reports it. `BodyCutHit.full` (capabilities.ts) is set by `Box3DWorld.shoot` when
+  the hull already holds `BODY_CUT_CAPACITY` cuts, authored and shot together. The shot strikes and opens nothing,
+  as before, but no longer silently. The test: 31 authored cuts plus a broadside give the first gun the 32nd cut,
+  and the other two report `full`.
+  - A played round never gets near the cap: a ship sinks after about 3 hits. Only a heavily cut authored hull can
+    reach it.

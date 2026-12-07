@@ -10,7 +10,12 @@ import { assertFiniteSnapshot, BODY_CUT_CAPACITY, colliderOrientation, shapeDesc
 import { compileSolidChunks, SolidCollisionCache } from '../solid-world/collision';
 import { GPU_RIGID_BODY_CAPACITY } from '../../../core/rigid-capacity';
 import { loadBox3D, type B3Body, type B3Joint, type B3Ray, type B3Shape, type B3World } from './api';
-export interface WorldBody { entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string; bearing?: { anchor: B3Body; joint: B3Joint } }
+import { boxPiece, cutProxy, inertiaBox, PROXY_PIECE_CAPACITY, subtractCut, type ProxyPiece } from './cut-proxy';
+import type { SolidBoxCut } from '../../../core/solid-cuts';
+/** A body's collision proxy as it stands under its cuts (cut-proxy.ts): each piece and its Box3D shape, and the shape
+ * that carries the body's mass when the proxy carries contact alone. */
+interface BodyProxy { pieces: { piece: ProxyPiece; density: number; shape: B3Shape }[]; material: Record<string, unknown>; ballast?: B3Shape }
+export interface WorldBody { proxy?: BodyProxy; entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string; bearing?: { anchor: B3Body; joint: B3Joint } }
 const zero = () => ({ x: 0, y: 0, z: 0 });
 /** A hull's cuts beyond its authored ones: each is a texel triple in the shared cut atlas and a loop in every hit test. */
 /** The shots stop opening a hull at the shared cut capacity (its recipe's, the entity's and theirs). */
@@ -51,19 +56,21 @@ export class Box3DWorld {
     this.bodies.set(entityId, body); this.tags.set(body.tag, body);
     const material = { density: description.density_kg_m3, friction: description.friction, restitution: description.restitution, isSensor: recipe?.sensor ?? false, enableSensorEvents: true, filter: { categoryBits: recipe?.sensor ? 2 : recipe?.character ? 4 : 1, maskBits: 7 } };
     const keep = (shape: B3Shape) => { if (!shape.isValid()) { shape.delete(); throw new Error(`Invalid collision shape for ${entityId}`); } this.shapeEntities.set(shape.getUserData(), entityId); shape.delete(); };
-    const d = description.dimensions_m;
-    if (recipe?.colliders) {
-      for (const part of recipe.colliders) {
-        const half = { x: part.dimensions_m.x/2, y: part.dimensions_m.y/2, z: part.dimensions_m.z/2 }, turn = colliderOrientation(part, entityId);
-        const own = { ...material, ...(part.density_kg_m3 !== undefined ? { density: part.density_kg_m3 } : {}) };
-        // A turned box is the hull of its eight turned corners (Box3D boxes take an offset, not a turn).
-        if (turn) keep(native.createHull({ ...own, points: [0, 1, 2, 3, 4, 5, 6, 7].map(i => {
-          const r = quaternionRotate(turn, { x: i & 1 ? half.x : -half.x, y: i & 2 ? half.y : -half.y, z: i & 4 ? half.z : -half.z });
-          return { x: part.offset_m.x + r.x, y: part.offset_m.y + r.y, z: part.offset_m.z + r.z }; }) }));
-        else keep(native.createBox({ ...own, offset: part.offset_m, halfExtents: half }));
-      }
+    const d = description.dimensions_m, cuts = description.cuts ?? [];
+    if (recipe?.colliders || description.shape === 'box') {
+      // Boxes, cut (cut-proxy.ts): a turned collider is the hull of its eight turned corners (Box3D boxes take an
+      // offset, not a turn), and so is any piece a cut leaves that is not an axis-aligned box.
+      const parts = recipe?.colliders
+        ? recipe.colliders.map(part => ({ piece: boxPiece(part.offset_m, { x: part.dimensions_m.x / 2, y: part.dimensions_m.y / 2, z: part.dimensions_m.z / 2 }, colliderOrientation(part, entityId)),
+          density: part.density_kg_m3 ?? description.density_kg_m3 }))
+        : [{ piece: boxPiece(zero(), { x: d.x / 2, y: d.y / 2, z: d.z / 2 }), density: description.density_kg_m3 }];
+      const pieces = parts.flatMap(part => cutProxy(entityId, [part.piece], cuts, Infinity).map(piece => ({ piece, density: part.density })));
+      if (pieces.length > PROXY_PIECE_CAPACITY) throw new Error(`Box3D proxy of ${entityId}: its cuts split its collision boxes into ${pieces.length} pieces, past the ${PROXY_PIECE_CAPACITY} a body holds (PROXY_PIECE_CAPACITY)`);
+      body.proxy = { pieces: [], material };
+      for (const { piece, density } of pieces) body.proxy.pieces.push({ piece, density, shape: this.pieceShape(body, piece, density) });
+      this.weigh(body);
     } else if (description.shape === 'sampled-volume') throw new Error(`Box3D: sampled-volume body ${entityId} needs its proxy colliders (SampledBodyGeometry.proxyBoxes)`);
-    else if (description.shape === 'box') keep(native.createBox({ ...material, halfExtents: { x: d.x / 2, y: d.y / 2, z: d.z / 2 } }));
+    else if (cuts.length) throw new Error(`Box3D: ${entityId}'s ${description.shape} body takes no cuts (cuts open box colliders only)`);
     else if (description.shape === 'sphere') keep(native.createSphere({ ...material, radius: d.x }));
     else if (description.shape === 'capsule') keep(native.createCapsule({ ...material, radius: d.x, height: d.y }));
     else if (description.shape === 'cylinder') {
@@ -80,6 +87,52 @@ export class Box3DWorld {
       }
     }
     if (recipe?.bearing) body.bearing = this.bearing(entityId, native, description, recipe);
+  }
+  /** One proxy piece as a Box3D shape: an axis-aligned box as a box, anything else as its hull. A body whose mass the
+   * geometry carries (`weighs`) gives its pieces no density. */
+  private pieceShape(body: WorldBody, piece: ProxyPiece, density: number): B3Shape {
+    const own = { ...body.proxy!.material, density: this.massFromGeometry(body) ? 0 : density };
+    const shape = piece.box ? body.native.createBox({ ...own, offset: piece.box.center_m, halfExtents: piece.box.halfExtents_m }) : body.native.createHull({ ...own, points: piece.vertices });
+    if (!shape.isValid()) { shape.delete(); throw new Error(`Invalid collision shape for ${body.entityId}`); }
+    this.shapeEntities.set(shape.getUserData(), body.entityId);
+    return shape;
+  }
+  /** A dynamic sampled-volume body's mass, centre of mass and inertia are its (cut) geometry's at its density. */
+  private massFromGeometry(body: WorldBody): boolean {
+    return body.description.shape === 'sampled-volume' && (body.recipe?.motion ?? body.description.motion ?? 'dynamic') === 'dynamic';
+  }
+  /** Box3D's mass from the shapes: for a geometry-weighed body, one shape that collides with nothing (no category, no
+   * mask, no sensor events) carries the cut geometry's mass, centre of mass and inertia (cut-proxy.ts inertiaBox). */
+  private weigh(body: WorldBody) {
+    const proxy = body.proxy!;
+    if (proxy.ballast) { proxy.ballast.destroy(); proxy.ballast.delete(); proxy.ballast = undefined; }
+    if (this.massFromGeometry(body)) {
+      const mass = rigidSampledGeometry(body.description).massProperties(body.description.density_kg_m3, body.description.cuts ?? []);
+      const box = inertiaBox(body.entityId, mass);
+      const ballast = body.native.createHull({ points: box.corners, density: box.density_kg_m3, friction: 0, restitution: 0, isSensor: false, enableSensorEvents: false, filter: { categoryBits: 0, maskBits: 0 } });
+      if (!ballast.isValid()) { ballast.delete(); throw new Error(`Box3D mass of ${body.entityId}: its inertia box is no valid shape`); }
+      proxy.ballast = ballast;
+    }
+    body.native.applyMassFromShapes();
+  }
+  /** A new cut on a live body: only the proxy pieces it overlaps are replaced by what is left of them, and the mass
+   * follows. Fails, with nothing changed, when the pieces would pass PROXY_PIECE_CAPACITY. */
+  private openProxy(body: WorldBody, cut: SolidBoxCut) {
+    const proxy = body.proxy;
+    if (!proxy) throw new Error(`Box3D: ${body.entityId} has no box proxy to cut`);
+    const next = proxy.pieces.map(entry => ({ entry, rest: subtractCut(entry.piece, cut) }));
+    const count = next.reduce((n, e) => n + e.rest.length, 0);
+    if (count > PROXY_PIECE_CAPACITY) throw new Error(`Box3D proxy of ${body.entityId}: its cuts split its collision boxes into ${count} pieces, past the ${PROXY_PIECE_CAPACITY} a body holds (PROXY_PIECE_CAPACITY)`);
+    proxy.pieces = next.flatMap(({ entry, rest }) => {
+      if (rest.length === 1 && rest[0] === entry.piece) return [entry];
+      this.shapeEntities.delete(entry.shape.getUserData()); entry.shape.destroy(); entry.shape.delete();
+      return rest.map(piece => ({ piece, density: entry.density, shape: this.pieceShape(body, piece, entry.density) }));
+    });
+  }
+  /** The JS handles of a body's proxy shapes (Box3D frees the shapes with the body). */
+  private releaseProxy(body: WorldBody) {
+    for (const { shape } of body.proxy?.pieces ?? []) { this.shapeEntities.delete(shape.getUserData()); shape.delete(); }
+    body.proxy?.ballast?.delete(); body.proxy = undefined;
   }
   /** A revolute joint to a static anchor at the body's origin; the hinge is the joint frame's z, turned onto the axis.
    * The motor at zero speed with a torque cap is Coulomb friction in the bearing. */
@@ -114,7 +167,10 @@ export class Box3DWorld {
     const physical=(r:BodyRecipe|undefined)=>r&&({...r,character:r.character?true:undefined});
     if (!rebuild) {
       if(JSON.stringify(physical(old.recipe))!==JSON.stringify(physical(recipe))) throw new Error('This live setting changes physics geometry or material; declare rebuild');
-      old.recipe=recipe;old.description=description;return;
+      // Live cuts (shots) stay on the body; the document's own cuts change only through a rebuild.
+      const live=old.description.cuts??[],own=description.cuts??[];
+      if(JSON.stringify(own)!==JSON.stringify(live.slice(0,own.length)))throw new Error(`Changing ${entity.id}'s body cuts requires a rebuild`);
+      old.recipe=recipe;old.description={...description,...(old.description.cuts?{cuts:live}:{})};return;
     }
     const current={...description,position_m:old.native.getPosition(),orientation:old.native.getRotation(),linearVelocity_m_s:old.native.getLinearVelocity(),angularVelocity_rad_s:old.native.getAngularVelocity()};
     if(!recipe.sensor)assertNoSolidOverlap(this.scene,fluidBodyParts(initializeRigidBody(current),recipe,false),undefined,this.fluidBindings(false).filter(b=>b.body!==old).map(b=>b.state));
@@ -123,14 +179,14 @@ export class Box3DWorld {
     try { this.add(entity.id,current,recipe); }
     catch(error) {
       const candidate=this.bodies.get(entity.id);
-      if(candidate){this.dropBearing(candidate);this.tags.delete(candidate.tag);candidate.native.destroy();candidate.native.delete();}
+      if(candidate){this.dropBearing(candidate);this.releaseProxy(candidate);this.tags.delete(candidate.tag);candidate.native.destroy();candidate.native.delete();}
       for(const tag of this.shapeEntities.keys())if(!previousShapes.has(tag))this.shapeEntities.delete(tag);
       this.bodies.set(entity.id,old);throw error;
     }
     const next=this.bodies.get(entity.id)!;next.description=description;next.generation=old.generation+1;
     next.submerged=old.submerged;next.grounded=old.grounded;next.coyote=old.coyote;
     if(this.grab?.entityId===entity.id)this.releaseGrab();
-    this.dropBearing(old);this.tags.delete(old.tag);old.native.destroy();old.native.delete();
+    this.dropBearing(old);this.releaseProxy(old);this.tags.delete(old.tag);old.native.destroy();old.native.delete();
     for(const [tag,id] of this.shapeEntities)if(id===entity.id&&previousShapes.has(tag))this.shapeEntities.delete(tag);
     for(const key of this.sensorPairs.keys())if(key.split('/').includes(entity.id))this.sensorPairs.delete(key);
   }
@@ -194,7 +250,7 @@ export class Box3DWorld {
   }
   /** The body-cut capability's shot (BodyCutShot): fly the arc in frame-long chords against Box3D's shapes; a hull
    * it lands on (BodyRecipe.cuts) takes a body-local cube cut about the hit, which the fluid boundary and the renderer
-   * read from its description. Box3D's own walls are its mass and contact, and keep their shape. */
+   * read from its description. Box3D's proxy opens there too, and the body's mass follows its cut geometry. */
   shoot(shot: BodyCutShot): BodyCutHit {
     const g = this.scene.fluid.gravity_m_s2, dt = 1 / 60;
     let p = { ...shot.origin_m }, v = { ...shot.velocity_m_s };
@@ -222,9 +278,12 @@ export class Box3DWorld {
         }
         const local = quaternionInverseRotate(rotation, { x: point.x - position.x, y: point.y - position.y, z: point.z - position.z });
         const cuts = body.description.cuts ?? [];
-        if (cuts.length >= HULL_CUT_CAPACITY) return { hull: body.entityId, entityId: body.entityId, point_m: point, time_s };
-        const r = shot.radius_m;
-        body.description = { ...body.description, cuts: [...cuts, { center_m: local, halfExtents_m: { x: r, y: r, z: r }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] };
+        if (cuts.length >= HULL_CUT_CAPACITY) return { hull: body.entityId, entityId: body.entityId, point_m: point, time_s, full: true };
+        const r = shot.radius_m, cut = { center_m: local, halfExtents_m: { x: r, y: r, z: r }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
+        // The proxy opens with the description (one edit, every surface): contact first, then the mass on the cut list.
+        this.openProxy(body, cut);
+        body.description = { ...body.description, cuts: [...cuts, cut] };
+        this.weigh(body);
         return { hull: body.entityId, entityId: body.entityId, point_m: point, time_s };
       }
       if (surface <= 1) { const s = surface; return { point_m: { x: p.x + d.x * s, y: shot.surface_y_m!, z: p.z + d.z * s }, time_s: t + dt * s }; }
@@ -432,7 +491,7 @@ export class Box3DWorld {
     if (this.disposed) return; this.disposed = true;
     this.releaseGrab();
     this.world.destroy();
-    for (const body of this.bodies.values()) { body.native.delete(); body.bearing?.joint.delete(); body.bearing?.anchor.delete(); }
+    for (const body of this.bodies.values()) { for (const { shape } of body.proxy?.pieces ?? []) shape.delete(); body.proxy?.ballast?.delete(); body.native.delete(); body.bearing?.joint.delete(); body.bearing?.anchor.delete(); }
     for (const chunk of this.chunks.values()) chunk.body.delete();
     for (const body of this.walls?.bodies ?? []) body.delete(); this.walls = undefined;
     this.world.delete(); this.bodies.clear(); this.tags.clear(); this.shapeEntities.clear(); this.sensorPairs.clear(); this.chunks.clear();
