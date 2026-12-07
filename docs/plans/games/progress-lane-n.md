@@ -812,6 +812,58 @@ Split (xctrace `n-duck3-391e`, 300 ticks, period p50 33.82, GPU busy a frame p50
   may be the play itself: with friction the netted ducks stay in contact longer. The face points still cost about
   2 ms of the round over the parent.
 
+**Played round re-timed, and the exact trim tried (2026-12-08).**
+- Quiet re-time of HEAD c74c75c45 (duck-net-3, PLAN=duck, 900 ticks, timing mode; GPU 0% over 5 samples before):
+  period p50 35.06, p90 46.63 ms; step p50 31.97, p90 43.34; host CPU 1.92. Still over 33 ms. The step is the
+  fluid (about 9.4 ms of GPU, 2026-12-07 capture) plus the cloth (net probe span 11.3 ms at HEAD against 10.1-10.4
+  for the parent without face points), plus the render's 3 ms raster and the host latency in front of it.
+- The exact trim left after the face records: the iterate's consumers (extBlock in pcgSolve's cache, extCouples,
+  extSystem, extEnd, extBodyPrep) still inlined the sampled body's SDF for the vertices' own points. Tried: per-vertex
+  contact records (up to 4 frames each, written beside the face records in nwFaces and extFaceEval), read by every
+  consumer at the iterate. Exact, gates pass (cloth-external and net-coupling 13/13).
+  - Net probe, interleaved pairs against HEAD: 11.93 / 11.40 ms per step against 11.34 / 11.27. PCG did not move
+    (4.52 / 4.26 against 4.39 / 4.13). No gain, so not landed; the patch is kept at
+    `fluid-scratch/games/n-vrec1.patch`.
+  - So no exact trim is left in the face points: what they cost now is their work (seven points a face evaluated
+    each Newton iteration, and the face blocks in the assembly), not code size.
+
+**Chunk rebalance built and timed: no gain (2026-12-08).** The coupled (played) step now encoded with chunking on
+(`encodeFrame(..., chunked = !timer)` at system.ts's coupled step). Each Newton iteration is submitted as it's
+encoded, and the reactions follow in the frame's last buffer: the same launches in the same order, only the submit
+boundaries move. Played round (duck-net-3, PLAN=duck, 900 ticks, timing mode, GPU 0% over 5 samples, clones of
+HEAD e3f780fa4, interleaved):
+
+| Run | base period p50 / step p50 / period p90 | chunked period p50 / step p50 / period p90 |
+|-----|-----------------------------------------|--------------------------------------------|
+| 1   | 39.61 / 36.83 / 50.32                    | 38.67 / 36.04 / 42.91                       |
+| 2   | 34.80 / 32.14 / 38.40                    | 35.59 / 32.96 / 44.52                       |
+
+The base moved 4.8 ms between its own runs, and chunking doesn't separate from that. This fits the 12-07 trace: the
+idle is the host's latency in front of the render, not the cloth's encode. Not landed. (The final body states differ
+between the two base runs too, so the pipelined round can't show bit-identity by hash; the change is exact by
+construction.)
+
+**The spring's recirculation, measured (2026-12-08).** `PLAN=drift` (`tools/games/duck-plans.mts`) plays nothing
+and logs each duck's x, z and y once a second. Level 3, 30 s rounds in check mode (clones; the scene changes are
+probes, not landed):
+
+| Spring                                                     | Rubber ducks after                                  | Lost over the falls |
+|------------------------------------------------------------|-----------------------------------------------------|---------------------|
+| HEAD: 4 cm jet at mid-depth, 1.1 m/s along +x (5.5 L/s)     | 4 of 6 back upstream at x -1.2 to -1.47 (net minX -0.95) at 25-29 s | 2 by 30 s |
+| Bed upwelling r 0.2 m at the creek's head, same 5.5 L/s     | none upstream; 0.2-0.3 m/s downstream               | 5 by 16 s (lost)     |
+| Bed upwelling, 2.24 L/s                                     | none upstream; 0.2 m/s first 10 s, 0.08-0.11 after  | 5 by 24 s (lost)     |
+| Bed upwelling, 2.24 L/s, creek started at the steady head (0.578) | none upstream; still about 0.2 m/s           | 5 by 23 s (lost)     |
+
+- Cause of the recirculation: the jet sits below the weir crest (0.54 against 0.56). Its entrainment returns along
+  the surface, back upstream toward the spring, out of the net's reach.
+- Why a gentler spring is not slower: in this inviscid creek the outflow leaves as a surface layer, only the head over
+  the crest thick, riding on a dead pool below the crest. The ducks ride that layer at about Q / (b head), and the head
+  goes as Q^(2/3), so their speed goes as Q^(1/3). 5.5 L/s gave 0.3 m/s and 2.24 L/s still 0.2 m/s. The jet's
+  recirculation is what kept the ducks in the creek.
+- So it's a level-design choice, not a fix to land. Either keep the jet and extend the net's reach (minX) toward the
+  spring, or take the upwelling (no recirculation) and pace the round by releasing ducks from upstream over time,
+  since a duck crosses the net's zone in about 5-10 s. Brought to the coordinator.
+
 **Open items, not fixed now unless they show up in play:**
 - HEAD's sphere clearance:
   - in the rotating-sphere ladder the cloth's least true distance to the analytic sphere is about 0.2 mm

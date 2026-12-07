@@ -7,6 +7,7 @@
  * scoops along +x (the net's open ends face x: the poles run along it), lifts, carries until the bank-side pole is
  * over the basket's bowl and tips (the scene's `tipPole` rises, so the catch rolls out over the other pole). It logs
  * each phase change as `HUNT tick phase {...}`.
+ * `drift` plays nothing and logs every duck's x, z and y once a second (`DRIFT t [[id, x, z, y], ...]`): the creek's current.
  */
 type Io = { send: (command: any) => Promise<any>; nextSeq: () => number; view?: () => any };
 export type Player = (tick: number, io: Io) => Promise<void>;
@@ -90,4 +91,13 @@ function hunt(scene: any): Player {
   };
 }
 
-export const PLANS: Record<string, (scene: any) => Player> = { none: () => async () => undefined, duck, hunt };
+function drift(): Player {
+  return async (tick, io) => {
+    if (tick % 60 !== 0) return;
+    const bodies: any[] = io.view?.()?.snapshot?.bodies ?? [];
+    const ducks = bodies.filter(b => /^(duck|rock)-/.test(b.entityId)).map(b => [b.entityId, +b.transform.position_m.x.toFixed(2), +b.transform.position_m.z.toFixed(2), +b.transform.position_m.y.toFixed(3)]);
+    console.log("DRIFT", tick / 60, JSON.stringify(ducks));
+  };
+}
+
+export const PLANS: Record<string, (scene: any) => Player> = { none: () => async () => undefined, duck, hunt, drift };
