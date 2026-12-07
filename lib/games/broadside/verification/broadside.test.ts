@@ -20,7 +20,7 @@ import { GAME_BUNDLES } from "../../registry";
 import { ViewportInputRouter } from "../../../features/interactive/input-router";
 import { clothCouplingTerms, sceneClothCoupled } from "../../../cloth/coupling";
 import { validateClothDocument } from "../../../cloth/topology";
-import { ARENA, BROADSIDE_KEYS, BROADSIDE_POOLS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, deckFreeboard, foundered, GALLEON, lossMessage, waterlogged, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench, hullRuntime, SINK_HOLD_S, WATERLOGGED_S } from "..";
+import { ARENA, BROADSIDE_KEYS, BROADSIDE_POOLS, BROADSIDE_SCENE_ID, GALLEON_SAILS, SAIL_GRID, broadside, broadsideBundle, broadsideSailDocuments, cannonRuntime, createBroadsideScene, deckFreeboard, foundered, GALLEON, lossMessage, rippleTimes, waterlogged, galleonHeading, galleonHold, galleonRestY, helmRuntime, helmWrench, hullRuntime, SINK_HOLD_S, WATERLOGGED_S } from "..";
 
 const turn = (yaw: number) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
 /** The galleon's geometry, loaded from the published bake as the app's loader would (sampled-body-loader.ts). */
@@ -143,8 +143,14 @@ test("keys reach the ships: the router's samples hoist the sail a level per pres
   assert.deepEqual(helm.status, ["Sail furled: W to hoist", "Half sail", "Full sail"], "the status is published when it changes, not every tick");
   assert.ok(Math.abs(thrust(both(press(BROADSIDE_KEYS[2].hoist, true)).helm) - 200) < 1e-6, "player 2's keys leave Jackdaw alone");
   assert.equal(cannon.out.flat().length, 0, "no shot before fire");
-  const fired = both(press(BROADSIDE_KEYS[1].fire, true)).cannon;
-  assert.equal(fired.filter(c => c.kind === "host" && c.command === "shot").length, GALLEON.guns_z_m.length, "Space fires Jackdaw's broadside");
+  // Space fires Jackdaw's broadside, rippled bow to stern: one gun at the press, the next ripple_s later, and so on.
+  const shots = (commands: any[]) => commands.filter(c => c.kind === "host" && c.command === "shot").length;
+  const ripple_s = (jackdaw.behaviors.find(b => b.id === "cannon")!.config as Record<string, number>).ripple_s!;
+  const volley = [shots(both(press(BROADSIDE_KEYS[1].fire, true)).cannon)];
+  for (let i = 0; i < 60; i++) volley.push(shots(both([]).cannon));
+  const fireTicks = volley.flatMap((n, t) => Array(n).fill(t));
+  assert.deepEqual(fireTicks, rippleTimes(ripple_s).map(t => Math.round(t * 60)), `Space fires Jackdaw's broadside, rippled: ticks ${fireTicks}`);
+  assert.ok(ripple_s * 60 >= 1 && (GALLEON.guns_z_m.length - 1) * ripple_s <= .2, "a gun or none a tick, the broadside within 0.2 s");
   assert.equal(both([]).cannon.length, 0, "holding fire does not refire");
   assert.match(cannon.status.at(-1)!, /^Reloading \d+ s$/, "the guns say they are reloading");
   for (let i = 0; i < 60 * 30 && cannon.status.at(-1) !== "Guns ready"; i++) both([]);
@@ -278,6 +284,11 @@ test("the loss: decided when a ship strikes, play stops, the round ends when it 
   assert.ok(tick(helm, "helm", [], []).some(c => c.kind === "impulse"), "under sail before the strike");
   assert.equal(tick(helm, "helm", [], struck).length, 0, "furled once a ship strikes");
   assert.equal(tick(cannon, "cannon", fire, struck).length, 0, "no broadside after a strike");
+  // A broadside going off when the ship strikes falls silent: the guns still to fire stay silent.
+  const rippling = cannonRuntime.create(ship, ship.behaviors.find(b => b.id === "cannon")!);
+  assert.equal(tick(rippling, "cannon", fire, []).length, 1, "the first gun fires at the press");
+  tick(rippling, "cannon", [], struck);
+  for (let i = 0; i < 60; i++) assert.equal(tick(rippling, "cannon", [], []).length, 0, "no gun after the strike");
   // The round takes the held outcome, shows it, and Restart reverts the scene; a fresh hull starts in play.
   const r = entity("round"), rb = r.behaviors[0]!, rr = roundRuntime.create(r, rb), hud: any[] = [], commands: any[] = [];
   const rt = (events: any[], actions: any[] = []) => rr.tick("after-physics", { dt_s: dt, entity: r, behavior: rb, input: { actions }, events, enqueue: (c: any) => commands.push(c), emit: () => {}, publish: (_p: string, v: any) => hud.push(v) } as never);

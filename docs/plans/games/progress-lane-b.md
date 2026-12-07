@@ -785,3 +785,28 @@ is in fluid-scratch/games/broadside/proxy2-ab/head-out.
   interleaved shots, about 4 ms each for proxy splits and the incremental mass, plus first-call warm-up.
 - p90 is about 1 ms higher. fluid-gpu-run flagged one GPU-busy sample after the command, so this is within contention
   noise. I didn't repeat the run.
+
+## 2026-12-08: Ripple fire (the coordinator's option 1), so the firing frame stays within 1.5x a normal frame
+
+- `broadside.cannon` now ripples the broadside from bow to stern, `ripple_s` apart (schema default 0.05 s, i.e.
+  3 ticks; range 0-0.5 s). Each gun fires from the ship's pose on its own tick. A strike silences the guns still to
+  fire. `rippleTimes()` is pure.
+- Regressions in broadside.test.ts: Space fires on ticks 0, 3 and 6; the whole broadside takes at most 0.2 s, with no
+  more than one gun a tick; and a strike mid-ripple silences the rest.
+- The gate passed on a clean HEAD ff2161596 snapshot plus these two files: types rc 0, unit 2308 pass, 0 fail.
+- One played round on that snapshot (timing mode, 1000 ticks, PLAN=broadside). It was valid: rc 0, 0 Metal aborts,
+  0 GPU errors, and the GPU was idle before and after.
+
+  | | 1fa4760f (all guns on one tick) | ripple |
+  |---|---|---|
+  | firing frames (host) | 360: **81.0** (30.9) | 360: **57.8** (11.6), 363: **59.1** (12.0), 366: **64.8** (13.6) |
+  | frame p50 / p90 | 45.22 / 50.79 | 45.02 / 49.86 |
+
+  - Every firing frame is within 1.5x the 45 ms p50 (67.5 ms). Each tick now carries one gun from each ship, about
+    12 ms of host time.
+  - Three other frames passed 60 ms: 325 (62.9 ms, fluid step 41.0), 574 (74.1 ms, fluid step 47.6) and 589
+    (114.9 ms, GPU 92.6). None is a firing tick, and their host time was under 1 ms. They are fluid or GPU stalls, like
+    the base's spike at tick 689 in the n-proxy2 A/B.
+  - **The round hadn't ended by tick 1000.** Rippled shots leave from a ship rolling under the earlier guns, so they
+    land elsewhere. At tick 1000 Kestrel had settled to y 0.586 (rest about 0.88; she struck at 0.495 in the 1fa4760f
+    round) and Jackdaw floated at 0.704. Whether this round ends by sinking needs a longer run, which I haven't done.

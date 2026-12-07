@@ -8,8 +8,8 @@
  *   the flood's weight reaches the hull through the pressure coupling.
  * - `broadside.helm`: the sail (furled, half, full) drives the hull along its heading with a force at the mast head,
  *   so a full sail heels it; the rudder turns it with a lift that grows with the square of the speed through the water.
- * - `broadside.cannon`: a broadside from the side facing the enemy. Each gun's shot flies through the `body-cut` host
- *   capability, which opens a local cut where it lands on a hull.
+ * - `broadside.cannon`: a broadside from the side facing the enemy, rippled bow to stern `ripple_s` apart. Each gun's
+ *   shot flies through the `body-cut` host capability, which opens a local cut where it lands on a hull.
  * - `broadside.hull`: the hold's water (a `fluid-volume` probe) on the HUD, and the ship's loss. A ship strikes when it
  *   founders (deck under), capsizes, or is waterlogged (half-full hold, deck within `waterlogged_m` of the sea, for 1 s).
  *   That decides the loser at once and stops play (`struck`). The round's outcome waits until the struck ship founders
@@ -110,7 +110,7 @@ const hullSize = (): Vec3 => ({ x: GALLEON.hull_m.max.x - GALLEON.hull_m.min.x, 
 const rules: Record<string, SettingRule> = {
   player: { choices: ["1", "2"] }, name: { maxLength: 40 }, enemy: { maxLength: 80 },
   sailForce_N: { min: 0, max: 1e5 }, rudderLift_N_s2_m2: { min: 0, max: 1e5 },
-  muzzle_m_s: { min: 1, max: 60 }, elevation_deg: { min: -10, max: 45 }, reload_s: { min: .2, max: 30 }, shotRadius_m: { min: .05, max: 1 },
+  muzzle_m_s: { min: 1, max: 60 }, elevation_deg: { min: -10, max: 45 }, reload_s: { min: .2, max: 30 }, ripple_s: { min: 0, max: .5 }, shotRadius_m: { min: .05, max: 1 },
   waterline_m: { min: -100, max: 100 }, capsize_deg: { min: 10, max: 120 }, waterlogged_m: { min: 0, max: 1 },
 };
 /** Elevation 2 deg: from the guns, 0.27 m over the sea, a 14 m/s shot reaches the enemy's waterline across the cove's
@@ -118,7 +118,7 @@ const rules: Record<string, SettingRule> = {
  * 0.2 m cut opens below the waterline; closer it holes the topsides. At -6 deg it fell into the sea short of 3 m, and
  * the ships sail 4.4 m apart. */
 const schema = gameSchema({ player: "1", name: "Jackdaw", enemy: "kestrel", sailForce_N: 200, rudderLift_N_s2_m2: 130,
-  muzzle_m_s: 14, elevation_deg: 2, reload_s: 4, shotRadius_m: .2, waterline_m: 1, capsize_deg: 75, waterlogged_m: .12 }, rules);
+  muzzle_m_s: 14, elevation_deg: 2, reload_s: 4, ripple_s: .05, shotRadius_m: .2, waterline_m: 1, capsize_deg: 75, waterlogged_m: .12 }, rules);
 const player = (ctx: BehaviorTickContext): BroadsidePlayer => (str(ctx.entity.config, "player") === "2" ? 2 : 1);
 const playing = (phase: { value: string }) => phase.value === "play";
 
@@ -246,21 +246,35 @@ export function broadside(pose: { position_m: Vec3; orientation: Quaternion }, v
   });
 }
 
+/** The time after the fire press at which each gun (GALLEON.guns_z_m's order, bow first) goes off: a rippled
+ * broadside, `ripple_s` apart. The guns are fired in turn, as they often were, rather than all on one tick; each shot
+ * leaves from the ship as it is when that gun fires. Pure, for the tests. */
+export const rippleTimes = (ripple_s: number): number[] => GALLEON.guns_z_m.map((_, i) => i * ripple_s);
+
 export const cannonRuntime: PhysicsBehaviorFactory = {
   type: CANNON_BEHAVIOR,
   create: () => {
     const phase = { value: "play" };
-    let reload = 0;
+    // `since` is the time since the fire press while a broadside is going off (undefined between broadsides); `next`
+    // is the next gun to fire.
+    let reload = 0, since: number | undefined, next = 0;
     const publish = changePublisher();
     return { tick: (_p, ctx) => {
       roundPhase(ctx, phase);
       reload = Math.max(0, reload - ctx.dt_s);
       publish(ctx, "status", gunStatus(reload));
       const c = ctx.entity.config, b = body(ctx), enemy = body(ctx, str(c, "enemy"));
-      if (!b || !enemy || !playing(phase) || reload > 0 || !pressedNow(ctx, `p${player(ctx)}-fire`)) return;
-      reload = num(c, "reload_s");
-      for (const gun of broadside(b.transform, b.linearVelocity_m_s, enemy.transform.position_m, num(c, "muzzle_m_s"), num(c, "elevation_deg")))
-        ctx.enqueue({ kind: "host", capability: BODY_CUT_CAPABILITY, command: "shot", payload: { ...gun, radius_m: num(c, "shotRadius_m"), flight_s: 3, surface_y_m: num(c, "waterline_m"), exclude: ctx.entity.id } as unknown as JsonValue });
+      // A strike silences the guns still to fire.
+      if (!playing(phase)) since = undefined;
+      if (!b || !enemy || !playing(phase)) return;
+      if (since === undefined && reload <= 0 && pressedNow(ctx, `p${player(ctx)}-fire`)) { reload = num(c, "reload_s"); since = 0; next = 0; }
+      if (since === undefined) return;
+      const times = rippleTimes(num(c, "ripple_s"));
+      const guns = broadside(b.transform, b.linearVelocity_m_s, enemy.transform.position_m, num(c, "muzzle_m_s"), num(c, "elevation_deg"));
+      // Half a tick's tolerance: a gun due on this tick fires on it, whatever the rounding of the summed dt.
+      for (; next < times.length && times[next]! <= since + ctx.dt_s / 2; next++)
+        ctx.enqueue({ kind: "host", capability: BODY_CUT_CAPABILITY, command: "shot", payload: { ...guns[next]!, radius_m: num(c, "shotRadius_m"), flight_s: 3, surface_y_m: num(c, "waterline_m"), exclude: ctx.entity.id } as unknown as JsonValue });
+      since = next < times.length ? since + ctx.dt_s : undefined;
     }, dispose() {} };
   },
 };
