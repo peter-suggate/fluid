@@ -221,7 +221,7 @@ export const SVO_SURFACE_MESH_STATE = Object.freeze({
   errorFlags: 5,
   topologyRevision: 6,
   geometryRevision: 7,
-  /** Arena quads the cull considers, stored by publication: the cursor while the mesh is drawable, else zero. Words 9 and 10 are spare. */
+  /** Arena quads the cull considers, stored by publication: the cursor while the mesh is drawable, else zero. Word 10 is spare (9 is `primaryListReuse`). */
   cullQuads: 8,
   building: 11,
   builds: 12,
@@ -303,6 +303,15 @@ export const SVO_SURFACE_MESH_STATE = Object.freeze({
   farNormalDraw: 108,
   /** Count and emit dispatch: one thread a (brick, job) pair of this presentation's batch, written by the schedule. */
   extractDispatch: 112,
+  /** Leaf scan (detail selection) dispatch, written by prepare: the whole table on a whole build, else up to the high-water mark below. */
+  selectDispatch: 116,
+  /**
+   * The most leaf slots the tree has published since the last whole build.
+   * That build's scan clears every slot's table, and only a published slot is
+   * written after it, so a slot at or past this mark holds a clear table that
+   * the scan would leave unchanged.
+   */
+  leafScanHighWater: 119,
   cullDispatch: 120,
   candidateDispatch: 124,
   wordCount: 128,
@@ -1014,6 +1023,25 @@ fn meshClaimNeighbours(leaf:u32,direction:vec3i){
 // join the build that answers it, and hand the ingest pass its journal span.
 // Every decision is GPU resident so a stale host receipt can never restart
 // or skip a build.
+fn meshSelectDispatch(leaves:u32){
+  let groups=(leaves+63u)/64u;
+  atomicStore(&meshState[${W.selectDispatch}],min(groups,65535u));
+  atomicStore(&meshState[${W.selectDispatch+1}],max(1u,(groups+65534u)/65535u));
+  atomicStore(&meshState[${W.selectDispatch+2}],1u);
+}
+// The leaf scan covers the slots whose tables can differ from clear: every
+// slot on a whole build, which clears them, and otherwise those up to the
+// most leaves published since. A world that has published a few thousand of
+// its reserved slots scans those, not the reserve.
+fn meshPlanLeafScan(markAll:bool,publishedLeaves:u32){
+  let published=min(publishedLeaves,meshLeafCapacity());
+  if(markAll){
+    atomicStore(&meshState[${W.leafScanHighWater}],published);meshSelectDispatch(meshLeafCapacity());
+    return;
+  }
+  let scan=max(atomicLoad(&meshState[${W.leafScanHighWater}]),published);
+  atomicStore(&meshState[${W.leafScanHighWater}],scan);meshSelectDispatch(scan);
+}
 @compute @workgroup_size(1)
 fn surfaceMeshPrepare(){
   atomicStore(&meshState[${W.drawVertexCount}],4u);
@@ -1035,6 +1063,7 @@ fn surfaceMeshPrepare(){
     atomicStore(&meshState[${W.usable}],0u);atomicStore(&meshState[${W.drawInstanceCount}],0u);
     atomicStore(&meshState[${W.building}],0u);atomicStore(&meshState[${W.errorFlags}],0u);atomicStore(&meshState[${W.mode}],0u);
     atomicStore(&meshState[${W.flags}],0u);
+    meshSelectDispatch(meshLeafCapacity());
     return;
   }
   let p=(uniforms.cameraPosition.xyz-dry.mapping.worldOrigin)/dry.mapping.cellSize;
@@ -1083,6 +1112,7 @@ fn surfaceMeshPrepare(){
     building=true;
   }
   atomicStore(&meshState[${W.flags}],flags);
+  meshPlanLeafScan((flags&${F.markAll}u)!=0u,svoControlLoad(1u));
   if(!building){return;}
   // The host answers an overflow with a larger binding only while it may
   // still size the arena; the batch resumes when that binding is visible.

@@ -2279,7 +2279,8 @@ export class SparseVoxelDrySceneRenderer {
     // indirect argument, so the words are copied out first.
     const indirectWord = pipeline === pipelines.cull ? SVO_SURFACE_MESH_STATE.cullDispatch
       : pipeline === pipelines.candidates ? SVO_SURFACE_MESH_STATE.candidateDispatch
-        : pipeline === pipelines.count || pipeline === pipelines.emit ? SVO_SURFACE_MESH_STATE.extractDispatch : undefined;
+        : pipeline === pipelines.count || pipeline === pipelines.emit ? SVO_SURFACE_MESH_STATE.extractDispatch
+          : pipeline === pipelines.select ? SVO_SURFACE_MESH_STATE.selectDispatch : undefined;
     const indirect = indirectWord !== undefined;
     if (indirect) encoder.copyBufferToBuffer(state, indirectWord * 4, this.surfaceMeshCullIndirect!, 0, 12);
     let descriptor = SparseVoxelDrySceneRenderer.meshComputeDescriptors.get(label);
@@ -2368,7 +2369,8 @@ export class SparseVoxelDrySceneRenderer {
     // wrote and the dirty boxes written after selection); they only fill the
     // leaf table and the indirect draw. Two passes stored all four primary
     // planes and depth (52 B/px) and loaded them straight back.
-    this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel mesh detail selection", pipelines.select, Math.ceil(this.surfaceMeshWorkLeafCapacity / 64));
+    // Indirect: prepare sizes it to the leaf slots the tree has published, not its reserve.
+    this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel mesh detail selection", pipelines.select);
     // The dirty boxes mask exactly the bricks still pending after this
     // presentation's batch and the leaf scan selection may have run.
     if (pending) this.encodeSurfaceMeshCompute(encoder, usePrepass, group, "Voxel surface mesh dirty boxes", pipelines.boxes);
