@@ -70,20 +70,24 @@ fn bodyRigidHitBefore(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32,tMax:f32)->Ri
   else{hit=cylinderRigidHit(o,d,body.halfSizeShape.x,body.halfSizeShape.y,true);}
   return RigidHit(hit.t,normalize(qrot(body.orientation,hit.n)));
 }
+/** False proves the ray meets no point within positionRadius.w of the body centre for t in [lo,hi], so no
+ * analytic body surface either: every producer of positionRadius.w bounds its render shape (rigid-render-bounds.test.ts).
+ * Sampled volumes are not bounded by it; callers keep their own test for them. */
+fn rigidBoundMeets(ro:vec3f,rd:vec3f,s:vec4f,lo:f32,hi:f32)->bool{let r=s.w*1.001+1e-4;let c=s.xyz-ro;let a=dot(rd,rd);let b=dot(c,rd);let disc=b*b-a*(dot(c,c)-r*r);if(disc<0.0){return false;}let root=sqrt(disc);return (b+root)/a>=lo&&(b-root)/a<=hi;}
 fn bodyRigidHit(ro:vec3f,rd:vec3f,body:BodyGPU,bodyIndex:u32)->RigidHit{return bodyRigidHitBefore(ro,rd,body,bodyIndex,1e20);}
 /** The nearest body hit before tMax (t 1e20 when none); each body is tested only up to the nearest hit so far. */
-fn pickNearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidPick{var best=RigidPick(min(tMax,1e20),vec3f(0,1,0),0u);var found=false;for(var i=0u;i<${GPU_RIGID_BODY_CAPACITY}u;i+=1u){if(i>=u32(round(u.options.z))){break;}let hit=bodyRigidHitBefore(ro,rd,bodies[i],i,best.t);if(hit.t<best.t){best=RigidPick(hit.t,hit.n,i);found=true;}}if(!found){return RigidPick(1e20,vec3f(0,1,0),0u);}return best;}
+fn pickNearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidPick{var best=RigidPick(min(tMax,1e20),vec3f(0,1,0),0u);var found=false;for(var i=0u;i<${GPU_RIGID_BODY_CAPACITY}u;i+=1u){if(i>=u32(round(u.options.z))){break;}if(i32(round(bodies[i].halfSizeShape.w))!=${SAMPLED_VOLUME_RENDER_TAG}&&!rigidBoundMeets(ro,rd,bodies[i].positionRadius,0.0,best.t)){continue;}let hit=bodyRigidHitBefore(ro,rd,bodies[i],i,best.t);if(hit.t<best.t){best=RigidPick(hit.t,hit.n,i);found=true;}}if(!found){return RigidPick(1e20,vec3f(0,1,0),0u);}return best;}
 fn pickNearestRigid(ro:vec3f,rd:vec3f)->RigidPick{return pickNearestRigidBefore(ro,rd,1e20);}
 fn nearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidHit{let pick=pickNearestRigidBefore(ro,rd,tMax);return RigidHit(pick.t,pick.n);}
 /**
  * False proves that nearestRigidBefore(ro,rd,tMax).t, for any tMax, does not lie in [lo,hi]: no body's own hit does.
  * A sampled volume answers from its brick index alone (sampledRasterSegmentMayHit), so a ray whose window crosses no
- * occupied brick skips the march; every other shape is closed form and is tested exactly. True means "march".
+ * occupied brick skips the march; every other shape is tested exactly once its bounding sphere meets [lo,hi]. True means "march".
  */
 fn rigidHitMayLieWithin(ro:vec3f,rd:vec3f,lo:f32,hi:f32)->bool{
   for(var i=0u;i<${GPU_RIGID_BODY_CAPACITY}u;i+=1u){if(i>=u32(round(u.options.z))){break;}let body=bodies[i];if(body.colorSelected.w<0.0){continue;}
     if(i32(round(body.halfSizeShape.w))==${SAMPLED_VOLUME_RENDER_TAG}){if(sampledRasterSegmentMayHit(qinv(body.orientation,ro-body.positionRadius.xyz),qinv(body.orientation,rd),i,max(lo,0.0),hi)){return true;}}
-    else{let t=bodyRigidHitBefore(ro,rd,body,i,1e20).t;if(t>=lo&&t<=hi){return true;}}}
+    else{if(!rigidBoundMeets(ro,rd,body.positionRadius,lo,hi)){continue;}let t=bodyRigidHitBefore(ro,rd,body,i,1e20).t;if(t>=lo&&t<=hi){return true;}}}
   return false;
 }
 fn nearestRigid(ro:vec3f,rd:vec3f)->RigidHit{return nearestRigidBefore(ro,rd,1e20);}

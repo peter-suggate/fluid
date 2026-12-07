@@ -1499,6 +1499,58 @@ and its oracle frame the same view.
 What is left: `clipband` is exact and worth about 0.9 ms more on Duck Net after the fix. It needs its own image check
 before landing.
 
+### Fifth round: Dam and Canal 2 toward 16.7 ms (g-head26 / g-head27, quiet start, GPU 6–8% busy from another process)
+
+Where the frames stand (xctrace, `xt/dam-pipe-h26`, `xt/l2-pipe-h26`, PIPELINE=1):
+
+| Scene | wall p50 | GPU busy p50 | step p50 | render p50 | bound by |
+|---|---|---|---|---|---|
+| Dam | 19.01 | 16.81 | 9.37 | 7.50 | GPU: the step is the larger share |
+| Canal 2 | 17.69 | 13.14 | 7.24 | 5.28 | gaps: 4.1 ms/frame idle, 1.26 ms of it while Dawn encodes render part 2 at submit |
+
+**Dam: the composite's band test across closed bodies.** `nobandclosed` saves 1.35 ms and `norigidcam` 1.70 ms
+(`comp/probe9-dam-h26`). Neither is exact; they show where the time goes. `rigidHitMayLieWithin` runs every closed
+body's exact trace for every water pixel. A bounding-sphere reject is exact: in-run pairs (40 / 20) gave
+
+| Probe | Dam | Canal 2 | Duck Net 3 | Images |
+|---|---|---|---|---|
+| `same` (control) | 0.10 | -0.21 | 0.32 | |
+| `bandsphere` | 0.28 | | | 0 px |
+| `picksphere` | -0.08 | | | 0 px |
+| `bandsphere,picksphere` | 0.26 | 0.04 | 0.92 | 0 px on all three |
+| `norigidexit` | 0.05 | 0.07 | | 25 px / 0 px |
+
+**Landed:** `rigidBoundMeets` in `lib/core/webgpu-rigid-raymarch.ts`, used by the band test and by
+`pickNearestRigidBefore`. A body is skipped when the ray cannot meet the sphere of radius `positionRadius.w`
+(x1.001 + 0.1 mm) inside the searched span. Sampled volumes are left alone in the pick; the band already tests them
+by their brick index. This is exact only if every producer of `positionRadius.w` bounds its render shape. The new
+`lib/core/rigid-render-bounds.test.ts` checks each one:
+- scene-shape `boundingRadius` against each shader's analytic reach;
+- the duck and Bub parts inside the authored box their half extents scale;
+- the seaweed blades inside the skin radius.
+
+A gate run of the landed code from snapshot `g-rb27` (`comp/rb-dam`, `comp/rb-duck`) rendered correctly with no new
+errors. Its across-run composite figures (Dam 7.37 against 7.49 at HEAD; Duck 12.33) sit inside run-to-run noise,
+so the in-run pairs above are the price.
+
+**Canal 2: the shared native-asset index buffer is a no-go.** The idea came from part 2's encode gap, which looked like
+Dawn's indexed-indirect validation, one batch per asset index buffer. One buffer of all assets' indices, with each
+group's firstIndex moved by its asset's base, rendered the same: assets bit-identical away from moving water and
+bodies. But the capture (`xt/l2-pipe-idx27`) showed:
+- unlabelled compute encoders unchanged (30109 → 29445 over 600 frames, about 50 per frame);
+- the part-2 encode gap unchanged (1.256 → 1.280 ms);
+- wall p50 17.95 against 17.69.
+
+So the per-frame validation work is not keyed by the index buffer here. Not landed; the patch is in the scratchpad.
+
+Cross-run images cannot prove exactness in these scenes. Water, wheel and robot state differ between runs (the
+robot stands about 20 px apart on Dam at tick 600). Compare in-run, or only the regions away from moving things.
+
+**Dam needs step work.** The render can lose at most 7.5 ms and the GPU is busy 16.8 ms per frame, so 16.7 ms needs the
+9.4 ms step to shrink as well. That step is the brick engine's (the `nb-brick` passes), outside lane G's render scope.
+
+Tools: `tools/games/xt/gapctx.mts`, `tools/games/xt/frameseq.mts` (7c7d79e46).
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
