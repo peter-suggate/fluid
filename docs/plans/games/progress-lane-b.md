@@ -675,3 +675,38 @@ the same validator.
   and the other two report `full`.
   - A played round never gets near the cap: a ship sinks after about 3 hits. Only a heavily cut authored hull can
     reach it.
+
+## 2026-12-08: lane N's Box3D proxy cuts, played A/B (for lane N, before they commit)
+
+- Runs: `round.sh` in timing mode, 1000 ticks, plan broadside.
+  - Base: c9e06fa6. Clone: lane N's `fluid-scratch/games/n-proxy1`, which is c9e06fa6 plus cut proxies and the
+    geometry's mass and inertia.
+  - Both runs: rc 0, 0 GPU errors, 0 Metal aborts. `round.sh` gained `TREE=` to play a peer's clone.
+- **Sinking: still in the window.**
+  - Base: both ships holed at tick 360. Kestrel struck (waterlogged) and the round ended at tick 981, with Jackdaw
+    at y 0.48 and Kestrel at 0.61.
+  - Clone: the trajectories differ under the new inertia. Jackdaw was holed at tick 360, her hold full by 599. She
+    struck (waterlogged) and the round ended at tick 916, with Jackdaw sunk to y 0.54 from 0.90. Kestrel's hold
+    sloshed 100-250 L while she floated (0.89).
+- **Per-frame cost:**
+
+  | | base | clone |
+  |---|---|---|
+  | frame p50 / p90, whole round | 44.89 / 48.97 | 44.97 / 49.24 |
+  | brick step p50 | 20.97 | 20.99 |
+  | host+draw p50, ticks 362-630 (after the hits) | 26.76 | 27.24 |
+  | host+draw p50, ticks 632-900 | 25.16 | 25.78 |
+  | **shot frame, tick 360** | **195.8** | **343.6** |
+  | later hitches > 60 ms | 367: 152, 417: 144, 585: 76, 688: 77 | 658: 83 |
+
+  - After the hits, about +0.5 ms a frame. That fits lane N's Box3D 0.20 → 0.35 ms, within the run-to-run noise
+    of two trajectories that differ.
+  - The frame the broadside fires costs about 148 ms more. The mass integral (42-91 ms) now runs inside each shot,
+    so several hits on one tick pay it several times. The base's later hitches (367, 417) are gone in the clone, but
+    whether they were the old deferred integral isn't attributed.
+- **Arena-shell test:** it no longer measures the centre's rebound, which is pitch and so depends on inertia. It
+  checks the stem instead:
+  - The stem never goes through the wall: under half the one-cell wall. Box3D's soft contact lets it 4.4 cm in at
+    the first impact, while the test re-drives it at 3 m/s.
+  - The stem ends held against the wall (within 2 cm).
+  - Passes on HEAD and with lane N's files.

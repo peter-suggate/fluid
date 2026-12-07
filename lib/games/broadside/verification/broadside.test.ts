@@ -410,25 +410,29 @@ test("arena shell: the open top takes the lid away, so the native world neither 
   const world = await Box3DWorld.create(scene, ships, 1);
   try {
     // With no sea, a galleon falls to the floor (a lid left at the rim held it up by its masts at y ~1.1), and driven
-    // at 3 m/s into the +x wall it stops there, its stem against the wall at 6 m.
+    // at 3 m/s into the +x wall it stops there: its stem never passes the wall at 6 m and ends held against it.
+    // Jackdaw's bow is its body +z, turned onto world +x: its stem is its colliders' furthest corner at the pose it is in
+    // (driven into the wall it pitches, by how much its inertia says; its centre's rebound is that pitch, not the wall).
     const jackdaw = world.bodies.get("jackdaw")!.native, start = jackdaw.getPosition().y;
-    let reach = -Infinity;
+    const stemAt = () => {
+      const p = jackdaw.getPosition(), q = jackdaw.getRotation();
+      let x = -Infinity;
+      for (const c of ships[0]!.recipe.colliders!) for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1])
+        x = Math.max(x, p.x + quaternionRotate(q, { x: c.offset_m.x + sx * c.dimensions_m.x / 2, y: c.offset_m.y + sy * c.dimensions_m.y / 2, z: c.offset_m.z + sz * c.dimensions_m.z / 2 }).x);
+      return x;
+    };
+    let furthest = -Infinity;
     for (let i = 0; i < 240; i++) {
       const v = jackdaw.getLinearVelocity();
       jackdaw.setLinearVelocity({ x: 3, y: v.y, z: v.z });
       world.step(1 / 60);
-      reach = Math.max(reach, jackdaw.getPosition().x);
+      furthest = Math.max(furthest, stemAt());
     }
     assert.ok(jackdaw.getPosition().y < start - .4, `the galleon reaches the floor (y ${jackdaw.getPosition().y.toFixed(3)} from ${start.toFixed(3)})`);
-    // Jackdaw's bow is its body +z, turned onto world +x: its colliders' furthest corner at the pose it is held in (driven
-    // into the wall, it pitches a little) is its stem against the wall.
-    const p = jackdaw.getPosition(), q = jackdaw.getRotation();
-    let stem = -Infinity;
-    for (const c of ships[0]!.recipe.colliders!) for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
-      const w = quaternionRotate(q, { x: c.offset_m.x + sx * c.dimensions_m.x / 2, y: c.offset_m.y + sy * c.dimensions_m.y / 2, z: c.offset_m.z + sz * c.dimensions_m.z / 2 });
-      stem = Math.max(stem, p.x + w.x);
-    }
-    assert.ok(reach - p.x < .02, `held at the wall (reached ${reach.toFixed(3)}, now ${p.x.toFixed(3)})`);
-    assert.ok(stem <= .5 * ARENA.width_m + .02 && stem > .5 * ARENA.width_m - .15, `the wall stops it: stem at x ${stem.toFixed(3)} (wall 6)`);
+    const wall = .5 * ARENA.width_m, stem = stemAt();
+    // Box3D's soft contact lets the corner in at the first impact while the test re-drives it at 3 m/s every step (4.4 cm
+    // here). The shell's wall is one cell (ARENA.cell_m) thick outside x = 6: through is past its middle.
+    assert.ok(furthest < wall + ARENA.cell_m / 2, `the stem never goes through the wall (furthest x ${furthest.toFixed(4)}, wall ${wall})`);
+    assert.ok(stem > wall - .02 && stem <= wall + .02, `held against the wall: stem at x ${stem.toFixed(4)} (wall ${wall})`);
   } finally { world.destroy(); }
 });
