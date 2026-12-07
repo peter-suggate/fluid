@@ -8,6 +8,12 @@
  */
 type Sub = { from: string; to: string; count?: number | "any" };
 
+/**
+ * Whether a ray's parameter interval through a body's bounding sphere (centre xyz, radius w, padded for rounding) meets
+ * [lo,hi]. A body whose surface lies inside that sphere cannot be hit outside the interval.
+ */
+const SPHERE_SPAN = "fn rigidSphereMeets(ro:vec3f,rd:vec3f,s:vec4f,lo:f32,hi:f32)->bool{let r=s.w*1.001+1e-4;let c=s.xyz-ro;let a=dot(rd,rd);let b=dot(c,rd);let disc=b*b-a*(dot(c,c)-r*r);if(disc<0.0){return false;}let root=sqrt(disc);return (b+root)/a>=lo&&(b-root)/a<=hi;}";
+
 export const COMPOSITE_PROBES: Record<string, { what: string; subs: Sub[] }> = {
   same: { what: "control: the shipped shader compiled again as a second module", subs: [] },
   nocomp: { what: "every water pixel returns the graded dry scene (the composite's whole water cost)", subs: [
@@ -79,6 +85,12 @@ export const COMPOSITE_PROBES: Record<string, { what: string; subs: Sub[] }> = {
     { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{probeFlags=vec3f(0.0);rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);return vec4f(probeFlags,1.0);}" }] },
   nudgefix: { what: "the sampled march's empty-brick step at least two f32 ulps of t (the fix in rigid-cut-render.ts), applied to a shader without it; a probe on one with it fails to match", subs: [
     { from: "next=max(leave,t+here.skip)+1e-4*E;", to: "next=max(leave,t+here.skip)+max(1e-4*E,2.4e-7*abs(t));" }] },
+  bandsphere: { what: "candidate (exact if every body's positionRadius.w bounds its surface): the band test skips a body whose bounding sphere the band segment misses, before its full hit", subs: [
+    { from: "fn rigidHitMayLieWithin(ro:vec3f,rd:vec3f,lo:f32,hi:f32)->bool{", to: `${SPHERE_SPAN}\nfn rigidHitMayLieWithin(ro:vec3f,rd:vec3f,lo:f32,hi:f32)->bool{` },
+    { from: "else{let t=bodyRigidHitBefore(ro,rd,body,i,1e20).t;if(t>=lo&&t<=hi){return true;}}", to: "else{if(!rigidSphereMeets(ro,rd,body.positionRadius,lo,hi)){continue;}let t=bodyRigidHitBefore(ro,rd,body,i,1e20).t;if(t>=lo&&t<=hi){return true;}}" }] },
+  picksphere: { what: "candidate (exact under the same bound): the nearest-body pick skips a body whose bounding sphere the ray misses before the nearest hit so far (camera and refracted traces)", subs: [
+    { from: "fn pickNearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidPick{", to: `${SPHERE_SPAN.replace("rigidSphereMeets", "rigidSphereMeetsPick")}\nfn pickNearestRigidBefore(ro:vec3f,rd:vec3f,tMax:f32)->RigidPick{` },
+    { from: "if(i>=u32(round(u.options.z))){break;}let hit=bodyRigidHitBefore(ro,rd,bodies[i],i,best.t);", to: "if(i>=u32(round(u.options.z))){break;}if(!rigidSphereMeetsPick(ro,rd,bodies[i].positionRadius,0.0,best.t)){continue;}let hit=bodyRigidHitBefore(ro,rd,bodies[i],i,best.t);" }] },
   norefine: { what: "no contact refine after a band hit", subs: [
     { from: "let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){", to: "let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(false&&contact.valid){" }] },
 };
