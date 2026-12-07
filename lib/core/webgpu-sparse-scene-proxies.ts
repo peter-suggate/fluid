@@ -3746,6 +3746,9 @@ function terrainEditPageBudget(options: SparseSceneProxyVoxelizerOptions,
   }) };
 }
 
+/** A dirty region a revision owes, marked when that revision moved the page field. */
+type OwedDirtyRegion = SparseSceneAxisAlignedBounds & { readonly pageReach?: boolean };
+
 /** Fixed-capacity, render-revision-driven maintenance of live scene geometry. */
 export class SparseSceneProxyVoxelizer {
   primitiveCount = 0;
@@ -3821,8 +3824,18 @@ export class SparseSceneProxyVoxelizer {
    * `completedRevision`, and a publication that never completes is the black slab.
    */
   private chunksRemaining = 0;
-  /** Unexpanded bounds still owed by a budgeted revision, including superseded edits. */
-  private unfinishedDirtyRegions: readonly SparseSceneAxisAlignedBounds[] = [];
+  /**
+   * Unexpanded bounds still owed by a budgeted revision, including superseded
+   * edits, each marked when its revision moved the page field.
+   */
+  private unfinishedDirtyRegions: readonly OwedDirtyRegion[] = [];
+  /**
+   * Whether the page image or the sampled boundary changed since the last
+   * publication. The page field reads nothing else, so a revision that leaves
+   * both alone moves it nowhere. Starts true: the first publication covers
+   * the pages written at construction.
+   */
+  private pageFieldMoved = true;
   private plannedChunks = 0;
   /** Dirty bricks one chunk frame can hold: the same bound, capped by the budget. Sizes the chunk passes' direct dispatches. */
   private plannedChunkBricks = 1;
@@ -4156,14 +4169,18 @@ export class SparseSceneProxyVoxelizer {
 
   setSolidWorld(world: SolidWorld, boundary?: ProceduralSolidField): void {
     this.validateSolidWorld(world);
-    this.solidBoundaryPublication?.publish(boundary);
+    if ((this.solidBoundaryPublication?.publish(boundary) ?? 0) > 0) this.pageFieldMoved = true;
     const pages = this.solidWorldPages;
     if (!pages) {
       if (world.pages.length > 0 || world.ground) throw new Error("This voxelizer has no SolidWorld capacity");
       return;
     }
-    // Pages keep their slots, so only what the edit changed is written.
-    pages.write(this.terrainEdits?.select(world) ?? materializedSolidWorldPages(world));
+    // Pages keep their slots, so only what the edit changed is written. Every
+    // added or rewritten page uploads, so with no upload the image moved only
+    // if it lost pages.
+    const held = pages.pageCount;
+    const uploads = pages.write(this.terrainEdits?.select(world) ?? materializedSolidWorldPages(world));
+    if (uploads > 0 || pages.pageCount !== held) this.pageFieldMoved = true;
   }
 
   /** What the last publication asked of the record index, for lanes that measure it. */
@@ -4223,7 +4240,7 @@ export class SparseSceneProxyVoxelizer {
     // DMC needs positive function samples in cells outside the solid's AABB.
     // Expand both candidate indexing and edit invalidation, never the SDF.
     const halo=this.options.surfaceDualMarchingCubes ? Math.max(...this.options.cellSize) : 0;
-    const samplingBounds=(bounds:SparseSceneAxisAlignedBounds):SparseSceneAxisAlignedBounds=>halo===0 ? bounds : ({
+    const samplingBounds=<Bounds extends SparseSceneAxisAlignedBounds>(bounds:Bounds):Bounds=>halo===0 ? bounds : ({
       ...bounds,
       minimum:bounds.minimum.map(v=>v-halo) as unknown as SparseSceneVector3,
       maximum:bounds.maximum.map(v=>v+halo) as unknown as SparseSceneVector3,
@@ -4232,6 +4249,9 @@ export class SparseSceneProxyVoxelizer {
     // A fitted page surface reads voxels up to the wide normal's reach away,
     // so an edit invalidates every cell whose fit or normal it can move.
     // An edit laid over terrain moves the field as far as its spline reaches: two voxels.
+    // Only a revision that moved the page field takes the reach: the field
+    // reads the page image and the boundary alone, and where neither changed
+    // every cell's fit and normal is moved only by what its region bounds.
     const pageReach=this.dualOffsetWords&&this.solidWorldLayout&&!this.renderTerrainLayout&&this.options.solidWorldLattice
       ? SOLID_WORLD_PAGE_SMOOTH_REACH_CELLS*Math.max(...this.options.solidWorldLattice.cellSize_m)
       : this.dualOffsetWords&&this.terrainEdits&&this.options.solidWorldLattice
@@ -4240,12 +4260,14 @@ export class SparseSceneProxyVoxelizer {
     // the interrupted revision: without a readback we cannot know which leaves
     // its completed chunks repaired. Keep raw bounds so repeated interruption
     // never grows the sampling halo. Collapse only when the fixed arena fills.
-    let owedRegions = [...this.unfinishedDirtyRegions, ...publication.dirtyRegions];
+    let owedRegions: OwedDirtyRegion[] = [...this.unfinishedDirtyRegions,
+      ...publication.dirtyRegions.map(region => this.pageFieldMoved ? { ...region, pageReach: true } : region)];
     if (owedRegions.length > this.options.dirtyRegionCapacity) owedRegions = [{
       minimum: [0, 1, 2].map(a => Math.min(...owedRegions.map(r => r.minimum[a]!))) as unknown as SparseSceneVector3,
       maximum: [0, 1, 2].map(a => Math.max(...owedRegions.map(r => r.maximum[a]!))) as unknown as SparseSceneVector3,
+      ...(owedRegions.some(r => r.pageReach) ? { pageReach: true } : {}),
     }];
-    const dirtyRegions=owedRegions.map(samplingBounds).map(region=>pageReach===0||region.identityOnly ? region : ({
+    const dirtyRegions=owedRegions.map(samplingBounds).map(region=>pageReach===0||region.identityOnly||!region.pageReach ? region : ({
       minimum:region.minimum.map(v=>v-pageReach) as unknown as SparseSceneVector3,
       maximum:region.maximum.map(v=>v+pageReach) as unknown as SparseSceneVector3,
     }));
@@ -4320,6 +4342,7 @@ export class SparseSceneProxyVoxelizer {
     this.primitiveCount = publication.primitives.length;
     this.sceneRevision = publication.revision;
     this.unfinishedDirtyRegions = owedRegions;
+    this.pageFieldMoved = false;
     this.pending = true;
   }
 
