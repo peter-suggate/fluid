@@ -11,7 +11,7 @@ import { gunzipSync } from "node:zlib";
 import { decodeMeshVolume } from "./imported-assets/mesh-volume";
 import type { CameraState, Quaternion, RigidBodyDescription, Vec3 } from "./model";
 import { cameraBasis, cameraPosition } from "./math";
-import { viewportRayForPixel, VIEW_UNIFORM_BYTES, VIEW_UNIFORM_FLOATS } from "./webgpu-camera";
+import { cameraTanHalfFov, viewportRayForPixel, VIEW_UNIFORM_BYTES, VIEW_UNIFORM_FLOATS } from "./webgpu-camera";
 import { RigidCutRenderAtlas, SAMPLED_VOLUME_RENDER_TAG } from "./rigid-cut-render";
 import { packSampledRasterTables, SAMPLED_RASTER_HEADER_TEXELS } from "./sampled-body-gpu";
 import { registerSampledBodyGeometry, SampledBodyGeometry, sampledBodySlot, type SampledBodySpec } from "./sampled-body";
@@ -63,41 +63,51 @@ test("sampled raster tables: the header names the geometry's box, bricks and nod
   assert.equal(data[4 * nodes + 729 * b.index[first]! + 100], Math.fround(b.nodes[b.index[first]!]![100]!));
 });
 
+/**
+ * The moving-rigid raster (svoRigidRasterShader) of one sampled body into a square target (96 pixels by default): `render`
+ * draws the body for a camera and returns each pixel's ray distance (0 for none). The caller destroys it.
+ */
+async function sampledRaster(device: GPUDevice, g: SampledBodyGeometry, size = 96) {
+  const width = size, height = size;
+  const uniform = device.createBuffer({ size: VIEW_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const bodies = device.createBuffer({ size: 64 * GPU_RIGID_BODY_CAPACITY, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const motion = device.createBuffer({ size: SVO_DRY_RIGID_MOTION_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM });
+  const atlas = new RigidCutRenderAtlas(device);
+  const textures = (["rgba32uint", "rgba16uint", "rg32uint"] as const).map(format => device.createTexture({ size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));
+  const depth = device.createTexture({ size: [width, height], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  const read = device.createBuffer({ size: width * height * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const module = device.createShaderModule({ code: svoRigidRasterShader }), layout = device.createBindGroupLayout({ entries: svoRigidRasterInputBindGroupLayoutEntries() });
+  const pipeline = await device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint: "rigidRasterVertex" },
+      fragment: { module, entryPoint: "rigidRasterFragment", targets: [{ format: "rgba32uint" }, { format: "rgba16uint" }, { format: "rg32uint" }] },
+      primitive: { topology: "triangle-list", cullMode: "none" }, depthStencil: { format: "depth32float", depthCompare: "greater", depthWriteEnabled: true } });
+  const render = async (b: RigidBodyDescription, camera: CameraState): Promise<Float32Array> => {
+    const basis = cameraBasis(camera), view = new Float32Array(VIEW_UNIFORM_FLOATS);
+    view.set([width, height, 0, 0, basis.position.x, basis.position.y, basis.position.z, cameraTanHalfFov(camera), camera.target_m.x, camera.target_m.y, camera.target_m.z, 1]); view[18] = 1;
+    view.set([basis.right.x, basis.right.y, basis.right.z, 0], 104); device.queue.writeBuffer(uniform, 0, view);
+    const half = g.renderHalfExtent_m, q = b.orientation;
+    device.queue.writeBuffer(bodies, 0, new Float32Array([b.position_m.x, b.position_m.y, b.position_m.z, g.boundingRadius_m, ...half, SAMPLED_VOLUME_RENDER_TAG, q.w, q.x, q.y, q.z, .36, .24, .14, 0]));
+    atlas.setBodies([b]);
+    // The atlas view is bound per render: a geometry registered after the atlas was made remakes its texture.
+    const group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: bodies } }, { binding: 14, resource: { buffer: motion } }, { binding: 15, resource: atlas.view }] });
+    const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass({
+        colorAttachments: textures.map(texture => ({ view: texture.createView(), clearValue: [0, 0, 0, 0], loadOp: "clear" as const, storeOp: "store" as const })),
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: "clear", depthStoreOp: "store" } });
+    pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.draw(36, 1); pass.end();
+    encoder.copyTextureToBuffer({ texture: textures[2]! }, { buffer: read, bytesPerRow: width * 8 }, [width, height]); device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const values = new Float32Array(read.getMappedRange().slice(0)); read.unmap();
+    return Float32Array.from({ length: width * height }, (_, i) => values[2 * i]!);
+  };
+  const destroy = () => { if (read.mapState === "mapped") read.unmap(); read.destroy(); for (const t of textures) t.destroy(); depth.destroy(); atlas.destroy(); uniform.destroy(); bodies.destroy(); motion.destroy(); };
+  return { render, destroy, width, height };
+}
+
 test("the galleon rasters the same nearest visible surface as its picking oracle; a cut opens both and leaves every other pixel bit-identical", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
   const g = galleon();
   const { withUniformDevice } = await import("../../tests/helpers/uniform-geometric");
   await withUniformDevice("sampled body raster", async device => {
-    const width = 96, height = 96;
-    const uniform = device.createBuffer({ size: VIEW_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const bodies = device.createBuffer({ size: 64 * GPU_RIGID_BODY_CAPACITY, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const motion = device.createBuffer({ size: SVO_DRY_RIGID_MOTION_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM });
-    const atlas = new RigidCutRenderAtlas(device);
-    const textures = (["rgba32uint", "rgba16uint", "rg32uint"] as const).map(format => device.createTexture({ size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));
-    const depth = device.createTexture({ size: [width, height], format: "depth32float", usage: GPUTextureUsage.RENDER_ATTACHMENT });
-    const read = device.createBuffer({ size: width * height * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const { render, destroy, width, height } = await sampledRaster(device, g);
     try {
-      const module = device.createShaderModule({ code: svoRigidRasterShader }), layout = device.createBindGroupLayout({ entries: svoRigidRasterInputBindGroupLayoutEntries() });
-      const pipeline = await device.createRenderPipelineAsync({ layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }), vertex: { module, entryPoint: "rigidRasterVertex" },
-        fragment: { module, entryPoint: "rigidRasterFragment", targets: [{ format: "rgba32uint" }, { format: "rgba16uint" }, { format: "rg32uint" }] },
-        primitive: { topology: "triangle-list", cullMode: "none" }, depthStencil: { format: "depth32float", depthCompare: "greater", depthWriteEnabled: true } });
-      const render = async (b: RigidBodyDescription, camera: CameraState): Promise<Float32Array> => {
-        const basis = cameraBasis(camera), view = new Float32Array(VIEW_UNIFORM_FLOATS);
-        view.set([width, height, 0, 0, basis.position.x, basis.position.y, basis.position.z, camera.tanHalfFov ?? .4, camera.target_m.x, camera.target_m.y, camera.target_m.z, 1]); view[18] = 1;
-        view.set([basis.right.x, basis.right.y, basis.right.z, 0], 104); device.queue.writeBuffer(uniform, 0, view);
-        const half = g.renderHalfExtent_m, q = b.orientation;
-        device.queue.writeBuffer(bodies, 0, new Float32Array([b.position_m.x, b.position_m.y, b.position_m.z, g.boundingRadius_m, ...half, SAMPLED_VOLUME_RENDER_TAG, q.w, q.x, q.y, q.z, .36, .24, .14, 0]));
-        atlas.setBodies([b]);
-        // The atlas view is bound per render: a geometry registered after the atlas was made remakes its texture.
-        const group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: bodies } }, { binding: 14, resource: { buffer: motion } }, { binding: 15, resource: atlas.view }] });
-        const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass({
-          colorAttachments: textures.map(texture => ({ view: texture.createView(), clearValue: [0, 0, 0, 0], loadOp: "clear" as const, storeOp: "store" as const })),
-          depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: "clear", depthStoreOp: "store" } });
-        pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.draw(36, 1); pass.end();
-        encoder.copyTextureToBuffer({ texture: textures[2]! }, { buffer: read, bytesPerRow: width * 8 }, [width, height]); device.queue.submit([encoder.finish()]);
-        await read.mapAsync(GPUMapMode.READ);
-        const values = new Float32Array(read.getMappedRange().slice(0)); read.unmap();
-        return Float32Array.from({ length: width * height }, (_, i) => values[2 * i]!);
-      };
       // Parity: the whole ship from a raised three-quarter view, yawed a quarter turn (Broadside's pose) and moved.
       const yaw = { w: Math.cos(Math.PI / 4), x: 0, y: Math.sin(Math.PI / 4), z: 0 };
       const posed = body({ x: .3, y: 1.2, z: -.2 }, yaw, []);
@@ -137,6 +147,38 @@ test("the galleon rasters the same nearest visible surface as its picking oracle
       assert.equal(changedOutside, 0, "a cut changes only pixels whose rays enter it");
       assert.ok(carved > 20 && untouched > 1000, `${carved} carved, ${untouched} untouched`);
       assert.ok(cutDisagree <= Math.max(2, 0.02 * cutRays), `${cutDisagree} of ${cutRays} cut rays disagree with the oracle`);
-    } finally { if (read.mapState === "mapped") read.unmap(); read.destroy(); for (const t of textures) t.destroy(); depth.destroy(); atlas.destroy(); uniform.destroy(); bodies.destroy(); motion.destroy(); }
+    } finally { destroy(); }
+  });
+});
+
+const DUCK: SampledBodySpec = { asset: "brook-rubber-duck", scale: 1, shell_m: 0.05 };
+test("a small sampled body seen from 12 m rasters its oracle's surface: the empty-brick step survives f32 at camera distance", { skip: !process.env.WEBGPU_NODE_MODULE }, async () => {
+  // The duck's cell is 1.4 mm, so a thousandth-cell step past a brick face (1.4e-7 m) is below one f32 ulp of t at
+  // 12 m: before the step was floored at two ulps of t, most rays through its box stalled on a face to the step cap
+  // and reported a miss.
+  const g = registerSampledBodyGeometry(new SampledBodyGeometry(DUCK,
+    decodeMeshVolume(gunzipSync(readFileSync(new URL("../../public/assets/duck-net/brook-rubber-duck.fvx.gz", import.meta.url))), false)));
+  const { withUniformDevice } = await import("../../tests/helpers/uniform-geometric");
+  await withUniformDevice("sampled body raster far", async device => {
+    const { render, destroy, width, height } = await sampledRaster(device, g, 256);
+    try {
+      const yaw = { w: Math.cos(.4), x: 0, y: Math.sin(.4), z: 0 };
+      const duck: RigidBodyDescription = { id: "duck", name: "Duck", shape: "sampled-volume", sampledVolume: DUCK, motion: "dynamic", dimensions_m: { x: .1, y: .1, z: .1 },
+        density_kg_m3: 300, position_m: { x: 2.5, y: .4, z: -1.5 }, orientation: yaw, linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 },
+        restitution: 0, friction: .3, cuts: [] };
+      const far: CameraState = { azimuth_rad: .7, elevation_rad: .5, roll_rad: 0, distance_m: 12, target_m: duck.position_m, tanHalfFov: .02 };
+      const image = await render(duck, far);
+      let hits = 0, misses = 0, disagree = 0, rasterOnly = 0, oracleOnly = 0, depth = 0, worst = 0;
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const ray = viewportRayForPixel(far, x, y, width, height), actual = image[x + width * y]!;
+        const expected = g.raycastWorld(duck.position_m, yaw, ray.origin, ray.direction, 100);
+        if (!!expected !== actual > 0) { disagree++; if (expected) oracleOnly++; else rasterOnly++; continue; }
+        if (!expected) { misses++; continue; }
+        hits++; const e = Math.abs(actual - expected.t) / expected.t; worst = Math.max(worst, e); if (e > 1e-5) { disagree++; depth++; }
+      }
+      assert.ok(hits > 800 && misses > 1500, `${hits} hits ${misses} misses`);
+      // Before the floor, a fifth of the duck's pixels stalled to a miss (218 of 1103); now none do.
+      assert.ok(disagree <= 0.01 * hits, `${disagree} pixels disagree with the oracle against ${hits} hits (${oracleOnly} oracle-only, ${rasterOnly} raster-only, ${depth} depth; worst ${worst.toExponential(2)})`);
+    } finally { destroy(); }
   });
 });

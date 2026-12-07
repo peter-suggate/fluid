@@ -275,7 +275,10 @@ fn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRa
   if(here.slot<0.0){
    var leave=1e30;
    for(var a=0u;a<3u;a++){if(abs(d[a])>=1e-15){leave=min(leave,(lo[a]+(f32(here.brick[a])+select(0.0,1.0,d[a]>0.0))*B-o[a])/d[a]);}}
-   next=max(leave,t+here.skip)+1e-4*E;
+   // The step past the brick face is at least two f32 ulps of t: at camera distances (a few metres) a thousandth-cell
+   // nudge rounds away, and a face that rounding puts behind the point would then hold the march until its step cap
+   // (a capped march reports a miss, even when the body is there).
+   next=max(leave,t+here.skip)+max(1e-4*E,2.4e-7*abs(t));
   }else{next=t+max(0.8*here.distance,v.floorStep);}
   next=min(t1,next);
   let ahead=sampledRasterProbe(v,o+d*next);

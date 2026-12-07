@@ -1409,7 +1409,8 @@ One pipelined run each, `AHEAD_AB=30`:
 | Duck Net 3, `duck` (600, 960x540) | 48.18 / 49.49 | 48.62 / 51.81 | -0.44 / -2.32 | 2.3 start, **27.1 end: contended** |
 
 Canal 2 and Dam gain about half a millisecond on the p50 and nothing on the mean. The Duck Net run was contended by
-its end, so it is being rerun in a quiet window before this lands. `ahead/ab-{l2,dam,duck}`.
+its end, so it was rerun (`ahead/ab-duck2`, load 3.1 start, 3.3 end, GPU guard 7-9% busy): off 44.48 / 45.65, ahead 43.43 /
+44.47, saved **1.04 / 1.18**. `ahead/ab-{l2,dam,duck}`. Landed in 015300ce3.
 
 ### Water optical composite priced on Duck Net (coordinator's request; g-head25, contended)
 
@@ -1455,6 +1456,48 @@ cost (10.2 ms); sampled bodies trigger 8.1 ms of it, and clipping recovers 2.5. 
 more than 64 bricks answer "march" without reading any. The next candidate, `walkband`, tests the clipped segment in
 pieces no longer than a brick (a padded box each), so that fallback goes. `showband` paints the pixels that still
 march. Dam's composite is 1.8 ms; its trace is Bub (closed form) and the contact refine, about 1.4 ms.
+
+Third round (`comp/probe3-{duck,dam}-h25`, lightly contended, same 40 pairs). Both candidates are exact by image
+(0 differing pixels on both scenes), but the gain did not repeat: Duck Net `clipband` 0.69, `walkband` 0.63 (control
+`same` -0.80); Dam `clipband` 0.31, `walkband` -0.17. The `showband` images say why the march does not shrink with
+them: with `walkband`, only the pixels at the ducks and the pole edges still march (a few percent of the screen), yet
+`showband,walkband` (those pixels return red, so the march leaves the camera path) saves 7.0 ms on Duck Net and
+`showband` 3.4 on Dam. So the cost follows the march's presence in the shader, not the pixels that run it: the
+suspect is register pressure (occupancy) from the inlined march. `deadmarch` / `deadrefine` keep the code compiled
+behind a runtime-false uniform gate to test that (`comp/probe4-*`).
+
+Fourth round (`comp/probe4-*`): not register pressure. On Duck Net `deadmarch` saves 7.8 ms, the same as removing the
+march (`nocammarch` 7.8), so the cost is the march running, on the few pixels that reach it. (Dam's probe4 numbers were
+contended; ignore them.) `showsteps` / `showcap` / `showstall` (`comp/probe6-*`, `probe7-*`) then showed those pixels
+hitting the sampled march's 2048-step cap on the empty-brick path, with a step that did not advance t.
+
+**Cause:** the empty-brick step in `sampledRasterMarch` jumps to the brick's far face plus a nudge of `1e-4*E`.
+That is 1.4e-7 m for the duck's 1.4 mm cell, which is below one f32 ulp of t at a camera distance of 6 m or more. When
+rounding leaves the face behind the point, the march sits on it until the cap and reports a miss, even where the body
+is there. A JS f32 port of the march (scratchpad `march/duck.mts`) capped 54–59% of the rays through the duck box at
+6–12 m. With the nudge floored at two ulps of t (`max(1e-4*E, 2.4e-7*abs(t))`) none capped.
+
+**Fix (landed with this note):** that floor, in `lib/core/rigid-cut-render.ts`. The march is shared, so the SVO rigid
+raster, the fluid-only rigid scene and picking all get it. It is a correctness fix, not bit-exact. Priced in
+`comp/probe8-*` as the `nudgefix` probe on the pre-fix shader (40 pairs):
+
+| Probe | Duck Net 3 | Dam |
+|---|---|---|
+| `same` (control) | 0.91 | -0.06 |
+| `nudgefix` | **5.03** | -0.04 |
+| `nudgefix,clipband` | 5.96 | |
+| `nocammarch` (all of the march) | 8.40 | 1.89 |
+
+Images: Dam is unchanged (0 differing pixels). Duck Net changes 691 pixels: the speckle on partly submerged ducks, where
+stalled rays dropped through the duck to the water behind it, is gone. Regression:
+`sampled-body-raster.test.ts` rasters the duck from 12 m at 256x256 against `raycastWorld`. Before the fix 218 of its
+1103 pixels were missing; now all agree.
+
+The test helper now writes `cameraTanHalfFov(camera)`, the clamped aperture `viewportRayForPixel` uses, so the raster
+and its oracle frame the same view.
+
+What is left: `clipband` is exact and worth about 0.9 ms more on Duck Net after the fix. It needs its own image check
+before landing.
 
 ## Dam Keeper scripted throws (parked)
 

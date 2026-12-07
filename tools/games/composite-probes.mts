@@ -60,6 +60,25 @@ export const COMPOSITE_PROBES: Record<string, { what: string; subs: Sub[] }> = {
       to: " for(var z=low.z;z<=high.z;z++){for(var y=low.y;y<=high.y;y++){for(var x=low.x;x<=high.x;x++){if(sampledRasterBrick(v,vec3i(x,y,z)).x>=0.0){return true;}}}}}" }] },
   showband: { what: "diagnostic image: paints red every pixel whose band test answers 'march'", subs: [
     { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{return vec4f(1.0,0.0,0.0,1.0);}" }] },
+  deadmarch: { what: "diagnostic: the camera-ray march stays compiled but never runs (a runtime-false uniform gate): separates its presence (registers) from its execution", subs: [
+    { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{if(u.viewport.x<1e30){rigidFront=RigidHit(5e19,vec3f(0,1,0));}else{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}}" }] },
+  deadrefine: { what: "diagnostic: the contact refine stays compiled but never runs (runtime-false uniform gate)", subs: [
+    { from: "let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){", to: "var contact=ContactSurface();if(u.viewport.x>1e30){contact=refineContactSurface(ro,rd,frontDepth,cellSize);}if(contact.valid){" }] },
+  showsteps: { what: "diagnostic image: camera-march pixels painted by their total sampled-march steps (red > 32, green > 256, blue > 1024; black: marched, 32 or fewer)", subs: [
+    { from: "fn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRasterSpan{", to: "var<private> probeSteps:u32;\nfn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRasterSpan{" },
+    { from: " for(var iteration=0u;iteration<SAMPLED_RASTER_MAX_STEPS&&t<t1;iteration++){\n  var next=0.0;", to: " for(var iteration=0u;iteration<SAMPLED_RASTER_MAX_STEPS&&t<t1;iteration++){\n  probeSteps+=1u;var next=0.0;" },
+    { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{probeSteps=0u;rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);return vec4f(select(0.0,1.0,probeSteps>32u),select(0.0,1.0,probeSteps>256u),select(0.0,1.0,probeSteps>1024u),1.0);}" }] },
+  showcap: { what: "diagnostic image: camera-march pixels where a sampled march reached its step cap (red), took over 2048 steps in all (green), or ran over 4 sampled marches past the box clip (blue)", subs: [
+    { from: "fn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRasterSpan{", to: "var<private> probeSteps:u32;var<private> probeCapped:u32;var<private> probeMarches:u32;\nfn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRasterSpan{" },
+    { from: " var t=t0;var here=sampledRasterProbe(v,o+d*t);\n", to: " probeMarches+=1u;var t=t0;var here=sampledRasterProbe(v,o+d*t);\n" },
+    { from: " for(var iteration=0u;iteration<SAMPLED_RASTER_MAX_STEPS&&t<t1;iteration++){\n  var next=0.0;", to: " for(var iteration=0u;iteration<SAMPLED_RASTER_MAX_STEPS&&t<t1;iteration++){\n  probeSteps+=1u;if(iteration+1u==SAMPLED_RASTER_MAX_STEPS){probeCapped=1u;}var next=0.0;" },
+    { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{probeSteps=0u;probeCapped=0u;probeMarches=0u;rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);return vec4f(f32(probeCapped),select(0.0,1.0,probeSteps>2048u),select(0.0,1.0,probeMarches>4u),1.0);}" }] },
+  showstall: { what: "diagnostic image: for camera-march pixels with a capped sampled march, which step kind it ended in: red a step that did not advance t, green the empty-brick path, blue the occupied path", subs: [
+    { from: "fn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRasterSpan{", to: "var<private> probeFlags:vec3f;\nfn sampledRasterMarch(v:SampledVolumeRaster,o:vec3f,d:vec3f,maxT:f32)->SampledRasterSpan{" },
+    { from: "  next=min(t1,next);\n  let ahead=sampledRasterProbe(v,o+d*next);", to: "  next=min(t1,next);\n  if(iteration+1u==SAMPLED_RASTER_MAX_STEPS){probeFlags=vec3f(select(0.0,1.0,next<=t),select(0.0,1.0,here.slot<0.0),select(0.0,1.0,here.slot>=0.0));}\n  let ahead=sampledRasterProbe(v,o+d*next);" },
+    { from: "{rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);}", to: "{probeFlags=vec3f(0.0);rigidFront=nearestRigidBefore(ro,rd,frontDepth+contactBand);return vec4f(probeFlags,1.0);}" }] },
+  nudgefix: { what: "the sampled march's empty-brick step at least two f32 ulps of t (the fix in rigid-cut-render.ts), applied to a shader without it; a probe on one with it fails to match", subs: [
+    { from: "next=max(leave,t+here.skip)+1e-4*E;", to: "next=max(leave,t+here.skip)+max(1e-4*E,2.4e-7*abs(t));" }] },
   norefine: { what: "no contact refine after a band hit", subs: [
     { from: "let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(contact.valid){", to: "let contact=refineContactSurface(ro,rd,frontDepth,cellSize);if(false&&contact.valid){" }] },
 };
