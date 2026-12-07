@@ -66,25 +66,48 @@ fn dmcFit(base:vec3f,cell:vec3f,dirty:u32,count:u32)->DmcFit{
 
 export const svoDualMarchingCubesFitWGSL = createDmcFitWGSL(false);
 
-/** A 4³-cell workgroup shares the 9³ half-cell sample lattice. 11,664 bytes
- * of workgroup storage replace 1,728 independent sample/gradient evaluations
- * with 729. Final fitted-point gradients still evaluate the original field.
+/** A 4³-cell workgroup shares the 9³ half-cell sample lattice: 729 sample and
+ * gradient evaluations in place of 1,728. Final fitted-point gradients still
+ * evaluate the original field.
+ *
+ * A sample is held as four halves, its gradient and value in cell units:
+ * 5,832 bytes of workgroup storage, not 11,664 as f32. The cache is most of
+ * the rebuild's workgroup memory, and that memory is what limits how many of
+ * its workgroups a core holds; the kernel waits on long chains of loads, so
+ * residency is its speed. A half's 11-bit mantissa moves a fitted point by
+ * about the 1/256-cell step it is rounded to: after Canal Digger's dig loop
+ * 151 of the 750 triangle vertices move, by at most two of those steps (1.2
+ * along the surface normal), and no vertex normal changes.
  */
 export const svoDualMarchingCubesCachedFitWGSL = /* wgsl */ `
-var<workgroup> dmcSamples:array<vec4f,729>;
+var<workgroup> dmcSamples:array<vec2u,729>;
 var<private> dmcLocal:vec3u;
 var<private> dmcCached:bool;
 ${createDmcFitWGSL(true)}
 fn dmcSample(base:vec3f,cell:vec3f,dirty:u32,count:u32,i:u32)->vec4f{
-  if(dmcCached){let q=dmcLocal*2u+vec3u(i%3u,(i/3u)%3u,i/9u);return dmcSamples[q.x+9u*q.y+81u*q.z];}
+  if(dmcCached){
+    let q=dmcLocal*2u+vec3u(i%3u,(i/3u)%3u,i/9u);let s=dmcSamples[q.x+9u*q.y+81u*q.z];
+    let unit=max(cell.x,max(cell.y,cell.z));let low=unpack2x16float(s.x);let high=unpack2x16float(s.y);
+    return vec4f(vec3f(low,high.x)*unit/cell,high.y*unit);
+  }
   return dmcProbe(base+vec3f(f32(i%3u),f32((i/3u)%3u),f32(i/9u))*.5*cell,cell,dirty,count);
+}
+// Gradient and value in cell units, as halves. Both are clamped into the
+// half's finite range; a sentinel value is stored as infinity, so the fit
+// still skips it.
+fn dmcPackSample(sample:vec4f,cell:vec3f)->vec2u{
+  let unit=max(cell.x,max(cell.y,cell.z));
+  let g=clamp(sample.xyz*cell/unit,vec3f(-6e4),vec3f(6e4));let f=sample.w/unit;
+  var high=pack2x16float(vec2f(g.z,clamp(f,-6e4,6e4)));
+  if(abs(f)>1e12){high=(high&0xffffu)|0x7c000000u;}
+  return vec2u(pack2x16float(g.xy),high);
 }
 // All 64 lanes must call this, including inactive tail workgroups. The barrier
 // is unconditional; callers may return for out-of-range cells afterwards.
 fn dmcCacheSamples(base:vec3f,cell:vec3f,dirty:u32,count:u32,lane:u32,enabled:bool){
   dmcCached=enabled;dmcLocal=vec3u(lane%4u,(lane/4u)%4u,lane/16u);
   if(enabled){for(var i=lane;i<729u;i+=64u){
-    dmcSamples[i]=dmcProbe(base+vec3f(f32(i%9u),f32((i/9u)%9u),f32(i/81u))*.5*cell,cell,dirty,count);
+    dmcSamples[i]=dmcPackSample(dmcProbe(base+vec3f(f32(i%9u),f32((i/9u)%9u),f32(i/81u))*.5*cell,cell,dirty,count),cell);
   }}
   workgroupBarrier();
 }
