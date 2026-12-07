@@ -13,7 +13,7 @@ import type { SceneDescription, Vec3 } from "../../core/model";
 import { sceneLatticeDimensions, solidVoxelShellForScene } from "../../core/scene-lattice";
 import { solidVoxelPatchesKey, type SolidWorldCoordinate, type SolidWorldVoxelPatch } from "../../core/solid-world";
 import { VOXEL_MATERIAL_IDS } from "../../core/voxel-scene";
-import type { EntityRecord } from "../../interaction/contracts";
+import type { EntityRecord, JsonObject } from "../../interaction/contracts";
 import { gameDocument, gameEntity, gameKitBundle, roundKind } from "../kit";
 import { duckNetBehaviors } from "./plugins";
 import { NET_CONTROLS, netKind, poleKind } from "./net";
@@ -33,7 +33,7 @@ interface Markers {
   readonly creek: { readonly bed: number; readonly water: number; readonly bank: number; readonly pool: number; readonly falls_x: number; readonly halfWidth: number };
   readonly falls: Box;
   readonly basket: Box;
-  readonly spring: { readonly center: Triple; readonly radius: number; readonly velocity: Triple };
+  readonly spring: { readonly center: Triple; readonly radius: number };
   readonly net: { readonly minX: number; readonly maxX: number; readonly minZ: number; readonly maxZ: number; readonly home: readonly [number, number]; readonly waterY: number; readonly dipY: number; readonly carryY: number };
   readonly ducks: readonly { readonly id: string; readonly p: Triple; readonly yaw: number }[];
 }
@@ -62,23 +62,34 @@ export const NET = { length_m: 0.45, width_m: 0.5, spread_m: 0.4, columns: 14, r
 /** A rock duck: the same duck in stone (it sinks, rolls along the bed and weighs the net down). */
 export const ROCK_DUCK_DENSITY = 2400;
 
-/** Per level: what the card says, how long it runs, and how many ducks win it. */
-const ROUNDS: Record<DuckNetLevel, { title: string; intro: string; durationS: number; target: number; next: string }> = {
-  1: { title: "Duck Net 1 · Rubber duck race", durationS: 45, target: 3, next: duckNetSceneId(2),
+/**
+ * Per level: what the card says, how long it runs, how many ducks win it, and its pace.
+ * - `spring_L_s`: the spring's flux, welling up through its disc in the bed (scene.fluid.inflow). The creek leaves over
+ *   the weir as a surface layer on a dead pool below the crest, so the ducks ride at about Q / (b head), which goes as
+ *   Q^(1/3) (progress-lane-n.md, 2026-12-08). Its volume over the round is what the plunge pool rises by.
+ * - `release`: the rubber ducks wait on the bank and are tossed into the spring in id order, the first at `first_s` and
+ *   then one every `interval_s` (duck.ts `release_s`): the round's pacing knob (the rock ducks lie in the creek). Each crosses the net's reach in about
+ *   5-10 s, so the interval keeps about two in reach at once on level 1.
+ */
+export const DUCK_NET_ROUNDS: Record<DuckNetLevel, { title: string; intro: string; durationS: number; target: number; next: string;
+  spring_L_s: number; release: { first_s: number; interval_s: number } }> = {
+  1: { title: "Duck Net 1 · Rubber duck race", durationS: 45, target: 3, next: duckNetSceneId(2), spring_L_s: 1.2, release: { first_s: 2, interval_s: 6 },
     intro: "The rubber ducks are racing for the waterfall! Hold the left button (or Space) to dip the net under a duck, let go to lift it, carry it over the basket on the bank and hold the right button (or Shift) to tip it in. Save 3 ducks." },
-  2: { title: "Duck Net 2 · Rocks in the stream", durationS: 55, target: 4, next: duckNetSceneId(3),
+  2: { title: "Duck Net 2 · Rocks in the stream", durationS: 55, target: 4, next: duckNetSceneId(3), spring_L_s: 1.8, release: { first_s: 2, interval_s: 5 },
     intro: "Some of the ducks are stone. They sink, they drag the net down, and the basket does not want them (they cost points). A boulder splits the stream. Save 4 rubber ducks." },
-  3: { title: "Duck Net 3 · Spring flood", durationS: 60, target: 5, next: "",
+  3: { title: "Duck Net 3 · Spring flood", durationS: 60, target: 5, next: "", spring_L_s: 2.6, release: { first_s: 2, interval_s: 4 },
     intro: "The spring is running fast and two boulders churn the creek. Turn the net with A and D to catch the ducks as they swing past. Save 5 rubber ducks before too many go over the falls." },
 };
-/** Brick pools, authored from played rounds (2026-12-06, docs/plans/games/progress-lane-n.md): f, c and particles are the
- * round's H.PEAK_* plus 25% (peaks f 221 / 224 / 232, c 16, particles 19471 / 24045 / 24230 on levels 1-3); b keeps 4
- * (no BULK16 record); k is not a run peak but the scene's static cut bricks + 64 (461 / 461 / 462, brickSceneSetup's
- * rule), so a live edit fits every brick the terrain voxels cut. t defaults to 2 f. No runtime growth. */
+/** Brick pools, authored from played rounds (docs/plans/games/progress-lane-n.md): f and c from 2026-12-06's rounds, the
+ * round's H.PEAK_* plus 25% (peaks f 221 / 224 / 232, c 16); particles from the bed spring and the staggered release
+ * (2026-12-08: 12 drift and hunt rounds, the hunts played to scene.duration_s), the worst peak plus 25% (peaks 24826 /
+ * 26130 / 29464 on levels 1-3; the spring's water keeps arriving until the round's end, so a round's peak is late). b
+ * keeps 4 (no BULK16 record); k is not a run peak but the scene's static cut bricks + 64 (461 / 461 / 462,
+ * brickSceneSetup's rule), so a live edit fits every brick the terrain voxels cut. t defaults to 2 f. No runtime growth. */
 const DUCK_NET_POOLS: Record<DuckNetLevel, NonNullable<SceneDescription["fluid"]["brickPools"]>> = {
-  1: { f: 277, c: 20, b: 4, k: 525, particles: 24339 },
-  2: { f: 280, c: 20, b: 4, k: 525, particles: 30057 },
-  3: { f: 290, c: 20, b: 4, k: 526, particles: 30288 },
+  1: { f: 277, c: 20, b: 4, k: 525, particles: 31033 },
+  2: { f: 280, c: 20, b: 4, k: 525, particles: 32663 },
+  3: { f: 290, c: 20, b: 4, k: 526, particles: 36830 },
 };
 
 /** Terrain fills in the scene's voxel frame (cells from the container's -x, floor, -z corner). Only fills: the cloth's
@@ -101,7 +112,7 @@ export function duckNetTerrainPatches(scene: SceneDescription, ops: readonly Ter
 export function createDuckNetScene(level: DuckNetLevel): SceneDescription {
   const authored = source.levels.find(l => l.number === level);
   if (!authored) throw new Error(`Duck Net has no level ${level}`);
-  const [x, y, z] = source.extents_m, m = authored.markers, round = ROUNDS[level];
+  const [x, y, z] = source.extents_m, m = authored.markers, round = DUCK_NET_ROUNDS[level];
   const scene = createEmptyScene({ sceneId: duckNetSceneId(level), extents_m: { x, y, z }, finestCellSize_m: source.cell_m, environment: "garden" });
   scene.duration_s = round.durationS + 10;
   scene.systems = { ...scene.systems, fluid: true };
@@ -109,9 +120,8 @@ export function createDuckNetScene(level: DuckNetLevel): SceneDescription {
   scene.numerics.fixedDt_s = scene.numerics.maxDt_s = 1 / 60;
   scene.fluid = { ...scene.fluid, initialCondition: "tank-fill", surfaceTension_N_m: 0, dynamicViscosity_Pa_s: 0,
     initialLiquidVolumes: authored.liquid.map(b => ({ shape: "box" as const, min_m: v(b.min), max_m: v(b.max) })),
-    // The spring: a jet under the surface upstream, on for the round (its volume is what the plunge pool rises by).
-    inflow: { center_m: v(m.spring.center), radius_m: m.spring.radius, length_m: 0.08, velocity_m_s: v(m.spring.velocity),
-      start_s: 0, end_s: round.durationS, ramp_s: 0.5, enabled: true },
+    // The spring: it wells up through its disc in the bed at the level's flux, on for the round.
+    inflow: duckNetSpring(m.spring, round.spring_L_s, round.durationS),
     brickPools: DUCK_NET_POOLS[level] };
   delete scene.terrain;
   // The authored terrain fills lead the patches and are published as a voxel-collision boundary (galleons' rule): the
@@ -136,20 +146,45 @@ export function createDuckNetScene(level: DuckNetLevel): SceneDescription {
     gameEntity(poleKind, "pole-right", { x: home.x, y: carry, z: home.z + NET.width_m / 2 }, {}, "Right pole"),
     gameEntity(netKind, "net", { x: home.x, y: carry + 0.1, z: home.z }, { spread: NET.spread_m, waterY: n.waterY, carryY: carry, dipY: n.dipY,
       minX: n.minX, maxX: n.maxX, minZ: n.minZ, maxZ: n.maxZ, homeX: home.x, homeZ: home.z, catchX: (n.minX + n.maxX) / 2, catchZ: 0, gravityY: scene.fluid.gravity_m_s2.y,
-      // The basket is on the +z bank: the left (-z) pole rises on a tip, so the catch rolls out over the right one.
-      tipPole: "left" }, "Net"),
+      // The basket is on the +z bank: the left (-z) pole rises on a tip and the right one drops, so the catch rolls out
+      // over the right one, into the bowl. Lifting alone would need the netting pulled taut: it drags the poles together
+      // and the catch lodges against the low pole, still in the net (2026-12-08 hunt rounds). The raised pole keeps the
+      // netting inside the container (the cloth's solid field): carryY + tipLift under its height.
+      tipPole: "left", tipLift: 0.1, tipDrop: 0.15 }, "Net"),
     duckNetBasket(level, round.target),
     gameEntity(fallsKind, "falls", centre(m.falls), { ...size(m.falls), maxLost: level === 1 ? 4 : 5 }, "Waterfall"),
   ];
-  for (const d of m.ducks) {
-    const rock = d.id.startsWith("rock");
-    const e = gameEntity(duckKind, d.id, v(d.p), rock ? { rock: true, density: ROCK_DUCK_DENSITY } : {}, rock ? "Rock duck" : "Rubber duck");
+  // The rubber ducks wait on the bank; each is tossed to land on the spring at its release (DUCK_NET_ROUNDS[level]
+  // .release), in id order. The rock ducks lie in the creek from the start.
+  const land: Vec3 = { x: m.spring.center[0], y: m.creek.water, z: DUCK_NET_LANDING_Z };
+  let queued = 0;
+  m.ducks.forEach(d => {
+    const rock = d.id.startsWith("rock"), toss = duckNetToss(v(d.p), land, scene.fluid.gravity_m_s2.y);
+    const release: JsonObject = rock ? {} : { release_s: round.release.first_s + queued++ * round.release.interval_s, tossX: toss.x, tossY: toss.y, tossZ: toss.z };
+    const e = gameEntity(duckKind, d.id, v(d.p), { ...(rock ? { rock: true, density: ROCK_DUCK_DENSITY } : {}), ...release }, rock ? "Rock duck" : "Rubber duck");
     entities.push({ ...e, transform: { ...e.transform, orientation: { w: Math.cos(d.yaw / 2), x: 0, y: Math.sin(d.yaw / 2), z: 0 } } });
-  }
+  });
   scene.interaction = gameDocument(entities, duckNetPorts);
   scene.cloth = [netClothDocument({ centre_m: [home.x, carry, home.z], length_m: NET.length_m, width_m: NET.width_m, columns: NET.columns, rows: NET.rows,
     left: "interactive:pole-left", right: "interactive:pole-right" })];
   return scene;
+}
+
+/** The spring's inflow: `flux_L_s` up through the bed's disc (|v| pi r^2 = the flux). */
+export function duckNetSpring(spring: Markers["spring"], flux_L_s: number, durationS: number): NonNullable<SceneDescription["fluid"]["inflow"]> {
+  if (!(flux_L_s > 0) || !Number.isFinite(flux_L_s)) throw new Error(`Duck Net spring flux ${flux_L_s} L/s`);
+  if (!(spring.radius > 0)) throw new Error(`Duck Net spring radius ${spring.radius} m`);
+  const up = flux_L_s / 1000 / (Math.PI * spring.radius ** 2);
+  return { center_m: v(spring.center), radius_m: spring.radius, length_m: 0.08, velocity_m_s: { x: 0, y: up, z: 0 },
+    start_s: 0, end_s: durationS, ramp_s: 0.5, enabled: true };
+}
+
+/** Where a tossed duck lands across the creek (z), and how long it flies. */
+export const DUCK_NET_LANDING_Z = -0.06, DUCK_NET_TOSS_S = 0.4;
+/** The velocity that carries a duck from `from` to `to` in DUCK_NET_TOSS_S under gravity `gravityY` (ballistic). */
+export function duckNetToss(from: Vec3, to: Vec3, gravityY: number): Vec3 {
+  const t = DUCK_NET_TOSS_S;
+  return { x: (to.x - from.x) / t, y: (to.y - from.y - 0.5 * gravityY * t * t) / t, z: (to.z - from.z) / t };
 }
 
 /** Ports by behavior type, for gameDocument: this bundle's plugins and the kit's. */

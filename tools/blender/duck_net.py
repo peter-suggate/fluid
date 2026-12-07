@@ -32,6 +32,7 @@ X0, X1, Z0, Z1 = -1.6, 1.6, -0.72, 0.72
 BED, WEIR, WATER, BANK, POOL = 0.48, 0.56, 0.60, 0.72, 0.16
 CREEK_Z = 0.28           # the creek runs along +x between z = -0.28 and 0.28
 FALLS_X = 0.72           # the weir's downstream face: the drop to the plunge pool
+SPRING_R = 0.2           # the spring's disc in the bed at the creek's head
 
 COLORS = {
     'teak': (0.20, 0.08, 0.035), 'oak': (0.42, 0.22, 0.09), 'plank': (0.55, 0.33, 0.15), 'rope': (0.55, 0.45, 0.28),
@@ -217,15 +218,23 @@ def scenery(L, rnd, basket_at):
     tree(L, 1.45, 0.62, H, 1.2, 'pine')
 
 
+# Where the rubber ducks wait for their release: a row on the -z bank by the creek's head, out of the net's reach,
+# upstream first (scene.ts tosses each into the spring at its time).
+QUEUE_Z, QUEUE_DX, QUEUE_Y = -(CREEK_Z + 0.09), 0.13, BANK + 0.05
+
+
 def ducks(L, rnd, count, rocks, x0, x1):
-    """Ducks spread along the creek, upstream first; `rocks` of them (every other from the back) are rock ducks."""
-    out = []
+    """`count` ducks, upstream first; `rocks` of them (every other from the back) are rock ducks. The rock ducks lie in
+    the creek from the start, spread from x0 to x1 (they sink to the bed); the rubber ducks wait on the bank."""
+    out, rock_at, queued = [], {1 + 2 * k for k in range(rocks)}, 0
     for i in range(count):
-        x = x0 + (x1 - x0) * i / max(1, count - 1)
-        out.append({'id': f'duck-{i + 1}', 'p': [round(x, 3), WATER + 0.03, round(rnd.uniform(-0.14, 0.14), 3)], 'yaw': round(rnd.uniform(-0.6, 0.6), 3)})
-    for k in range(rocks):
-        d = out[1 + 2 * k]
-        d['id'] = f'rock-{k + 1}'
+        z, yaw = round(rnd.uniform(-0.14, 0.14), 3), round(rnd.uniform(-0.6, 0.6), 3)
+        if i in rock_at:
+            x = x0 + (x1 - x0) * i / max(1, count - 1)
+            out.append({'id': f'rock-{len([d for d in out if d["id"].startswith("rock")]) + 1}', 'p': [round(x, 3), WATER + 0.03, z], 'yaw': yaw})
+        else:
+            out.append({'id': f'duck-{i + 1}', 'p': [round(X0 + 0.06 + QUEUE_DX * queued, 3), QUEUE_Y, QUEUE_Z], 'yaw': 0.0})
+            queued += 1
     L.markers['ducks'] = out
 
 
@@ -237,13 +246,15 @@ def level(number, rnd):
     scenery(L, rnd, basket_at)
     # The basket's sensor: inside the staves, from the grass up past the rim.
     L.markers['basket'] = {'min': [basket_at[0] - 0.11, BANK, basket_at[2] - 0.11], 'max': [basket_at[0] + 0.11, BANK + 0.22, basket_at[2] + 0.11]}
-    # The spring: a jet under the surface upstream, under the bridge.
-    # Sized so the round's inflow (radius 4 cm, the round's length) raises the plunge pool below the lip: about 0.36 m^3
-    # at most into 1.27 m^2.
-    speed = {1: 0.9, 2: 1.0, 3: 1.1}[number]
-    L.markers['spring'] = {'center': [X0 + 0.12, BED + 0.06, 0.0], 'radius': 0.04, 'velocity': [speed, 0, 0]}
-    # Where the net can go: over the creek between the bridge and the falls, and over the basket.
-    L.markers['net'] = {'minX': -0.95, 'maxX': FALLS_X - 0.25, 'minZ': -0.08, 'maxZ': basket_at[2], 'home': [-0.6, 0.0], 'waterY': WATER, 'dipY': WATER, 'carryY': BANK + 0.2}
+    # The spring: it wells up through the bed at the creek's head, under the bridge (a disc, its flux the level's in
+    # scene.ts). Not a jet: a jet under the weir's crest drives a recirculation that carries ducks back upstream.
+    L.markers['spring'] = {'center': [X0 + SPRING_R, BED + 0.04, 0.0], 'radius': SPRING_R}
+    # Where the net can go: over the creek between the bridge and the falls, and over the basket. It is carried high
+    # enough that its catch (about 0.11 below the poles) clears the bank's edge and the basket's rim (BANK + 0.12): at
+    # BANK + 0.2 the catch scraped the bank and rolled back into the creek, and a tip could not lift it over the rim
+    # (2026-12-08 hunt rounds). Not higher: a tip's raised pole (tipLift, scene.ts) must keep the netting inside the
+    # container (H), whose lattice is the cloth's solid field.
+    L.markers['net'] = {'minX': -0.95, 'maxX': FALLS_X - 0.25, 'minZ': -0.08, 'maxZ': basket_at[2], 'home': [-0.6, 0.0], 'waterY': WATER, 'dipY': WATER, 'carryY': BANK + 0.28}
     count, rocks = {1: (5, 0), 2: (7, 2), 3: (9, 3)}[number]
     ducks(L, rnd, count, rocks, X0 + 0.3, -0.45)
     return L

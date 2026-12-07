@@ -99,12 +99,14 @@ test('the terrain fills are published as a voxel-collision boundary the fluid an
   }
 });
 
-test('the ducks start afloat upstream, the basket on the bank within the net\'s reach, the falls below the lip', () => {
+test('the rubber ducks wait on the -z bank and the rock ducks lie in the creek, upstream of the net, the basket on the bank within the net\'s reach, the falls below the lip', () => {
   for (const level of DUCK_NET_LEVELS) {
     const authored = (data as unknown as { levels: { number: number; markers: any }[] }).levels.find(l => l.number === level)!.markers;
     const { creek, net, basket, falls } = authored;
     for (const d of authored.ducks) {
-      assert.ok(Math.abs(d.p[2]) < creek.halfWidth - 0.05 && d.p[0] < net.maxX && d.p[1] > creek.water, `${d.id} in the creek upstream, afloat`);
+      // Rubber ducks are tossed into the spring one at a time (release.test.ts); until then they sit on the far bank.
+      if (d.id.startsWith('rock')) assert.ok(Math.abs(d.p[2]) < creek.halfWidth - 0.05 && d.p[0] < net.maxX && d.p[1] > creek.water, `${d.id} in the creek upstream`);
+      else assert.ok(d.p[2] < -creek.halfWidth && d.p[0] < net.maxX && d.p[1] > creek.bank, `${d.id} waits on the -z bank, upstream`);
     }
     assert.ok(basket.min[1] >= creek.bank - 1e-9 && basket.min[2] > creek.halfWidth, 'the basket stands on the bank');
     const bx = (basket.min[0] + basket.max[0]) / 2, bz = (basket.min[2] + basket.max[2]) / 2;
@@ -114,7 +116,7 @@ test('the ducks start afloat upstream, the basket on the bank within the net\'s 
   }
 });
 
-test('a tip raises the tipPole, so the catch rolls out over the bank-side pole, which reaches over the basket; an unknown tipPole fails', () => {
+test('a tip raises the tipPole and drops the other, so the catch rolls out over the bank-side pole, which reaches over the basket; an unknown tipPole fails', () => {
   const tick = (config: Record<string, unknown>) => {
     const spread = config.spread as number, y = config.carryY as number, x = config.homeX as number, z = config.homeZ as number;
     const body = (entityId: string, bodyId: number, side: number) => ({ entityId, bodyId, bodyGeneration: 1,
@@ -139,10 +141,20 @@ test('a tip raises the tipPole, so the catch rolls out over the bank-side pole, 
     const centreZ = basket.z - net.spread / 2;
     assert.ok(basket.z > 0 && centreZ >= net.minZ && centreZ <= net.maxZ && basket.x >= net.minX && basket.x <= net.maxX,
       `level ${level}: the low pole reaches over the basket (centre z ${centreZ.toFixed(3)} in [${net.minZ}, ${net.maxZ}])`);
+    // The low pole drops by tipDrop, so the cloth slackens over it rather than dragging the poles together.
+    assert.ok(net.tipDrop > 0 && lifted.right < tick({ ...net, tipDrop: 0 }).right, `level ${level}: the low pole drops on a tip`);
+    // Carried, the catch (about 0.11 m under the poles) clears the bank and the basket's rim; tipped, the raised pole
+    // keeps the netting inside the container, the cloth's solid field (it fails on leaving it).
+    const scene = createDuckNetScene(level), basketE = entities.find(e => e.id === 'basket')!, rim = basketE.transform.position_m.y + (basketE.config as any).rim;
+    const bank = (data as any).levels.find((l: any) => l.number === level).markers.creek.bank;
+    assert.ok(net.carryY - 0.11 > rim + 0.03 && net.carryY - 0.11 > bank + 0.1, `level ${level}: the carried catch clears the rim (${rim.toFixed(3)}) and the bank`);
+    assert.ok(net.carryY + net.tipLift <= scene.container.height_m - 0.02, `level ${level}: a tip keeps the net inside the container`);
+    assert.ok(net.carryY - net.tipDrop > rim - 0.05, `level ${level}: the low pole stays at the rim, over the bowl`);
     const right = tick({ ...net, tipPole: 'right' });
     assert.ok(right.right > right.left, `level ${level}: tipPole right raises the right pole`);
   }
   assert.ok(netKind.schema.validate({ ...netKind.schema.defaults, tipPole: 'up' }).length > 0, 'an unknown tipPole fails validation');
+  assert.ok(netKind.schema.validate({ ...netKind.schema.defaults, tipDrop: -0.1 }).length > 0, 'a negative tipDrop fails validation');
 });
 
 test('terrain is whole-cell fills from the container corner, and anything else fails', () => {

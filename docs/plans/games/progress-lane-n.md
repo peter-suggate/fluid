@@ -864,6 +864,63 @@ probes, not landed):
   spring, or take the upwelling (no recirculation) and pace the round by releasing ducks from upstream over time,
   since a duck crosses the net's zone in about 5-10 s. Brought to the coordinator.
 
+**Bed spring and staggered release landed, and the hunt scores (2026-12-08).** The coordinator's ruling: take the bed
+upwelling (no recirculation), and pace the round by releasing ducks from upstream over time.
+- The spring: a 0.2 m disc in the bed at the creek's head (`markers.spring {center, radius}`), welling straight up at the
+  level's `spring_L_s` (`DUCK_NET_ROUNDS`: 1.2 / 1.8 / 2.6 L/s; `duckNetSpring`, which throws on a non-positive flux).
+- The release is the duck's own behaviour (`duck.ts`: `release_s`, `tossX/Y/Z`, validated ranges; unknown keys fail).
+  - The rubber ducks wait in a row on the -z bank, out of the net's reach.
+  - At `release_s` each takes one impulse m (toss - v), with m its proxy boxes' mass (`duckMass`). The toss is a 0.4 s
+    ballistic arc onto the spring (`duckNetToss`).
+  - Per level `release {first_s, interval_s}`: 2 s then every 6 / 5 / 4 s, in id order.
+  - The rock ducks lie on the bed from the start, where they lay before: tossed in, they would sink onto the spring's
+    disc.
+- Regressions (`verification/release.test.ts`, plus scenes.test.ts):
+  - the spring's pi r^2 |v|, and the nozzle's discrete aperture flow (`createInflowGridBoundary`), equal the config's
+    flux; the disc lies in the bed;
+  - the schedule (first + k interval); the bank queue is out of reach; each toss lands on the spring;
+  - the duck's runtime: no command before its release, exactly one impulse m (toss - v), none after; release 0 never
+    tosses; invalid settings fail;
+  - the tip's clearances (below).
+- Drift (`PLAN=drift`, seconds afloat in the net's x range [-0.95, 0.47]; no player):
+
+  | level | rubber ducks | time in the zone, s | most in the zone at once | lost (no player) |
+  |---|---|---|---|---|
+  | 1 | 5 | 10, 9, 7, 8, (5: cut off) | 2 | 4 by 31 s |
+  | 2 | 5 | 9, 6, then 19, 22, 17 | 3 | 5 by 43 s |
+  | 3 | 6 | 7, 10, then 34, 33, 32+, 13 | 4 | 5 by 50 s |
+
+  Level 1 meets the ruling: 5-10 s each, at most 2 in reach. On levels 2 and 3 the first ducks do too. The later ones
+  circle in the boulders' wakes (level 2's boulder at x -0.35; level 3's two), which is the levels' design (a split,
+  churning stream). If that reads as too crowded, the knob is the interval, not the physics.
+- The net's handling, fixed on the way (all lane N):
+  - Carry height: `carryY` was bank + 0.2 = 0.92. The catch rode at about 0.80, so the bowl scraped the bank's edge and
+    the duck rolled back into the creek. Now bank + 0.28 = 1.00, with the catch at about 0.89.
+  - It can't go higher: a tip's raised pole must keep the netting inside the container (1.12 m). The container's lattice
+    is the cloth's solid field, and leaving it fails the step (`net: contact failed: solidBounds`, met at carry 1.07 +
+    tipLift 0.3).
+  - The tip: `tipLift` 0.1 and the new `tipDrop` 0.15. Lifting one pole alone dragged the poles together, and the catch
+    lodged against the low pole.
+  - The hunt player now goes back to picking after a missed scoop. It also carries at 0.35 m/s (`CARRY_M_S`): swung to
+    the basket at about 1.4 m/s, the catch slid out of the trailing open end.
+- Pools: particles re-authored from 12 rounds, the hunts played to scene.duration_s: 31033 / 32663 / 36830. The
+  spring's water keeps arriving until the round's end, so the old 24339 overflowed after a round
+  (`PARTICLES (info 0x5f3a)`, 24378).
+- **Hunt scores (`PLAN=hunt`, full-length rounds with all of the above): 0 landed on every level.** Every round was lost to
+  the falls (the limit: 4 on level 1, 5 on levels 2-3).
+  - Level 1 carried a catch all the way to the drop, high and dry.
+  - The cause is the basket: Codex's race basket (`duck_net_scenery.py:829`, at HEAD) is a 0.403 m wide, 0.40 m tall
+    willow basket, placed 8.7 cm further +z than the marker. Its rim is at 1.12, the container's top. The basket entity
+    (the scoring zone) assumes a 0.26 m bowl with a 0.12 m rim.
+  - Its collision volume stops the net's low pole at z 0.41. The poles squeeze to 0.13 m apart and the net yaws about
+    35 degrees. The catch hangs at z 0.33, outside the bowl (z 0.46-0.72), and no carry can lift it over a 1.12 m rim
+    inside a 1.12 m container.
+  - The fix is the asset: a race basket about 0.26 m wide and 0.12-0.15 m tall, at the marker.
+- Earlier rounds on the way (old carry or old player; 0 landed each): level 1 lost 4 (and overflowed the particle pool
+  after the round), level 2 lost 5, level 3 lost 4.
+- The bank queue: the waiting ducks sit at x -1.54 to -0.89, z -0.37, y 0.77. The -z bank's mossy rocks (scenery
+  parts at x -1.50 and -1.05, z -0.36 to -0.39) overlap the row: ask Codex to keep that strip clear.
+
 **Open items, not fixed now unless they show up in play:**
 - HEAD's sphere clearance:
   - in the rotating-sphere ladder the cloth's least true distance to the analytic sphere is about 0.2 mm
@@ -965,8 +1022,8 @@ probes, not landed):
 2. Lane B's tear: `cut` { path_m, radius_m, document? }, a swept sphere against the live pose, reported as
    observations.cloth.cut. Measure six cuts in a tick (one re-topology a document) against 16 ms. Parked until the
    sails fit.
-3. Gameplay: 0 ducks landed in the scripted rounds (reach and tip direction), the editor's sampled-body gap, and
-   level 3's body limit.
+3. Gameplay: 0 ducks landed in the scripted rounds. The race basket (0.40 m tall, rim at the container's top) is out
+   of the net's reach: Codex's asset (2026-12-08 notes). Also the editor's sampled-body gap, and level 3's body limit.
 4. HUD and controls legend check in the app.
 5. Captures with the patched `~/code/me/fluid-scratch/detail/capture.mts` into `fluid-scratch/games/duck-net/`.
 6. Scenes request 1: the duck and pole assets through the body path (the basket landed in 45f876a9).

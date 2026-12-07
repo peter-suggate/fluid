@@ -5,7 +5,8 @@
  * carry home, tip, once every `PERIOD_S` (12 s). The plan is read from the scene's net entity, so every level plays.
  * `hunt` plays to score, as a player would: it picks the nearest reachable rubber duck, dips the net upstream of it,
  * scoops along +x (the net's open ends face x: the poles run along it), lifts, carries until the bank-side pole is
- * over the basket's bowl and tips (the scene's `tipPole` rises, so the catch rolls out over the other pole). It logs
+ * over the basket's bowl (steadily, at CARRY_M_S, default 0.35 m/s) and tips (the scene's `tipPole` rises and the other
+ * drops, so the catch rolls out over the low pole). A missed scoop goes back to picking. It logs
  * each phase change as `HUNT tick phase {...}`.
  * `drift` plays nothing and logs every duck's x, z and y once a second (`DRIFT t [[id, x, z, y], ...]`): the creek's current.
  */
@@ -42,6 +43,7 @@ function hunt(scene: any): Player {
   // The pole that stays low on a tip is the one the catch rolls over: put it over the bowl's centre.
   const low = c.tipPole === "left" ? 1 : -1, bp = basket.transform.position_m;
   const drop = { x: bp.x, z: Math.min(c.maxZ, Math.max(c.minZ, bp.z - low * half)) };
+  const carrySpeed = Number(process.env.CARRY_M_S ?? 0.35);
   const clampX = (x: number) => Math.min(c.maxX, Math.max(c.minX, x)), clampZ = (z: number) => Math.min(c.maxZ, Math.max(c.minZ, z));
   let phase = "start", since = 0, target: string | undefined, aim = { x: c.homeX, z: c.homeZ };
   const held = { dip: false, tip: false };
@@ -74,12 +76,21 @@ function hunt(scene: any): Player {
       want.dip = true; if (duckAt) aim = { x: clampX(duckAt.x + 0.04), z: clampZ(duckAt.z) };
       if ((duckAt && near(aim, 0.05)) || t > 2) go("lift", { mid, duck: duckAt });
     } else if (phase === "lift") {
-      if (t > 0.8) go("carry", { mid, duck: duckAt, caught: !!duckAt && duckAt.y > 0.66 });
+      // A miss goes straight back to picking, as a player would, rather than carrying an empty net home.
+      if (t > 0.8) { if (duckAt && duckAt.y > 0.66) go("carry", { mid, duck: duckAt }); else { go("pick", { missed: target, duck: duckAt }); target = undefined; } }
     } else if (phase === "carry") {
-      aim = drop; if ((tick - since) % 20 === 0) console.log("HUNT", tick, "carrying", JSON.stringify({ mid, duck: duckAt }));
-      if ((near(drop, 0.05) && t > 0.6) || t > 4) go("tip", { mid, duck: duckAt });
+      // Steadily, as a player carries a catch in an open-ended net: the aim walks to the drop at CARRY_M_S. Swung there
+      // in one go (about 1.4 m/s) the catch lags and slides out of the trailing end.
+      if (tick === since + 1 && mid) aim = { x: mid.x, z: mid.z };
+      const dx = drop.x - aim.x, dz = drop.z - aim.z, d = Math.hypot(dx, dz), s = Math.min(1, carrySpeed * dt / Math.max(d, 1e-9));
+      aim = { x: aim.x + s * dx, z: aim.z + s * dz };
+      if ((tick - since) % 20 === 0) console.log("HUNT", tick, "carrying", JSON.stringify({ mid, duck: duckAt }));
+      if ((near(drop, 0.05) && t > 0.6) || t > 6) go("tip", { mid, duck: duckAt });
     } else if (phase === "tip") {
-      aim = drop; want.tip = true; if (t > 1.5) { go("pick", { duck: duckAt, hud: io.view?.()?.publications?.find((p: any) => p.representation === "game.hud")?.value?.objectives }); target = undefined; }
+      // As a player would: steer so the catch itself, not the poles' middle, is over the bowl.
+      aim = duckAt && mid ? { x: clampX(mid.x + 0.5 * (bp.x - duckAt.x)), z: clampZ(mid.z + 0.5 * (bp.z - duckAt.z)) } : drop; want.tip = true;
+      if ((tick - since) % 15 === 0) console.log("HUNT", tick, "tipping", JSON.stringify({ poles, duck: duckAt }));
+      if (t > 1.5) { go("pick", { duck: duckAt, hud: io.view?.()?.publications?.find((p: any) => p.representation === "game.hud")?.value?.objectives }); target = undefined; }
     }
     const y = c.waterY;
     await io.send({ kind: "pointer", pointer: { origin_m: { x: aim.x, y: y + 1, z: aim.z }, direction: { x: 0, y: -1, z: 0 },

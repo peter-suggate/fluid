@@ -6,6 +6,10 @@
  *   holds it by the grid's proxy boxes. Its mass is `density` times the model's enclosed volume (a hollow rubber duck's
  *   mean density; solid stone for a rock duck). A rubber duck is light and rides high; a rock duck (`rock: true`) is
  *   denser than water, sinks, and weighs the net down. `length`, `height` and `width` size the editor's preview only.
+ *   Released ducks: with `release_s` > 0 the duck waits where it is placed (at rest on the bank) and, on the first
+ *   tick at or after `release_s`, is tossed: one impulse m (toss - v) gives it the velocity (`tossX`, `tossY`,
+ *   `tossZ`) that the level computed to land it at the spring (scene.ts). m is the body's own mass, its proxy boxes'
+ *   (as Box3D holds it). `release_s` 0: in play from the start, no toss.
  * - `duck.basket`: the woven basket on the bank, the scenes agent's model as a sampled-volume body that Box3D holds in
  *   place (kinematic, at rest: the GPU scene draws sampled bodies only on the moving-body path). It is not also
  *   scenery: look.ts leaves it out. The fluid, the net, Box3D (its proxy boxes), the raster, picking and cuts all
@@ -32,13 +36,14 @@ export const BASKET_BEHAVIOR = "duck.basket";
 export const FALLS_KIND = "duck.falls";
 export const FALLS_BEHAVIOR = "duck.falls";
 
-const duckRules: Record<string, SettingRule> = { length: { min: 0.01, max: 1 }, height: { min: 0.01, max: 1 }, width: { min: 0.01, max: 1 }, density: { min: 20, max: 5000 } };
-const duckSchema = gameSchema({ length: 0.09, height: 0.07, width: 0.075, density: 160, rock: false }, duckRules);
+const duckRules: Record<string, SettingRule> = { length: { min: 0.01, max: 1 }, height: { min: 0.01, max: 1 }, width: { min: 0.01, max: 1 }, density: { min: 20, max: 5000 },
+  release_s: { min: 0, max: 3600 }, tossX: { min: -20, max: 20 }, tossY: { min: -20, max: 20 }, tossZ: { min: -20, max: 20 } };
+const duckSchema = gameSchema({ length: 0.09, height: 0.07, width: 0.075, density: 160, rock: false, release_s: 0, tossX: 0, tossY: 0, tossZ: 0 }, duckRules);
 export const duckDimensions = (config: JsonObject) => ({ x: num(config, "length"), y: num(config, "height"), z: num(config, "width") });
 
 export const duckBehavior: BehaviorPlugin = {
   id: DUCK_BEHAVIOR, schema: duckSchema, editor: gameEditor("Duck", "Duck Net", 2, duckSchema, duckRules),
-  provides: ["transform"], requiresHost: [BOX3D_CAPABILITY], phases: [],
+  provides: ["transform"], requiresHost: [BOX3D_CAPABILITY], phases: [{ phase: "before-physics" }],
 };
 export const duckKind: EntityKindPlugin = {
   id: DUCK_KIND, schema: duckSchema, editor: gameEditor("Duck", "Duck Net", 2, duckSchema, duckRules),
@@ -61,6 +66,12 @@ export function sampledProxyColliders(spec: SampledBodySpec, density: number, bl
     dimensions_m: { x: 2 * box.halfExtents_m.x, y: 2 * box.halfExtents_m.y, z: 2 * box.halfExtents_m.z } }));
 }
 
+/** A duck's mass as Box3D holds it: its proxy boxes' density times volume. */
+export function duckMass(config: JsonObject): number {
+  return sampledProxyColliders(duckSpec(config), num(config, "density"), DUCK_PROXY_BLOCK)
+    .reduce((m, b) => m + (b.density_kg_m3 ?? num(config, "density")) * b.dimensions_m.x * b.dimensions_m.y * b.dimensions_m.z, 0);
+}
+
 export const duckRuntime: PhysicsBehaviorFactory = {
   type: DUCK_BEHAVIOR,
   sampledBodies: [RUBBER_DUCK, STONE_DUCK],
@@ -69,7 +80,19 @@ export const duckRuntime: PhysicsBehaviorFactory = {
     return { shape: { shape: "box", dimensions_m: duckDimensions(e.config) }, sampledVolume: spec, motion: "dynamic", density,
       friction: 0.6, restitution: 0.2, colliders: sampledProxyColliders(spec, density, DUCK_PROXY_BLOCK), cuts: [] };
   },
-  create: () => ({ tick() {}, dispose() {} }),
+  create: entity => {
+    let released = false;
+    return { tick: (_phase, ctx) => {
+      const c = ctx.behavior.config, at = num(c, "release_s");
+      if (released || at <= 0 || ctx.snapshot.time_s + 1e-9 < at) return;
+      released = true;
+      const body = ctx.snapshot.bodies.find(b => b.entityId === entity.id);
+      if (!body) throw new Error(`Duck '${entity.id}' is released at ${at} s but has no body`);
+      const m = duckMass(c), v = body.linearVelocity_m_s;
+      ctx.enqueue({ kind: "impulse", bodyId: body.bodyId, bodyGeneration: body.bodyGeneration,
+        linear_N_s: { x: m * (num(c, "tossX") - v.x), y: m * (num(c, "tossY") - v.y), z: m * (num(c, "tossZ") - v.z) }, angular_N_m_s: { x: 0, y: 0, z: 0 } });
+    }, dispose() {} };
+  },
 };
 
 const zoneRules: Record<string, SettingRule> = {
