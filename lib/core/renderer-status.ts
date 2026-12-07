@@ -11,6 +11,7 @@ export type SvoRendererFailureReason =
   | "missing-lighting-publications"
   | "pipeline-compile-failure"
   | "pipeline-compiling"
+  | "surface-mesh-building"
   | "frame-rejected";
 
 export interface EffectiveRendererStatus {
@@ -104,5 +105,28 @@ export function resolveEffectiveRendererStatus(
     state: "failed", failureReason: "frame-rejected",
     detail: conditions.contractFailure ?? "live SVO renderer declined the frame",
   });
+  if (surfaceMeshFirstBuildRunning(conditions.surfaceMesh)) {
+    const mesh = conditions.surfaceMesh!;
+    return status({ state: "pending", failureReason: "surface-mesh-building",
+      detail: mesh.buildPhase === "capacity" ? "Expanding raster mesh storage"
+        : `Building raster mesh · ${(mesh.completedBricks ?? 0).toLocaleString()} / ${mesh.totalBricks ? mesh.totalBricks.toLocaleString() : "…"} bricks` });
+  }
   return status({ state: "active" });
+}
+
+/**
+ * The raster mesh has never been drawn since its builder last started over.
+ *
+ * Until the first build completes, every frame traces the whole SVO per pixel
+ * behind the mesh (`surfaceMeshBackground`), which is the slowest way to draw
+ * the scene: hundreds of milliseconds a frame on a large world. That build is
+ * startup work, so presentation stays pending through it and play opens on the
+ * drawn mesh. Builds after the first, a whole rebuild included, keep drawing as
+ * they did. Smooth surfaces and an inside-solid camera withhold the mesh by
+ * policy, and a failed construction is reported by its own status: neither
+ * holds startup.
+ */
+export function surfaceMeshFirstBuildRunning(mesh?: Readonly<SvoSurfaceMeshStatus>): boolean {
+  if (!mesh || mesh.drawn || (mesh.wholeBuilds ?? 0) > 0 || (mesh.incrementalBuilds ?? 0) > 0) return false;
+  return mesh.state === "pending" || (mesh.state === "blocked" && mesh.fallbackReason === "publication");
 }

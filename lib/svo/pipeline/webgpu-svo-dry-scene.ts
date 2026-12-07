@@ -2155,7 +2155,10 @@ export class SparseVoxelDrySceneRenderer {
     // The first build that follows is a whole build and sizes the arena again.
     this.surfaceMeshGrowable = true;
     this.surfaceMeshBuilderIdle = false;
-    if (this.surfaceMeshStatus) this.surfaceMeshStatus = { ...this.surfaceMeshStatus, state: "pending", drawn: false, buildPhase: "extracting" };
+    // The GPU counters were zeroed with the rest of the state: until its first
+    // receipt the status must not claim builds the new builder never ran.
+    if (this.surfaceMeshStatus) this.surfaceMeshStatus = { ...this.surfaceMeshStatus, state: "pending", drawn: false, buildPhase: "extracting",
+      builds: 0, wholeBuilds: 0, incrementalBuilds: 0, lastBuildKind: undefined, completedBricks: 0, totalBricks: 0 };
   }
 
   /** Words only the host writes: maintenance layout and table capacity. */

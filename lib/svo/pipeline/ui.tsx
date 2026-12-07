@@ -57,6 +57,7 @@ const rendererFailureLabels = {
   "missing-lighting-publications": "production light/environment publications are unavailable",
   "pipeline-compile-failure": "SVO pipeline failed to compile",
   "pipeline-compiling": "SVO pipeline is compiling",
+  "surface-mesh-building": "raster mesh is building",
   "frame-rejected": "live SVO frame publication was rejected",
 } as const;
 
