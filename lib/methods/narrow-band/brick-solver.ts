@@ -88,6 +88,11 @@ export interface BrickSolverOptions {
   readonly presentBlocks?: number;
 }
 
+/** The presented cells a volume probe sums over (BrickVolumeProbe.cellBox): the presentation's, else the lattice. */
+function brickVolumeProbeFrame(setup: BrickSceneSetup) {
+  return { origin_m: setup.origin_m, h_m: setup.h_m, cells: setup.presentCells ?? setup.lattice };
+}
+
 /** Whether `scene` differs from `running` in its solid voxels alone (each other field the same object, or the same
  * content: a document store may rebuild a field it did not change). */
 export function sceneDiffersInSolidsAlone(scene: SceneDescription, running: SceneDescription): boolean {
@@ -236,7 +241,14 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     } catch (error) { details.forEach(d => d.destroy()); presentation.destroy(); engine.destroy(); rigid?.destroy(); throw error; }
     // The stage timing's closing marker, compiled before any sampled step asks for it (markersReady).
     await GPUStageTimestampRecorder.prepare(device);
+    // An interactive scene's sensors measure from its first step. Compiling their probe there held that step for the
+    // compile (~0.2-1 s on Canal Digger 1) after play had opened; built here, it is ready before the solver is.
+    let volumeProbe: BrickVolumeProbe | undefined;
+    try {
+      if (options.rigid?.interaction?.entities.length) volumeProbe = await BrickVolumeProbe.create(engine, presentation, brickVolumeProbeFrame(s));
+    } catch (error) { details.forEach(d => d.destroy()); skin?.destroy(); presentation.destroy(); engine.destroy(); rigid?.destroy(); throw error; }
     const solver = new BrickNBFlipSolver(options, engine, presentation, rigid, details, skin);
+    if (volumeProbe) solver.volumeProbe = Promise.resolve(volumeProbe);
     solver.present();
     return solver;
   }
@@ -388,7 +400,7 @@ export class BrickNBFlipSolver implements GPUSolverInstance {
     this.gateInflow(request.inflow);
     const probes = request.volumeProbes ?? [];
     const probe = probes.length ? await (this.volumeProbe ??= BrickVolumeProbe.create(this.brickEngine, this.brickPresentation,
-      { origin_m: this.options.setup.origin_m, h_m: this.options.setup.h_m, cells: this.options.setup.presentCells ?? this.options.setup.lattice })) : undefined;
+      brickVolumeProbeFrame(this.options.setup))) : undefined;
     this.externalStepPending = true;
     try {
       if (!this.advanceTo(request.time_s, request.bodies)) throw new Error(this.info.simulationFailure ? `Brick engine: ${this.info.simulationFailure.message}` : "Fluid step was not admitted");
