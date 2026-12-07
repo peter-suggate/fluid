@@ -519,7 +519,7 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
 
 - Why no scripted shot had ever hit: the guns sit 0.27 m over the sea and fired at -6 deg, so a 14 m/s shot fell
   into the sea short of about 3 m. The ships sail their lanes about 4.4 m apart.
-- Box3D sweep on the CPU (`fluid-scratch/games/broadside/aim/aim.mts`): Jackdaw abeam of Kestrel, three guns, height
+- Box3D sweep on the CPU (`tools/games/broadside/aim.mts`, rebuilt in the repo 2026-12-07): Jackdaw abeam of Kestrel, three guns, height
   of the hit over the sea (w = into the sea short):
 
   | elevation | 2.5 m | 3 m | 3.5 m | 4 m | 4.4 m | 5 m |
@@ -578,3 +578,17 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
 - The rc 78 above: the coordinator found no GPU restart, timeout or hang in the system log for the last 3 hours, put
   it down to the disk filling, and cleared GPU work again (2026-12-07). The mid-sink round is rerun once at their
   request.
+
+## 2026-12-07: lane B's tools rebuilt in the repo (fluid-scratch was lost)
+
+- The disk-full cleanup removed all of `~/code/me/fluid-scratch`, and the user confirmed it is gone. The paths
+  under `fluid-scratch/` cited above no longer exist; the figures recorded here stand.
+- Rebuilt from this session's record into `tools/games/broadside/` (see its README). Scratch now holds outputs only.
+  - `hull.mts`: hydrostatics on the CPU. It reproduces ballast factor 17.08, mass 1500 kg and freeboard 0.153 m.
+  - `aim.mts`: the Box3D elevation sweep. It reproduces the 2 deg row: 0.21 / 0.11 / 0.02 m at 3.5 / 4.4 / 5 m.
+  - `plans.mts`: none / sail / broadside plans for the shared play harness that lane G is rebuilding under
+    `tools/games/`.
+  - `round.sh` and `flood.sh`: GPU runs in a fresh `git archive` snapshot. Both stop on rc 76/77/78 and check
+    the system log with `metal-aborts.sh`, which skips the log tool's own lines; those lines echo the search text
+    and gave false hits.
+- Waiting on lane G's harness for the mid-sink played round and the regenerated pier picture.
