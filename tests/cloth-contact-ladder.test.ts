@@ -496,6 +496,32 @@ test(`ladder${metric ? ' (H_vv metric)' : ''}: a 16 x 16 sheet lands on the rota
   assert.ok(leastTrue > 0, `the cloth reaches ${leastTrue} m into the true frustum at tick ${leastTick}`);
 }));
 
+// Co-moving held-conflict regression (2026-12-07): from this state (a perturbed start of the H_vv sphere, captured the
+// tick before it halted) the next tick enters the fail-safe, whose impact zone carries cloth with the solid (bit 6,
+// w = a_v) resting on a hull edge of the sphere nearer than sepEps. The pair has no motion in the solid's frame, so its
+// predicted gap is its gap at X exactly; in f32 a_v and the body samples' x1 - x0 round apart, and an ulp below the gap
+// at X was a conflict the zone, already carried, could not resolve: the step failed as heldConflict. resolvePlane now
+// holds such a pair as it holds a world pair with no prediction. The step passes and nothing intersects.
+test('ladder (H_vv metric): the sphere steps on from a captured state with cloth carried at rest on its hull edges: no held conflict, nothing intersects', { skip: !runs('held') }, async () => withDevice(async device => {
+  const F = JSON.parse(readFileSync(new URL('./fixtures/cloth-sphere-16-hvv-held.json', import.meta.url), 'utf8'));
+  const base = hvv(bridson2002SceneDescription(bridson2002RotatingSphere({ nodesAcross: 16 }))), doc = base.cloth![0]!;
+  if (doc.geometry.kind !== 'inline') throw new Error('the Bridson sphere document is inline');
+  const scene: SceneDescription = { ...base, cloth: [{ ...doc, geometry: { kind: 'inline' as const, data: { ...doc.geometry.data, ...F.data } } }] };
+  assert.deepEqual(validateScene(scene), []);
+  const cloth = await ClothSystem.create(device, scene, { statusInterval: 1 }), det = cloth.contactFor(doc.id)!;
+  try {
+    let failure: string | undefined;
+    try { await cloth.capture([(F.tick + 1) * CLOTH_SCENE_STEP_S]); } catch (e) { failure = String(e); }
+    failure ??= cloth.failure?.message;
+    const c = await det.readCounters(), status = [OgcContactDetector.describeStatus(c.status)].flat(), inter = await det.countIntersections();
+    console.log(`  held: tick ${F.tick + 1}: redos ${c.redos}, conflicts ${c.conflicts}, status ${status.join(',') || 'clean'}, intersections ${JSON.stringify(inter)}${failure ? `; ${failure}` : ''}`);
+    assert.ok(!status.includes('heldConflict'), `tick ${F.tick + 1} ends in a held conflict (pair ${JSON.stringify(c.heldConflictPair)})`);
+    assert.equal(failure, undefined);
+    assert.equal(inter.intersections, 0);
+    assert.equal(inter.solidIntersections, 0);
+  } finally { cloth.destroy(); }
+}));
+
 // OGC's completeness on the 32 x 32 sphere (C1's RESULT 46): its faces are 60 to 87 mm across, so a face's interior
 // sags onto the rotating body between vertices the field holds 6 mm off, and the body's samples carry that contact.
 // At 32^2 kc 9668 t5 the last round paired 5 of them 1.0 to 1.3 mm from face 464/496/465, which the round's plane

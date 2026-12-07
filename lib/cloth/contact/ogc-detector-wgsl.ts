@@ -2007,6 +2007,23 @@ fn resolvePlane(ids: vec4<u32>, nA: u32, pl: vec4<f32>) -> vec4<f32> {
   var moving = false;
   for (var k = 0u; k < 4u; k++) { if (any(predOf(ids[k]) != vec3<f32>(0.0))) { moving = true; } }
   if (!moving) { return pl; }
+  // A pair of the solid's frame (turnedPair) whose every vertex moves with the solid, its samples and cloth carried
+  // with it (bit 6, w = a_v: a fail-safe impact zone), has no motion in that frame: its predictions are the solid's
+  // rigid motion, so in its frame the pair is held, as a world pair with every prediction 0 is above, and its predicted
+  // gap equals its gap at X exactly. Not so in f32: a_v and the samples' x1 - x0 round apart (an ulp of the
+  // coordinates), so measuring the predicted gap of such a pair resting nearer than sepEps + sg compared two equal
+  // values and its rounding decided the conflict; the zone could not grow, and the step failed as heldConflict
+  // (16^2 rotating sphere under hvv, tick 46: cloth edge 119-136, carried, 1.8e-7 m above a hull edge of the sphere,
+  // its predicted gap 9e-9 m below the gap at X).
+  if (turnedPair(ids)) {
+    var relative = false;
+    for (var k = 0u; k < 4u; k++) {
+      let i = ids[k];
+      if (i < P.N) { if (!withSolid(i)) { relative = true; } }
+      else if (i < P.N + P.S || i >= P.N + P.S + P.SB) { relative = true; }
+    }
+    if (!relative) { return pl; }
+  }
   // Both sides' strays at X too (each side's path may stray towards the plane).
   let st = pairStray(ids, nA);
   let sg = st.x + st.y;
