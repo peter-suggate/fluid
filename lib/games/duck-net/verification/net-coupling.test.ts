@@ -26,6 +26,12 @@ import type { ClothPerformanceSample } from '../../../cloth/stage-timing';
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
 const STEPS = Number(process.env.DUCK_NET_PROBE_STEPS ?? 156);
+/**
+ * DUCK_NET_PROBE_STALLS=1: the net's line-search stalls, read every step (Newton iterations whose line search accepted
+ * no trial, readLineSearchRecord), printed as a total and per 1000 steps, with the steps that had one.
+ * Run it with tools/cloth/stall-count.sh. The billows assertions past step 156 fail, as expected for a long run.
+ */
+const STALLS = !!process.env.DUCK_NET_PROBE_STALLS;
 const NET_X = 0.15, CARRY_Y = 0.65, DIP_Y = 0.31, L = 0.45, W = 0.5, SPREAD = 0.36;
 /**
  * The duck starts upstream of the trough (its upstream end is at NET_X - L / 2), so the net is down before it arrives,
@@ -80,6 +86,7 @@ async function run(withNet: boolean) {
   const timing = withNet && !!process.env.DUCK_NET_PROBE_TIMING;
   if (timing) (await import('../../../core/stores/performance-instrumentation-store')).usePerformanceInstrumentationStore.setState({ enabled: true });
   const samples: ClothPerformanceSample[] = [];
+  const stalls = { steps: 0, stalled: 0, stalledSteps: 0, iterations: 0, at: [] as number[] };
   await withUniformDevice(`duck net probe ${withNet}`, async device => {
     const base = await method.createSolverAsync!(device, derived, 'balanced', values, undefined, () => {});
     await base.waitForSimulationReady?.();
@@ -119,6 +126,13 @@ async function run(withNet: boolean) {
           console.log('react', k, JSON.stringify({ p: v3(b.transform.position_m), v: v3(b.linearVelocity_m_s), w: v3(b.angularVelocity_rad_s),
             fluid: [v3(f?.linearImpulse_N_s), v3(f?.angularImpulse_N_m_s)], cloth: [v3(sub(a?.linearImpulse_N_s, f?.linearImpulse_N_s)), v3(sub(a?.angularImpulse_N_m_s, f?.angularImpulse_N_m_s))] }));
         }
+        if (withNet && STALLS) {
+          const r = await (solver as unknown as { readClothLineSearch(id: string): Promise<Float32Array | undefined> }).readClothLineSearch('net');
+          if (r) {
+            stalls.steps++; stalls.iterations += r[1]!;
+            if (r[0]! > 0) { stalls.stalled += r[0]!; stalls.stalledSteps++; stalls.at.push(k); }
+          }
+        }
         if (solver.info.simulationFailure) { out.failure = solver.info.simulationFailure.message; break; }
         const sample = timing ? solver.info.clothPerformance : undefined;
         if (sample && sample.sampleId !== samples.at(-1)?.sampleId && !sample.unavailable) samples.push(sample);
@@ -126,6 +140,8 @@ async function run(withNet: boolean) {
         if (withNet && k === 108) out.dipped = { net: await read(), fluid: await (solver as unknown as { readClothFluid(id: string): Promise<Float32Array> }).readClothFluid('net') };
       }
       if (withNet) out.net = await read();
+      if (withNet && STALLS) console.log('net stalls', JSON.stringify({ ...stalls, per1000: +(1000 * stalls.stalled / Math.max(stalls.steps, 1)).toFixed(2),
+        stepsPer1000: +(1000 * stalls.stalledSteps / Math.max(stalls.steps, 1)).toFixed(2), failure: out.failure ?? null }));
       if (timing) {
         // Medians over the sampled frames (one step each): the span (the frame's GPU time) and each stage.
         const med = (a: number[]) => median(a.length ? a : [NaN]), stages: Record<string, number> = {};

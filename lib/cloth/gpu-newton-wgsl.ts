@@ -504,7 +504,7 @@ fn wgIndex(wg: vec3u, nwg: vec3u) -> u32 { return wg.x + wg.y * nwg.x; }
 
 // Step start (one thread): Newton not done, the line search's mode (the active-set record, control + 2, is the contact hooks').
 @compute @workgroup_size(1) fn nwBeginStep() {
-  nw[nwControl()] = vec4f(0.0); nw[nwControl() + 1u] = vec4f(0.0);
+  nw[nwControl()] = vec4f(0.0); nw[nwControl() + 1u] = vec4f(0.0); nw[nwControl() + 9u] = vec4f(0.0);
   nw[nwTrust()] = vec4f(0.0); nw[nwTrustCounts()] = vec4f(0.0); nw[nwTrustNorm()] = vec4f(0.0); nw[nwTrustModel()] = vec4f(0.0);
 }
 
@@ -1230,6 +1230,9 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
   // and the stall read as done at |g| 0.16 |m g|), so Newton runs on and the contact hook re-detects about the iterate.
   let stalled = chosen == 0.0 && !(sm.x > 0.0) && !region && sm.w <= 1.0 && bodies;
   nw[nwControl()] = vec4f(select(0.0, ${DONE}, stalled || small), 0.0, chosen, ctl.w + 1.0);
+  // The step's line-search record (control + 9, read by readLineSearchRecord, never by the step): Newton iterations whose
+  // line search accepted no trial (stalls), iterations, the first iteration's alpha.
+  { var q = nw[nwControl() + 9u]; if (q.w == 0.0) { q.z = chosen; q.w = 1.0; } q.x += select(0.0, 1.0, chosen == 0.0); q.y += 1.0; nw[nwControl() + 9u] = q; }
 }
 
 ${contact ? `// After the line search and before the move (every position still x, the pairs' other vertices' too): what the

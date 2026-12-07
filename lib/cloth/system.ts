@@ -949,7 +949,7 @@ export class ClothSystem {
   }
 }
 
-const OVERRIDDEN = new Set<PropertyKey>(['advanceTo', 'advanceExternalRigidStep', 'clothSurfaces', 'clothRenderSources', 'readClothPose', 'setClothGrab', 'readClothFluid', 'destroy', 'stageSceneUpdate', 'applySceneUniforms', 'reseed']);
+const OVERRIDDEN = new Set<PropertyKey>(['advanceTo', 'advanceExternalRigidStep', 'clothSurfaces', 'clothRenderSources', 'readClothPose', 'setClothGrab', 'readClothFluid', 'readClothLineSearch', 'destroy', 'stageSceneUpdate', 'applySceneUniforms', 'reseed']);
 
 /**
  * The scene solver with the cloth system composed onto it. Everything the
@@ -1001,6 +1001,8 @@ export function withClothSystem(base: GPUSolverInstance, cloth: ClothSystem, flu
     readClothPose: () => cloth.readPose().then(latch),
     setClothGrab: (grab: ClothGrab | null) => cloth.setGrab(grab),
     readClothFluid: (documentId: string) => cloth.readFluidSamples(documentId),
+    // A harness read: the document's last step's line-search record (ClothGPUSolver.readLineSearchRecord).
+    readClothLineSearch: (documentId: string) => cloth.solverFor(documentId)?.readLineSearchRecord(),
     destroy() { cloth.destroy(); base.destroy(); },
   };
   // An interactive scene: the cloth's step, submitted first (it samples the water the fluid's last step left), then the

@@ -1262,6 +1262,12 @@ export class ClothGPUSolver {
     out[6] = new Float32Array(this.tables.params.buffer, 4 * PARAM_NEWTON, 8)[6]! / this.newton.residualTolerance ** 2;
     return out;
   }
+  /** The last step's line-search record (a harness read, never a step path): Newton iterations whose line search
+   * accepted no trial (stalls), iterations, the first iteration's alpha. */
+  async readLineSearchRecord(): Promise<Float32Array> {
+    const L = this.tables.newtonRecords - CLOTH_SEGMENT_ALIGN;
+    return new Float32Array(await this.readRange(this.newtonWork, 16 * (L + 9), 16));
+  }
 
   /** The compiled contact linearization as the last Newton iteration that ran left it (harness reads; never a step
    * path): the pool and what the rows asked of it, the items built (entries, or partner terms for 'blocks') and the
