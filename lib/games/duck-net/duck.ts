@@ -66,10 +66,9 @@ export function sampledProxyColliders(spec: SampledBodySpec, density: number, bl
     dimensions_m: { x: 2 * box.halfExtents_m.x, y: 2 * box.halfExtents_m.y, z: 2 * box.halfExtents_m.z } }));
 }
 
-/** A duck's mass as Box3D holds it: its proxy boxes' density times volume. */
+/** A duck's mass as Box3D holds it: its model's (a dynamic sampled body's mass is its geometry's, box3d/world.ts weigh). */
 export function duckMass(config: JsonObject): number {
-  return sampledProxyColliders(duckSpec(config), num(config, "density"), DUCK_PROXY_BLOCK)
-    .reduce((m, b) => m + (b.density_kg_m3 ?? num(config, "density")) * b.dimensions_m.x * b.dimensions_m.y * b.dimensions_m.z, 0);
+  return sampledBodyGeometry(duckSpec(config)).massProperties(num(config, "density")).mass_kg;
 }
 
 export const duckRuntime: PhysicsBehaviorFactory = {

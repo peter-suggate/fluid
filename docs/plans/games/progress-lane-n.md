@@ -1132,7 +1132,70 @@ the stroke carved the bank behind it, which breaks the AGENTS.md contract.
 3. Gameplay: 0 ducks landed in the scripted rounds. The race basket's bow handle stands over the bowl, out of the
    net's reach: Codex's asset (Request 2026-12-08). The bowl check (eed9609e2) has a todo that flips when it is fixed;
    then rerun the hunt. Level 3's body limit is lifted to the roster (24). The editor's sampled-body gap is fixed
-   (EntityRecord.cuts, 2026-12-08 notes). Open: ellipsoid cuts on bodies; Box3D's proxies stay uncut (needs a ruling).
+   (EntityRecord.cuts, 2026-12-08 notes). Box3D's proxies open with the cuts and the mass follows (coordinator's ruling,
+   2026-12-08, notes below). Open: ellipsoid cuts on bodies.
 4. HUD and controls legend check in the app.
 5. Captures with the patched `~/code/me/fluid-scratch/detail/capture.mts` into `fluid-scratch/games/duck-net/`.
 6. Scenes request 1: the duck and pole assets through the body path (the basket landed in 45f876a9).
+
+## 2026-12-08: Box3D's collision proxies open with the cuts; the mass follows (coordinator's ruling)
+
+- `lib/interaction/adapters/box3d/cut-proxy.ts`: a box collider minus a cut box is tiled exactly by at most six convex
+  pieces (beyond the cut's first face; within it, beyond the second; ...). Only pieces the cut's bounds overlap are
+  split. An aligned cut leaves boxes, a turned one hulls. Pieces thinner than `PROXY_SLIVER_M` (10 um) are not made.
+  Past `PROXY_PIECE_CAPACITY` (1024 a body) a cut fails, naming the body and the constant, before anything changes.
+- `box3d/world.ts`: every box-collider body (recipe colliders, or a plain box) builds its proxy through the pieces,
+  from the shared cut list (`description.cuts`: recipe, entity, then shots). A shot opens only the pieces it overlaps.
+  A cut on a sphere, capsule or cylinder body fails explicitly.
+- Mass: a dynamic sampled-volume body's colliders carry contact only (density 0). One more shape, filtered to collide
+  with nothing and with no sensor events, is the uniform box with the cut geometry's mass, centre of mass and full
+  inertia tensor (`SampledBodyGeometry.massProperties` at the body's density; `inertiaBox`). It is rebuilt on every
+  cut, then `applyMassFromShapes`. Static and kinematic bodies keep their colliders' densities.
+  - So an uncut galleon or duck now has its geometry's inertia, not its block proxy's: the galleon's moments drop
+    8-18% (1000/w about world x, y, z: 285, 1568, 1692 -> 262, 1284, 1403) and its centre of mass moves 1.3 cm to the
+    body origin, where the geometry puts it. Mass: 1499.1 -> 1500.0 kg.
+  - `duckMass` (the toss impulse) is the geometry's mass, as Box3D now holds it.
+- `configure` without a rebuild keeps the shots' cuts; a change to the document's cuts there fails ("requires a
+  rebuild"). A rebuild (Restart, undo) builds from the document.
+- Regressions: `lib/interaction/verification/cut-proxy.test.ts` (tiling, no piece in the cut, miss and swallow,
+  capacity by name, the inertia box reproduces a full tensor to 1e-12) and
+  `lib/games/duck-net/verification/proxy-cut.test.ts`:
+  - a duck thrown at the opened basket wall passes into the bowl; one thrown at the uncut wall, or at the same wall
+    before the cut, bounces off;
+  - no piece overlaps the opening, Box3D's shapes are exactly the pieces, and a ray through it reaches the far wall;
+  - Box3D mass equals the cut geometry's to 1e-6, the centre of mass to 10 um, I w = L to 0.2%; the mass drop equals
+    the sampled cut-out solid times the density to 5% (the integral resolves the model's surface and the cut's faces
+    to the 3 mm envelope cell: 3.2% on a 4 cm bite);
+  - a shot opens the proxy and takes the mass; save and load rebuild the same pieces and mass; undo (the document
+    before the cut) the intact ones; a live setting keeps the shot's cut.
+- The basket's block-4 proxy stands at most 1.03 cm (one cell) proud of its drawn surface, the duck's 0.28 cm.
+- Incremental mass (coordinator's ruling A, `core/sampled-body.ts`, shared). The shot used to pay the galleon's
+  full O(grid) mass integral inside the firing frame: 42-92 ms per hit, growing with the cut count.
+  - `massProperties` keeps the f64 sums (11 of them) per cut set (8 most recent), and the uncut body's sums,
+    computed at construction and never evicted. A set one cut beyond a set held (a shot or a stroke appends one)
+    recomputes only the envelope cells whose centres lie within half a cell of that cut: subtract the old
+    contribution, add the new one. Keyed by cut set, not body, so both galleons sharing GALLEON's geometry each extend
+    their own sets (n-proxy2's single "last set" slot made the second ship's first hit a full integral, 53 ms; lane B
+    found it).
+  - Any other set (load, a reorder, an undo past the cache) runs the full integral (`fullMassProperties`, the
+    reference), never subtraction. A set's sums are at most its cut count (32) appends from a full integral.
+  - `brickSkip()` (the visible surface's ray acceleration, 14.7 ms on the galleon) is built at construction, not on
+    the first shot's raycast (lane B's (b)).
+  - `lib/core/sampled-body-incremental.test.ts`: after 1, 8 and 32 cuts on the galleon (every fourth overlapping
+    the one before, one past the grid's +z edge), incremental equals full to 1e-9. Undo past the cache, load and a
+    reordered set are full exactly. An append after an undo updates from the undone set. Two ships trading
+    broadsides on one geometry never run the full integral and each equals its full integral to 1e-9.
+  - Lane B's played round (timing, 1000 ticks, edd49170 vs n-proxy2, rc 0, no aborts), before the two fixes above:
+    firing frame (tick 360) 187.8 -> 142.1 ms (host 133.6 -> 90.5); no spike after 360 (base's was at 689, 69.9 ms,
+    fluid step); Jackdaw waterlogged and struck, round over at 861; p50/p90 44.91/48.94 -> 45.06/49.79 ms.
+  - Both broadsides of the firing tick, CPU (lane B's probe, interleaved n-proxy2 / n-proxy3):
+    - n-proxy2: 24.8, 4.2, 4.0 | 55.7, 3.5, 4.2 ms = 101 ms.
+    - n-proxy3 (both fixes): 9.4-10.0, 4.0, 3.6 | 2.2, 2.4, 2.9 ms = 25 ms.
+    - The first shot's extra ~5 ms is first-call warm-up of openProxy and weigh. Steady state is ~4 ms a shot:
+      openProxy 1.5-2 ms (subtractCut, convexPiece), weigh 2-3 ms (massSumsAfter and the ballast hull).
+    - So the firing frame should be ~45 + 25 = 70 ms (not played). Under one frame needs that ~4 ms a shot cheaper,
+      or the six shots spread over frames.
+- Lane B's arena-shell rewording (edd49170c), checked. Neither moved nor widened: the inertia-dependent
+  centre-rebound check (reach - x < 2 cm) was replaced by inertia-independent stem checks.
+  - The transient bound is half a cell (6.25 cm); it measured 4.4 cm.
+  - The final stem hold tightened from (wall - 15 cm, wall + 2 cm] to (wall - 2 cm, wall + 2 cm].

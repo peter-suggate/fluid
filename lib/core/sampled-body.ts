@@ -1,7 +1,7 @@
 import type { MeshVolume, MeshVolumeMaterial } from "./imported-assets/mesh-volume";
 import type { SurfaceMapping } from "./imported-assets/surface-mapping";
 import type { Quaternion, Vec3 } from "./model";
-import { applySolidBoxCuts, validateSolidBoxCuts, type SolidBoxCut } from "./solid-cuts";
+import { applySolidBoxCuts, solidBoxCutDistance, validateSolidBoxCuts, type SolidBoxCut } from "./solid-cuts";
 import { convexHullVertices, type HullPoint } from "./convex-hull";
 
 /**
@@ -33,6 +33,17 @@ export interface SampledBodySpec {
   readonly ballast?: { readonly below_m: number; readonly factor: number };
 }
 
+/** Mass properties from the unit-density sums (SampledBodyGeometry.massSums); a body cut away entirely fails. */
+function sampledBodyMassFromSums(asset: string, s: Float64Array): SampledBodyMass {
+  const volume = s[0]!, weight = s[1]!;
+  if (!(volume > 0) || !(weight > 0)) throw new Error(`Sampled body ${asset}: the cuts remove the whole body`);
+  return {
+    volume_m3: volume, mass_kg: weight,
+    centerOfMass_m: { x: s[2]! / weight, y: s[3]! / weight, z: s[4]! / weight },
+    inertiaBody_kg_m2: { x: s[6]! + s[7]!, y: s[5]! + s[7]!, z: s[5]! + s[6]! },
+    products_kg_m2: { x: -s[8]!, y: -s[9]!, z: -s[10]! },
+  };
+}
 export interface SampledBodyMass {
   readonly volume_m3: number;
   readonly mass_kg: number;
@@ -241,6 +252,10 @@ export class SampledBodyGeometry {
     const c = intact.centerOfMass_m;
     (this as { offset_m: Vec3 }).offset_m = c;
     this.bounds = { min: { x: lo[0]! - c.x, y: lo[1]! - c.y, z: lo[2]! - c.z }, max: { x: lo[0]! + n[0] * g - c.x, y: lo[1]! + n[1] * g - c.y, z: lo[2]! + n[2] * g - c.z } };
+    // Built here, not on first use: init time is free, a frame is not (both cost a shot's frame 15-50 ms on the galleon).
+    // The uncut body's sums about the body origin: every body sharing this geometry starts its cut sets from them.
+    this.massUncut = this.massSums([]);
+    this.brickSkip(); // the visible surface's ray acceleration (raycast)
   }
 
   /** The asset's own distance (asset metres) at an asset point, out-of-band and unbricked space reading +band. */
@@ -416,9 +431,11 @@ export class SampledBodyGeometry {
    */
   massProperties(density_kg_m3: number, cuts: readonly SolidBoxCut[] = []): SampledBodyMass {
     validateSolidBoxCuts(cuts);
-    // O(grid) (25 ms for the galleon) and asked several times a tick by the rigid host (Box3D's body state, the upload,
-    // the render list): the unit-density moments are kept per cut set, and the mass is linear in the density.
-    const unit = this.cached(this.massCache, cuts, () => this.unitMassProperties(cuts));
+    // O(grid) for a new cut set (45-90 ms for the galleon), and asked several times a tick by the rigid host (Box3D's
+    // body state, the upload, the render list): the unit-density sums are kept per cut set, the mass is linear in the
+    // density, and a set one cut beyond a set held (a shot, a stroke) adds only the cells that cut reaches
+    // (massSumsAfter).
+    const unit = sampledBodyMassFromSums(this.spec.asset, this.unitMassSums(cuts));
     const r = density_kg_m3;
     return {
       volume_m3: unit.volume_m3, mass_kg: r * unit.mass_kg, centerOfMass_m: { ...unit.centerOfMass_m },
@@ -426,8 +443,33 @@ export class SampledBodyGeometry {
       products_kg_m2: { x: r * unit.products_kg_m2.x, y: r * unit.products_kg_m2.y, z: r * unit.products_kg_m2.z },
     };
   }
-  private readonly massCache = new Map<string, SampledBodyMass>();
+  /** The full integral over the whole grid: the reference, and every cut set's path but an appended one's. */
+  fullMassProperties(density_kg_m3: number, cuts: readonly SolidBoxCut[] = []): SampledBodyMass {
+    validateSolidBoxCuts(cuts);
+    const unit = sampledBodyMassFromSums(this.spec.asset, this.massSums(cuts));
+    const r = density_kg_m3;
+    return { volume_m3: unit.volume_m3, mass_kg: r * unit.mass_kg, centerOfMass_m: unit.centerOfMass_m,
+      inertiaBody_kg_m2: { x: r * unit.inertiaBody_kg_m2.x, y: r * unit.inertiaBody_kg_m2.y, z: r * unit.inertiaBody_kg_m2.z },
+      products_kg_m2: { x: r * unit.products_kg_m2.x, y: r * unit.products_kg_m2.y, z: r * unit.products_kg_m2.z } };
+  }
+  private readonly massCache = new Map<string, Float64Array>();
+  /** The uncut body's unit-density sums (computed at construction): never evicted. */
+  private readonly massUncut: Float64Array;
   private readonly layerCache = new Map<string, Float64Array>();
+  /**
+   * The unit-density sums for a cut set: cached; else, when the set less its last cut is cached (a shot or a stroke
+   * appends one cut; the uncut sums are always held), those sums updated by the last cut alone; else (load, a reorder,
+   * an undo past the cache) the full integral. Keyed by cut set, not by body: bodies sharing this geometry (two
+   * galleons) each extend their own sets. Nothing is ever subtracted out of a set, so a set's sums are at most its cut
+   * count (BODY_CUT_CAPACITY) appends from a full integral, and an edit history cannot accumulate error.
+   */
+  private unitMassSums(cuts: readonly SolidBoxCut[]): Float64Array {
+    if (!cuts.length) return this.massUncut;
+    return this.cached(this.massCache, cuts, () => {
+      const before = cuts.slice(0, -1), base = before.length ? this.massCache.get(JSON.stringify(before)) : this.massUncut;
+      return base ? this.massSumsAfter(base, before, cuts[cuts.length - 1]!) : this.massSums(cuts);
+    });
+  }
   /** A small per-cut-set cache (the most recent sets: a hull's cuts only grow). */
   private cached<T>(cache: Map<string, T>, cuts: readonly SolidBoxCut[], make: () => T): T {
     const key = cuts.length ? JSON.stringify(cuts) : "";
@@ -440,29 +482,61 @@ export class SampledBodyGeometry {
     return value;
   }
   private unitMassProperties(cuts: readonly SolidBoxCut[]): SampledBodyMass {
-    const density_kg_m3 = 1;
-    const g = this.cell_m, n = this.cells, o = this.offset_m, shell = this.spec.shell_m, cellVolume = g ** 3, own = g * g / 12;
-    let volume = 0, weight = 0, mx = 0, my = 0, mz = 0, xx = 0, yy = 0, zz = 0, xy = 0, yz = 0, zx = 0;
+    return sampledBodyMassFromSums(this.spec.asset, this.massSums(cuts));
+  }
+  /** A cell's uncut distance for the mass: inside the visible surface and within the shell under the envelope. */
+  private massDistance(i: number): number {
+    const visible = this.visibleAt[i]!;
+    return Math.min(visible, Math.max(this.envelopeAt[i]!, -this.envelopeAt[i]! - this.spec.shell_m));
+  }
+  /** Adds `sign` times cell (x, j, k)'s contribution at distance d: its occupancy is the linear ramp of d over one cell
+   * (1 at -g/2, 0 at +g/2), with its exact second moments. */
+  private accumulate(sums: Float64Array, sign: number, x: number, j: number, k: number, d: number) {
+    const g = this.cell_m;
+    if (d >= 0.5 * g) return;
+    const o = this.offset_m, own = g * g / 12;
+    const px = this.gridOrigin[0] + (x + 0.5) * g - o.x, py = this.gridOrigin[1] + (j + 0.5) * g - o.y, pz = this.gridOrigin[2] + (k + 0.5) * g - o.z;
+    const v = sign * g ** 3 * Math.min(1, 0.5 - d / g), w = v * this.weightAt(j);
+    sums[0]! += v; sums[1]! += w; sums[2]! += w * px; sums[3]! += w * py; sums[4]! += w * pz;
+    sums[5]! += w * (px * px + own); sums[6]! += w * (py * py + own); sums[7]! += w * (pz * pz + own);
+    sums[8]! += w * px * py; sums[9]! += w * py * pz; sums[10]! += w * pz * px;
+  }
+  private cellPoint(x: number, j: number, k: number): Vec3 {
+    const g = this.cell_m, o = this.offset_m;
+    return { x: this.gridOrigin[0] + (x + 0.5) * g - o.x, y: this.gridOrigin[1] + (j + 0.5) * g - o.y, z: this.gridOrigin[2] + (k + 0.5) * g - o.z };
+  }
+  /** The full integral's unit-density sums (f64): volume, weight, first moments, then xx, yy, zz, xy, yz, zx. */
+  private massSums(cuts: readonly SolidBoxCut[]): Float64Array {
+    const n = this.cells, sums = new Float64Array(11);
     for (let k = 0, i = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let x = 0; x < n[0]; x++, i++) {
-      const visible = this.visibleAt[i]!;
-      let d = Math.min(visible, Math.max(this.envelopeAt[i]!, -this.envelopeAt[i]! - shell));
-      if (d >= 0.5 * g) continue;
-      const p = { x: this.gridOrigin[0] + (x + 0.5) * g - o.x, y: this.gridOrigin[1] + (j + 0.5) * g - o.y, z: this.gridOrigin[2] + (k + 0.5) * g - o.z };
-      if (cuts.length) { d = applySolidBoxCuts(d, cuts, p); if (d >= 0.5 * g) continue; }
-      const v = cellVolume * Math.min(1, 0.5 - d / g);
-      volume += v;
-      const w = v * this.weightAt(j);
-      weight += w; mx += w * p.x; my += w * p.y; mz += w * p.z;
-      xx += w * (p.x * p.x + own); yy += w * (p.y * p.y + own); zz += w * (p.z * p.z + own);
-      xy += w * p.x * p.y; yz += w * p.y * p.z; zx += w * p.z * p.x;
+      let d = this.massDistance(i);
+      if (d >= 0.5 * this.cell_m) continue;
+      if (cuts.length) d = applySolidBoxCuts(d, cuts, this.cellPoint(x, j, k));
+      this.accumulate(sums, 1, x, j, k, d);
     }
-    if (!(volume > 0)) throw new Error(`Sampled body ${this.spec.asset}: the cuts remove the whole body`);
-    return {
-      volume_m3: volume, mass_kg: density_kg_m3 * weight,
-      centerOfMass_m: { x: mx / weight, y: my / weight, z: mz / weight },
-      inertiaBody_kg_m2: { x: density_kg_m3 * (yy + zz), y: density_kg_m3 * (xx + zz), z: density_kg_m3 * (xx + yy) },
-      products_kg_m2: { x: -density_kg_m3 * xy, y: -density_kg_m3 * yz, z: -density_kg_m3 * zx },
-    };
+    return sums;
+  }
+  /** `sums` (the set `before`'s) with `cut` appended: only cells whose centre lies within half a cell of the cut's box
+   * change (beyond, max(d, -sdf) leaves them empty or whole either way), and each is replaced exactly. */
+  private massSumsAfter(sums: Float64Array, before: readonly SolidBoxCut[], cut: SolidBoxCut): Float64Array {
+    const out = sums.slice(), g = this.cell_m, n = this.cells, o = this.offset_m, h = cut.halfExtents_m, q = cut.orientation;
+    const reach = [0, 0, 0];
+    for (const e of [{ x: h.x, y: 0, z: 0 }, { x: 0, y: h.y, z: 0 }, { x: 0, y: 0, z: h.z }]) {
+      const w = rotate(q, e); reach[0]! += Math.abs(w.x); reach[1]! += Math.abs(w.y); reach[2]! += Math.abs(w.z);
+    }
+    const c = [cut.center_m.x + o.x, cut.center_m.y + o.y, cut.center_m.z + o.z];
+    const lo = [0, 1, 2].map(a => Math.max(0, Math.floor((c[a]! - reach[a]! - 0.5 * g - this.gridOrigin[a]!) / g - 0.5) - 1));
+    const hi = [0, 1, 2].map(a => Math.min(n[a]! - 1, Math.ceil((c[a]! + reach[a]! + 0.5 * g - this.gridOrigin[a]!) / g - 0.5) + 1));
+    for (let k = lo[2]!; k <= hi[2]!; k++) for (let j = lo[1]!; j <= hi[1]!; j++) for (let x = lo[0]!; x <= hi[0]!; x++) {
+      let d = this.massDistance(x + n[0] * (j + n[1] * k));
+      if (d >= 0.5 * g) continue;
+      const p = this.cellPoint(x, j, k);
+      d = applySolidBoxCuts(d, before, p);
+      const next = Math.max(d, -solidBoxCutDistance(cut, p));
+      if (next === d) continue;
+      this.accumulate(out, -1, x, j, k, d); this.accumulate(out, 1, x, j, k, next);
+    }
+    return out;
   }
 
   /** The envelope's volume below a body-frame height (the water a floating hull displaces), cuts opening it. */

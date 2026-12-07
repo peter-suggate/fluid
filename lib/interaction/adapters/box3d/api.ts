@@ -1,6 +1,6 @@
 import type { Quaternion, Vec3 } from '../../../core/model';
 export interface B3Handle { delete(): void }
-export interface B3Shape extends B3Handle { isValid(): boolean; getUserData(): number }
+export interface B3Shape extends B3Handle { isValid(): boolean; getUserData(): number; destroy(): void }
 export interface B3Joint extends B3Handle { destroy(): void }
 export interface B3Body extends B3Handle {
   destroy(): void; getPosition(): Vec3; getRotation(): Quaternion;
@@ -12,7 +12,7 @@ export interface B3Body extends B3Handle {
   applyLinearImpulseToCenter(value: Vec3, wake: boolean): void;
   applyAngularImpulse(value: Vec3, wake: boolean): void;
   getMass(): number; getUserData(): number;
-  getWorldCenterOfMass(): Vec3; getShapeCount(): number;
+  getWorldCenterOfMass(): Vec3; getLocalCenterOfMass(): Vec3; getShapeCount(): number; applyMassFromShapes(): void;
   createBox(options: Record<string, unknown>): B3Shape;
   createSphere(options: Record<string, unknown>): B3Shape;
   createCapsule(options: Record<string, unknown>): B3Shape;

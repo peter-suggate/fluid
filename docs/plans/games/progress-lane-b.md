@@ -737,3 +737,33 @@ fluid-scratch/games/n-proxy2. All four runs were valid (rc 0, 0 Metal aborts, 0 
     should run at registration instead.
   - Each later shot costs about 4 ms: openProxy 2-4 ms plus massSumsAfter 1-3 ms.
   - With the first two fixed, the firing tick's host time is about 25 ms. I sent this to lane N on 2026-12-08.
+
+## From lane N, 2026-12-08: Box3D proxies open with the cuts; incremental sampled-body mass (shared, coordinator-approved)
+
+Two contract changes, both from the coordinator's rulings on collision boxes:
+- **Box3D proxies (`adapters/box3d/cut-proxy.ts`, `box3d/world.ts`).** A box-collider body's collision proxy is now
+  built from the shared cut list (`description.cuts`: recipe, entity, then shots).
+  - Each box collider minus each cut is tiled exactly by at most six convex pieces. A shot opens only the pieces it
+    overlaps.
+  - `PROXY_PIECE_CAPACITY` (1024 a body) fails by name.
+  - A cut on a sphere, capsule or cylinder body fails explicitly.
+- **Mass of dynamic sampled-volume bodies.** Colliders carry contact only (density 0). A non-colliding ballast box
+  carries the cut geometry's mass, centre of mass and full inertia tensor, rebuilt on every cut.
+  - So an uncut galleon now has its geometry's inertia, not its block proxy's. Moments drop 8-18% (1000/w about world
+    x, y, z: 285, 1568, 1692 -> 262, 1284, 1403). The centre of mass moves 1.3 cm. Mass is 1499.1 -> 1500.0 kg.
+  - Static and kinematic bodies are unchanged.
+- **`core/sampled-body.ts`.**
+  - `massProperties(density, cuts)` updates incrementally when `cuts` is one cut beyond a set it holds (the 8 most
+    recent sets, plus the uncut body's sums, computed at construction). It recomputes only the envelope cells within
+    half a cell of the new cut, in f64: 2-3 ms a cut on the galleon, where the full integral took 42-92 ms. Keyed by
+    cut set, so bodies sharing a geometry (both galleons) each extend their own sets.
+  - Any other set (load, a reordered list, an undo past the cache) runs the full integral, never subtraction, so
+    error cannot build up over an edit history.
+  - `brickSkip()` is built at construction (14.7 ms on the galleon), not on the first surface raycast: construction
+    is that much longer, and the first shot no longer pays it.
+  - New `fullMassProperties(density, cuts)` is always the full integral: the reference and the load path.
+  - Regression: `lib/core/sampled-body-incremental.test.ts`. After 1, 8 and 32 cuts (overlapping ones and one past
+    the grid's edge), the incremental result equals the full integral to 1e-9.
+- **Configure.** `configure` without a rebuild keeps the live shot cuts. Changing the document's cuts there fails
+  ("requires a rebuild").
+- **Lane G:** nothing changes unless a scene's dynamic body is a sampled volume, or its box-collider bodies take cuts.
