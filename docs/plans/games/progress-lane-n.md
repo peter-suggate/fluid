@@ -312,6 +312,46 @@ frames. Wall 51.5 ms a frame (game-play SPLIT p50: frame 50.9, step 21.4, CPU 2.
   132 truncated vertices, 0 missing pairs, 0 uncovered vertices and 0 intersections. 40 of 40 end-of-step
   verifications were clean. No later frame hit the cap. Closed.
 
+## The held-conflict fix, the C1 offload landed, and the scratch loss (2026-12-07)
+
+**fluid-scratch is gone.** The user deleted it to free disk space. That took every lane N patch, probe and log in it.
+The held fix, the C1 offload and the margin patch were rebuilt from the agents' transcripts. The bake and the held
+fixture were regenerated. Paths in older sections that point into `fluid-scratch/games/duck-net/` no longer exist.
+The recovery workspace is `~/code/me/fluid-lane-n/`, outside scratch.
+
+**Held conflict on the H_vv sphere: fixed in cad419833.**
+- The bug: OGC's resolvePlane treated a turned pair whose four members all move with the solid as a conflict.
+  Members that move with the solid are body samples, or cloth carried by the solid in a fail-safe zone. For such
+  a pair the predicted gap equals the gap at X in exact arithmetic. An f32 rounding of about 1 ulp
+  (g1 - w = -9e-9 m) flipped `g1 < w`, so the pair was taken as a held conflict and the zone couldn't grow.
+- The fix: the pair is held, exactly as for world pairs with zero predictions. No tolerance was added.
+- Perturbed-start sweep: 12 starts of the 16 x 16 H_vv sphere, each lifted by k um
+  (`tools/cloth/held-conflict-sweep.mts`). Without the fix, 7 of 12 halt at tick 46 with heldConflict, the
+  unperturbed start included. With the fix, 0 of 12 halt.
+- Regression: `tests/fixtures/cloth-sphere-16-hvv-held.json` holds the captured tick-45 state (run it with
+  `CLOTH_LADDER_ONLY=held`). Without the fix it fails: heldConflict, 498 conflicts. With the fix it passes:
+  failSafe, 0 intersections.
+- HEAD's own H_vv sphere ladder gate halted at tick 46 before the fix and passes after it. This is the "ulp-level"
+  halt the margin build hit earlier: it had nothing to do with the margin.
+- Unit tests 2903, 0 fail.
+- Gate set (`tools/cloth/gate-set.sh`): 143 pass, 20 todo, 1 fail. The failure is ladder 2 ("the inactive limit's
+  duals decay: 0 N"), and it fails identically on HEAD without the fix.
+
+**C1 offload: landed in 23e5fbfa9.**
+- The galleon's field (CF=1, 10 mm) is read from a bake declared in `lib/cloth/contact-field-bakes.json`. A
+  declared body never builds its field at load. A missing bake or a mismatch fails explicitly.
+- Load: 161 ms, against a 3.68 s build.
+- Lane N regenerated `public/assets/galleons/sailing-galleon.cloth-field.bin.gz` (uncompressed sha256 e97ae626...48f7)
+  and noted it in progress-scenes.md Requests. Regenerate it with
+  `node --import tsx tools/cloth/bake-contact-field.mts`.
+- Checks: unit 2905, 0 fail. GPU 25/25 (cloth-batch-gpu, cloth-contact-field-gpu, cloth-external, broadside).
+
+**Repo tools added:**
+- `tools/gpu/memory-census.ts`
+- `tools/cloth/gate-set.sh`
+- `tools/cloth/held-conflict-sweep.mts`
+- `tools/cloth/bake-contact-field.mts`
+
 ## Broadside GPU memory with the sails (2026-12-07)
 
 Lane B saw the run's GPU memory peak rise 1.26 GB (3.13 to 4.39 GB) when the sails were attached. Most of that was the
@@ -343,13 +383,7 @@ gauge, not the sails: they add 103 MiB of live allocations.
   - **Newton work duplicated:** 1.2 MiB.
   - **Old fluid grids beside C1:** gone since 3cbad6c6.
 
-**C1 offload (verified, not landed).**
-- The galleon's field is baked with the asset (agent patch `fluid-scratch/games/duck-net/c1-offload.patch`). On a
-  fresh HEAD snapshot with the bake: 14/14 tests pass.
-- The bake is the runtime CF=1 build bit for bit. It loads in 161 ms, against a 3.68 s build.
-- It needs the asset `public/assets/galleons/sailing-galleon.cloth-field.bin.gz` on HEAD first: 13.75 MB, sha256
-  55b0ce2a...1a26, in `fluid-scratch/games/duck-net/snap-c1o/public/assets/galleons/`.
-- That file is Codex's to land. Without it, Broadside's load fails explicitly ("has not loaded").
+**C1 offload: landed in 23e5fbfa9** (see the section above).
 
 ## Sail cost reconciled, and the floor stop (2026-12-07)
 
