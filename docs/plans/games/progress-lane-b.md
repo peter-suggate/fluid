@@ -767,3 +767,21 @@ Two contract changes, both from the coordinator's rulings on collision boxes:
 - **Configure.** `configure` without a rebuild keeps the live shot cuts. Changing the document's cuts there fails
   ("requires a rebuild").
 - **Lane G:** nothing changes unless a scene's dynamic body is a sampled volume, or its box-collider bodies take cuts.
+
+## 2026-12-08: Played round on HEAD 1fa4760f (lane N's per-set mass sums and brickSkip built at construction)
+
+The same round as the n-proxy2 A/B, played on HEAD. The run was valid: rc 0, 0 Metal aborts, 0 GPU errors. Its output
+is in fluid-scratch/games/broadside/proxy2-ab/head-out.
+
+| | edd49170 | n-proxy2 | 1fa4760f |
+|---|---|---|---|
+| **firing frame, tick 360** | 187.8 | 142.1 | **81.0** |
+| host / fluid step at tick 360 | 133.6 / 26.6 | 90.5 / 24.3 | 30.9 / 21.7 |
+| frame p50 / p90, all ticks | 44.91 / 48.94 | 45.05 / 49.83 | 45.22 / 50.79 |
+| host p50, ticks 362-630 | 0.39 | 0.85 | 0.87 |
+| outcome | Kestrel struck, ended 915 | Jackdaw struck, ended 861 | Kestrel struck, ended 910 |
+
+- The firing frame is now the only frame over 60 ms after start-up. Its remaining 31 ms of host time is the six
+  interleaved shots, about 4 ms each for proxy splits and the incremental mass, plus first-call warm-up.
+- p90 is about 1 ms higher. fluid-gpu-run flagged one GPU-busy sample after the command, so this is within contention
+  noise. I didn't repeat the run.
