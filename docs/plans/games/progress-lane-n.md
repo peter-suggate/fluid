@@ -591,6 +591,74 @@ Net probe, cloth stage timing (serialised, so it's for shares between stages, no
 - Next lever: after the OGC fix and the margin, measure how many Newton iterations the net actually needs to reach
   the floor, then set its caps from that measured peak rather than 4 x 40.
 
+## Duck Net whole-frame gate at HEAD: the frame does not fit (2026-12-07)
+
+**The round.** A snapshot of HEAD 226f05e21 (`tools/games/snapshot.sh n-head-226f`), so other lanes' uncommitted
+woodland and game-surrounds work is not in it. Settings:
+- `duck-net-3`, 900 ticks, PIPELINE=1, 960 x 540, timing mode, GPU idle before (6% max);
+- played by `PLAN=duck` (`tools/games/duck-plans.mts`, new): the player's own inputs (possess, pointer ray, dip and
+  tip buttons) on the autopilot's 12 s sweep;
+- the net at its game caps (4 Newton x 40 PCG, 2 redo rounds).
+
+SPLIT, against 16.7 ms:
+
+| ms | p50 | p90 |
+| --- | ---: | ---: |
+| period | 43.82 | 48.66 |
+| frame | 43.75 | 48.61 |
+| step | 40.61 | 45.43 |
+| CPU encode | 2.03 | 2.25 |
+
+- The step includes the wait for the previous frame's render, because pipelined renders are not awaited.
+- The 3 GPU errors in the log (`nb-brick.present.*` used after destroy) come after REPORT, at teardown.
+
+**The split.** An xctrace capture of the same round: 300 ticks, `tools/games/xt/capture.sh n-duck3-226f`, period
+p50 45.06. Per-frame GPU-busy unions, frame to frame on the fluid's part 2, 297 frames:
+
+| GPU busy a frame, ms | p50 | p90 |
+| --- | ---: | ---: |
+| frame wall | 45.16 | 47.86 |
+| all work | 41.97 | 44.53 |
+| net (cloth command buffers) | 19.09 | 21.30 |
+| fluid (nb-brick, isosurface) | 10.35 | 10.79 |
+| render (everything else) | 23.36 | 25.81 |
+| fluid + render | 33.72 | 36.21 |
+| net alone (all less fluid + render) | 8.20 | 9.34 |
+
+- The frame is GPU-bound: the GPU is busy 42 of 45 ms.
+- The net's interval (19 ms) is long because under PIPELINE=1 it shares the GPU with the previous frame's render
+  passes. 10.7 ms of it overlaps other work.
+- What the net adds is 8.2 ms. The stage-timed net probe at HEAD agrees and has not moved since 12-06:
+  - span 9.24 ms, detection 2.23, PCG 3.15 (160 iterations), assembly 0.72, line search 0.33, filter 0.20, other
+    0.98 (contended, 9% before);
+  - the 12-06 table's 7.29 ms was the step before pipelining overlapped it.
+- The largest render passes, own ms a frame (`overlap.mts`):
+  - layered water optical composite 10.5;
+  - woodland voxel surface mesh rasterization 7.9 (0.4 in Dam);
+  - sparse voxel dry lighting 2.4;
+  - scene reflections 1.4;
+  - shadow casters 1.6;
+  - AO and visibility 1.4.
+- The fluid's step: part 2 6.9, part 1 2.3.
+
+**What it means.** The net cannot close the gap by itself: with it free, fluid plus render would still be 33.7 ms of
+GPU, twice the frame. The term-level and launch-level net levers were priced and exhausted (resume list item 1).
+With the net alone in its scene, batching shares nothing. The largest single exact item is outside lane N:
+- the woodland voxel mesh raster: 7.9 ms against 0.4 in Dam, scenery cost, requested in progress-scenes.md on 12-06;
+- the water composite: 10.5 ms (lane G).
+
+Brought to the coordinator before anything is changed. The probe's billows dryness failure is still there, now
+0.014 against the duck's 0.004 N s weight (left alone).
+
+**Open items, not fixed now unless they show up in play:**
+- HEAD's sphere clearance:
+  - in the rotating-sphere ladder the cloth's least true distance to the analytic sphere is about 0.2 mm
+    (1.8e-4 m, 2.2e-4 m with the H_vv metric) against r = 1 mm;
+  - the OGC filter certifies against the samples and the hull, not the analytic surface. The parked k t^2 margin
+    widened exactly this.
+- C1 ladder 2: a strip stretched past its strain limit, half on a ledge, does not settle as required. It failed
+  before the margin and still fails on HEAD (gate set 142 pass, 20 todo).
+
 ## Answers to the scenes agent
 
 - Request 2 (voxel-collision prefix): supported.
