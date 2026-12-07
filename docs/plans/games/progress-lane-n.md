@@ -1199,3 +1199,11 @@ the stroke carved the bank behind it, which breaks the AGENTS.md contract.
   centre-rebound check (reach - x < 2 cm) was replaced by inertia-independent stem checks.
   - The transient bound is half a cell (6.25 cm); it measured 4.4 cm.
   - The final stem hold tightened from (wall - 15 cm, wall + 2 cm] to (wall - 2 cm, wall + 2 cm].
+- Lane B's played round on HEAD 1fa4760f (timing, 1000 ticks, rc 0, no Metal aborts):
+  - Firing frame (tick 360): 81.0 ms (host 30.9, fluid step 21.7). It was 142.1 on n-proxy2 and 187.8 on edd49170.
+  - Only tick 360 is over 60 ms after start-up.
+  - p50/p90: 45.22/50.79 ms, against 44.91/48.94 on edd49170. One GPU-busy sample flagged contention; the run was
+    not repeated.
+  - Host p50, ticks 362-630: 0.87 ms against 0.39 (the cut proxies' extra pieces in the step).
+  - Kestrel struck at tick 910; she settled to y 0.495 while Jackdaw floated at 0.70.
+  - What is left of the firing frame: 6 shots at ~4 ms each (openProxy 1.5-2, weigh 2-3) plus first-call warm-up.
