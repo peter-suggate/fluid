@@ -6,14 +6,15 @@ import type { BodyCutHit, BodyCutShot } from '../../runtime/capabilities';
 import { cupWallThickness_m } from '../../../core/scene-shape';
 import { containerWallPlanes } from '../../../core/rigid-assembly-contact';
 import type { BodySnapshot, EntityRecord, FluidExchange, PhysicsCommand, TickIdentity } from '../../contracts';
-import { assertFiniteSnapshot, colliderOrientation, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
+import { assertFiniteSnapshot, BODY_CUT_CAPACITY, colliderOrientation, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
 import { compileSolidChunks, SolidCollisionCache } from '../solid-world/collision';
 import { GPU_RIGID_BODY_CAPACITY } from '../../../core/rigid-capacity';
 import { loadBox3D, type B3Body, type B3Joint, type B3Ray, type B3Shape, type B3World } from './api';
 export interface WorldBody { entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string; bearing?: { anchor: B3Body; joint: B3Joint } }
 const zero = () => ({ x: 0, y: 0, z: 0 });
 /** A hull's cuts beyond its authored ones: each is a texel triple in the shared cut atlas and a loop in every hit test. */
-export const HULL_CUT_CAPACITY = 32;
+/** The shots stop opening a hull at the shared cut capacity (its recipe's, the entity's and theirs). */
+export const HULL_CUT_CAPACITY = BODY_CUT_CAPACITY;
 export class Box3DWorld {
   readonly bodies = new Map<string, WorldBody>();
   private tags = new Map<number, WorldBody>();

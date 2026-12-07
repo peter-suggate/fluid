@@ -1,7 +1,7 @@
 import type { EditorRay } from "../editor-entity";
 import type { SceneDescription } from "../model";
 import { solidPatchListExtends } from "../solid-patch-list";
-import { sceneWithSolidStroke, solidVoxelPatchesKey, type SolidWorldVoxelPatch } from "../solid-world";
+import { sceneWithSolidStroke, solidVoxelPatchesKey, type SolidStrokeOptions, type SolidWorldVoxelPatch } from "../solid-world";
 import { toolValues, type ToolAction, type ToolGesture, type ToolUpdate, type ToolValues, type VoxelToolPlugin } from "./plugin";
 import type { VoxelClipboard } from "./verb";
 import type { VoxelRegion } from "./voxel-access";
@@ -43,14 +43,14 @@ export interface ToolHost {
  * The host has already been told the edit began. This appends the patches,
  * hands the result to the host's preflight, and closes the edit: `finish` when
  * the host stood the accepted document, `cancel` for anything else. True when
- * the document changed.
+ * the document changed. A played game's edits pass `{ bodies: "pass" }` (SolidStrokeOptions).
  */
 export async function publishSolidPatches(host: ToolHost, base: SceneDescription,
-  patches: readonly SolidWorldVoxelPatch[]): Promise<boolean> {
+  patches: readonly SolidWorldVoxelPatch[], options?: SolidStrokeOptions): Promise<boolean> {
   if (patches.length === 0) { await host.cancel(); return false; }
   // A host rejects a stale preflight rather than overwrite another editor's
   // document, so a publish that resolves is the document standing.
-  try { await host.publish(sceneWithSolidStroke(base, patches), base); }
+  try { await host.publish(sceneWithSolidStroke(base, patches, options), base); }
   catch (error) { await host.cancel(); throw error; }
   host.finish();
   return true;

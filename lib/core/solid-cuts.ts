@@ -2,6 +2,9 @@ import type {Quaternion,Vec3} from './model';
 /** An immutable subtraction in the owning surface's local coordinates. */
 export interface SolidBoxCut {readonly center_m:Vec3;readonly halfExtents_m:Vec3;readonly orientation:Quaternion}
 export const SOLID_BOX_CUT_FLOATS=12;
+/** The most box cuts one body holds (its recipe's, its entity's and a game's live shots together): each is a texel
+ * triple in the shared cut atlas and a loop in every hit test. */
+export const BODY_CUT_CAPACITY=32;
 export function validateSolidBoxCuts(cuts:readonly SolidBoxCut[]):void{
  if(!Array.isArray(cuts))throw new Error('Solid cuts must be an array');
  for(const c of cuts){if(!c||![c.center_m?.x,c.center_m?.y,c.center_m?.z,c.halfExtents_m?.x,c.halfExtents_m?.y,c.halfExtents_m?.z,c.orientation?.w,c.orientation?.x,c.orientation?.y,c.orientation?.z].every(Number.isFinite)||![c.halfExtents_m.x,c.halfExtents_m.y,c.halfExtents_m.z].every(v=>v>0)||Math.abs(Math.hypot(c.orientation.w,c.orientation.x,c.orientation.y,c.orientation.z)-1)>1e-5)throw new Error('Invalid oriented solid box cut');}

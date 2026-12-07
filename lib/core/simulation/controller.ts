@@ -398,7 +398,8 @@ export class SimulationController {
         if (!runtime.acceptLiveSolidEdit) return Promise.reject(new Error("this pane takes no live solid edit yet"));
         const tool = sessionToolHost(session, runtime.acceptLiveSolidEdit);
         tool.begin(label);
-        return publishSolidPatches(tool, base, patches);
+        // A played game's dig leaves the bodies to the round: their cuts never reach the document (revert restores them).
+        return publishSolidPatches(tool, base, patches, { bodies: "pass" });
       },
       fluid: () => this.runtime(paneId).interactionFluid,
       revert: () => { this.revertScene(paneId); },
@@ -464,7 +465,7 @@ export class SimulationController {
       if (!patches.length) continue;
       const host = sessionToolHost(session, runtime.acceptLiveSolidEdit!);
       host.begin("Broadside impact");
-      void publishSolidPatches(host, scene, patches).catch(error => {
+      void publishSolidPatches(host, scene, patches, { bodies: "pass" }).catch(error => {
         if (session.scene.getState().scene !== scene) return;
         this.setRunState("paused");
         session.runtime.getState().setNotice(String(error), "warn");

@@ -5,6 +5,7 @@ import { shapeDescription, fluidBodyParts } from '../runtime/physics';
 import { initializeRigidBody } from '../../core/rigid-body';
 import { sampledBodiesReady } from '../../core/sampled-body-loader';
 import type { SampledBodySpec } from '../../core/sampled-body';
+import { registerInteractiveSurfaceBodies } from '../../core/rigid-surface';
 const compiled = new WeakMap<SceneDescription, SceneDescription>();
 function retainDerivedScene(source: SceneDescription, result: SceneDescription): SceneDescription {
   // Application documents are immutable and versioned. Their retained render
@@ -60,3 +61,11 @@ export function sceneSampledBodySpecs(scene: SceneDescription): SampledBodySpec[
     for (const spec of interactionRuntimes.find(f => f.type === behavior.type)?.sampledBodies ?? []) add(spec);
   return [...specs.values()];
 }
+
+// The editor's picking and strokes reach the entities' bodies (core/rigid-surface) through this derivation.
+registerInteractiveSurfaceBodies(scene => {
+  const derived = interactionScene(scene);
+  if (derived === scene) return [];
+  return derived.rigidBodies.slice(scene.rigidBodies.length).filter(body => body.id.startsWith('interactive:'))
+    .map(body => ({ entityId: body.id.slice('interactive:'.length), body }));
+});

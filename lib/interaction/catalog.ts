@@ -2,6 +2,7 @@ import { portsMatch } from "../framework/ports";
 import type { PublicationPort } from "../framework/ports";
 import type { ActionDefinition, ActionSample, BehaviorPlugin, ConfigSchema, DocumentInspection, EditorMetadata, EntityKindPlugin, EntityRecord, InteractionDocument, InteractionPhase, InteractionPlan, JsonObject, PlannedBehavior, PreviewPrimitive, Transform, UnavailablePlugin } from "./contracts";
 import { INTERACTION_PHASES } from "./contracts";
+import { validateSolidBoxCuts } from "../core/solid-cuts";
 
 function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -86,6 +87,15 @@ function editorCheck(editor: EditorMetadata, schema: ConfigSchema) {
 function portCheck(ports: readonly PublicationPort[]) {
   unique(ports, port => port.id, "port");
   for (const port of ports) requireValue(port.representation && ["device", "scene", "generation", "frame"].includes(port.lifetime), "Invalid publication port");
+}
+/** An entity's body cuts (EntityRecord.cuts): known kinds only, each a well-formed box. */
+function bodyCutsCheck(entityId: string, cuts: unknown): void {
+  requireValue(Array.isArray(cuts), `Entity ${entityId}: body cuts must be an array`);
+  for (const cut of cuts) {
+    requireValue(object(cut), `Entity ${entityId}: invalid body cut`);
+    requireValue(cut.kind === "box", `Entity ${entityId}: unknown body cut kind ${JSON.stringify(cut.kind)}`);
+    try { validateSolidBoxCuts([cut as never]); } catch { throw new Error(`Entity ${entityId}: malformed box cut ${JSON.stringify(cut)}`); }
+  }
 }
 function transformCheck(value: unknown): asserts value is Transform {
   requireValue(object(value) && object(value.position_m) && object(value.orientation), "Invalid transform");
@@ -181,6 +191,7 @@ export function createInteractionCatalog(input: {
       requireValue(typeof entity.name === "string" && entity.name.trim(), "Missing entity name");
       transformCheck(entity.transform);
       requireValue(Array.isArray(entity.behaviors), "Missing behavior records");
+      if (entity.cuts !== undefined) bodyCutsCheck(entity.id as string, entity.cuts);
       for (const behavior of entity.behaviors) {
         requireValue(object(behavior), "Invalid behavior record");
         id(behavior.id); id(behavior.type); version(behavior.version); jsonObject(behavior.config);

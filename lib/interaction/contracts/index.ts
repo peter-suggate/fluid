@@ -14,6 +14,18 @@ export interface EntityRecord extends VersionedConfig {
   readonly transform: Transform;
   /** Complete authored composition, initially supplied by the kind's recipe. */
   readonly behaviors: readonly BehaviorRecord[];
+  /** Local cuts the editor made in the entity's body, in the body's frame, after its recipe's own (BodyRecipe.cuts).
+   * Only a body whose recipe takes cuts accepts them; absent (old saves) is none. Validated on load: an unknown kind or
+   * a malformed box fails explicitly. */
+  readonly cuts?: readonly EntityBodyCut[];
+}
+/** A body-local cut: an oriented box (core/solid-cuts SolidBoxCut) tagged with its kind, so later kinds fail on older
+ * readers instead of being read as boxes. */
+export interface EntityBodyCut {
+  readonly kind: "box";
+  readonly center_m: Vec3;
+  readonly halfExtents_m: Vec3;
+  readonly orientation: Quaternion;
 }
 export interface Endpoint { readonly entity: string; readonly behavior: string; readonly port: string }
 export interface Connection { readonly id: string; readonly source: Endpoint; readonly target: Endpoint }

@@ -1,4 +1,4 @@
-import {sceneWithRoundedPlateCuts,copySceneRigidSurfaces} from './rigid-surface';
+import {sceneWithRoundedPlateCuts,sceneWithEntityBodyCuts,copySceneRigidSurfaces} from './rigid-surface';
 import type { SceneDescription } from "./model";
 import { sceneWithClothStroke } from "../cloth/scene-edit";
 import { clothCutForSolidPatch } from "../cloth/round-cut";
@@ -1321,13 +1321,27 @@ export function materializedSolidWorldPages(world: SolidWorld): readonly SolidWo
   return pages;
 }
 
+/** What a stroke does to the interaction entities' bodies (ducks, baskets, hulls). */
+export interface SolidStrokeOptions {
+  /**
+   * 'cut' (the editor's strokes, the default): a clear that meets a body opens it, as a box cut held on its entity
+   * (EntityRecord.cuts), so it saves, loads and undoes with the document; a non-box stroke that meets one fails.
+   * 'pass': the bodies are left as they are. A played game's digs and impacts, whose cuts stay live (a round's
+   * revert must bring the authored bodies back), and a boundary that replays a stroke the document's owner already
+   * composed (the render worker takes a document whose entities changed whole, never as patches).
+   */
+  readonly bodies?: "cut" | "pass";
+}
+
 /** Compile only this stroke over an immutable base; the ground and prior edits are reused. */
 export function sceneWithSolidStroke(base: SceneDescription,
-  patches: readonly SolidWorldVoxelPatch[]): SceneDescription {
+  patches: readonly SolidWorldVoxelPatch[], options: SolidStrokeOptions = {}): SceneDescription {
   const clothEdited = sceneWithClothStroke(base, patches.filter(p => p.operation === "clear" && p.affectsScenery)
     .map(p => clothCutForSolidPatch(base, p)));
   copySceneRigidSurfaces(base,clothEdited);
-  const edited=sceneWithRoundedPlateCuts(clothEdited,patches.filter(p=>p.operation==='clear'&&p.affectsScenery).map(p=>{const bounds=solidWorldVoxelPatchBounds_m(base,p);return {kind:solidPatchKindId(p),box:{minimum_m:bounds.minimum,maximum_m:bounds.maximum}};}));
+  const strokes=patches.filter(p=>p.operation==='clear'&&p.affectsScenery).map(p=>{const bounds=solidWorldVoxelPatchBounds_m(base,p);return {kind:solidPatchKindId(p),box:{minimum_m:bounds.minimum,maximum_m:bounds.maximum}};});
+  const plated=sceneWithRoundedPlateCuts(clothEdited,strokes);
+  const edited=options.bodies==='pass'?plated:sceneWithEntityBodyCuts(plated,strokes);
   copySceneClothSurfaces(clothEdited,edited);
   const scene = { ...edited, solidVoxels: base.solidVoxels.concat(patches) };
   copySceneRigidSurfaces(edited,scene);

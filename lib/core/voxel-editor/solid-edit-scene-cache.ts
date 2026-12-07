@@ -13,7 +13,9 @@ import { EDITOR_HISTORY_LIMIT } from "../stores/history-store";
  */
 export function extendSolidEditScene(base: SceneDescription,
   patches: readonly SolidWorldVoxelPatch[]): SceneDescription {
-  return sceneWithSolidStroke(base, patches);
+  // Patches cross alone only when they are all that changed: a stroke that cut an entity's body changed its
+  // entities, and that document crosses whole, so the bodies here are never the stroke's to cut.
+  return sceneWithSolidStroke(base, patches, { bodies: "pass" });
 }
 
 /**
@@ -58,7 +60,7 @@ export function createSolidEditSceneCache() {
       // Undo and branching history are replacements, not append-only strokes.
       // A mismatched prefix must never be interpreted as a stroke suffix.
       if (!solidPatchListExtends(base.solidVoxels, target.solidVoxels)) return;
-      const prepared = sceneWithSolidStroke(base, target.solidVoxels.slice(base.solidVoxels.length));
+      const prepared = sceneWithSolidStroke(base, target.solidVoxels.slice(base.solidVoxels.length), { bodies: "pass" });
       reuseSolidWorld(prepared, target);
     },
   };

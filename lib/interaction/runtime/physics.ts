@@ -1,6 +1,7 @@
 import type { FluidInflow, Quaternion, RigidBodyDescription, SceneDescription, Vec3 } from '../../core/model';
 import { initializeRigidBody, quaternionMultiply, quaternionRotate, type RigidBodyState } from '../../core/rigid-body';
 import type { BehaviorRuntimeFactory, BodySnapshot, EntityRecord, FluidExchange, PreviewPrimitive, TickIdentity } from '../contracts';
+import { BODY_CUT_CAPACITY, type SolidBoxCut } from '../../core/solid-cuts';
 export interface BodyRecipe {
   shape: PreviewPrimitive;
   motion: 'static' | 'dynamic' | 'kinematic';
@@ -99,9 +100,19 @@ export function colliderOrientation(part: BodyCollider, owner = part.id): Quater
 }
 export const EMPTY_INTERACTIONS = Object.freeze({ schemaVersion: 1 as const, entities: [], connections: [] });
 export const ZERO: Vec3 = { x: 0, y: 0, z: 0 };
+/** Local cuts a body holds at most (core/solid-cuts): its recipe's, the entity's (EntityRecord.cuts) and the shots'. */
+export { BODY_CUT_CAPACITY };
+/** The body's cuts: its recipe's, then the entity's own (editor cuts, in the body frame). */
+function bodyCuts(entity: EntityRecord, recipe: readonly SolidBoxCut[]): SolidBoxCut[] {
+  const own = (entity.cuts ?? []).map(({ center_m, halfExtents_m, orientation }) => ({ center_m: { ...center_m }, halfExtents_m: { ...halfExtents_m }, orientation: { ...orientation } }));
+  const cuts = [...recipe.map(c => structuredClone(c)), ...own];
+  if (cuts.length > BODY_CUT_CAPACITY) throw new Error(`Entity ${entity.id}: ${cuts.length} body cuts exceed the hull's ${BODY_CUT_CAPACITY}`);
+  return cuts;
+}
 export function shapeDescription(entity: EntityRecord, recipe: BodyRecipe): RigidBodyDescription {
   for (const part of recipe.colliders ?? []) colliderOrientation(part, entity.id);
   const shape = recipe.shape;
+  if (entity.cuts?.length && !recipe.cuts) throw new Error(`Entity ${entity.id}: its body takes no cuts, but the entity holds ${entity.cuts.length}`);
   if (recipe.sampledVolume && !recipe.colliders?.length) throw new Error(`Entity ${entity.id}: a sampled-volume body needs its Box3D proxy colliders`);
   return {
     id: `interactive:${entity.id}`, name: entity.name,
@@ -118,7 +129,7 @@ export function shapeDescription(entity: EntityRecord, recipe: BodyRecipe): Rigi
     ...(recipe.appearance ? { appearance: recipe.appearance } : {}),
     ...(recipe.finish ? { finish: recipe.finish } : {}),
     ...(recipe.renderHidden ? { renderHidden: true } : {}),
-    ...(recipe.cuts ? { cuts: recipe.cuts.map(c => structuredClone(c)) } : {}),
+    ...(recipe.cuts ? { cuts: bodyCuts(entity, recipe.cuts) } : {}),
   };
 }
 /** Publish a closed fluid domain or attached obstacles with the parent's
