@@ -591,4 +591,29 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   - `round.sh` and `flood.sh`: GPU runs in a fresh `git archive` snapshot. Both stop on rc 76/77/78 and check
     the system log with `metal-aborts.sh`, which skips the log tool's own lines; those lines echo the search text
     and gave false hits.
-- Waiting on lane G's harness for the mid-sink played round and the regenerated pier picture.
+- Lane G's harness landed in fb82850e (`tools/games/game-play.mts`); `round.sh` uses it unchanged.
+
+## 2026-12-07: the mid-sink played round (show the sinking, on the GPU)
+
+- Run: `TAG=mid-sink SHOTS=300,560,660,760,860 FINAL_SHOT=1 tools/games/broadside/round.sh`. Snapshot fb82850e, plan
+  broadside, check mode. Result: rc 0, 0 GPU errors, 0 Metal aborts in the system log for the run's window, no FAIL.
+- Both ships fire abeam at tick 360 and both are holed. Both holds read 150 L at tick 479 and 420 L (full) by tick 599.
+- Jackdaw struck first. Helms and guns stopped, and the round was held while she sank. It ended at **tick 840** with
+  "Jackdaw is waterlogged and strikes her colours. Player 2 wins the broadside!" That is 8 s after the hits, against
+  3 s before the change.
+- Ride height (body y; the intact rest is about 0.91):
+
+  | tick | Jackdaw | Kestrel |
+  |---|---|---|
+  | 479 | 0.870 | 0.872 |
+  | 599 | 0.845 | 0.853 |
+  | 719 | 0.749 | 0.771 |
+  | 839 | 0.573 | 0.668 |
+  | end | 0.467 | 0.501 |
+
+  Jackdaw settles 0.44 m in the hold, enough to see clearly. Its waist is awash in `final.png`. Kestrel, also holed,
+  sinks almost as far.
+- Pictures (play camera): `~/code/me/fluid-scratch/games/broadside/mid-sink/out/` (t300, t560, t660, t760, t860,
+  final). Jackdaw sinks at the far right of the frame, in view. Kestrel's masts and bow pass through the pier at
+  the near left in t760 and final: the regenerated picture for the pier request in `progress-scenes.md`.
+- Step p50 was 20.4 ms and frame p50 46.7 ms. This was a check-mode run, not a timing figure.
