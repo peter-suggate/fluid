@@ -173,7 +173,10 @@ struct SculptWallRasterVertex {
 `;
 
 export interface SculptWallPipelines { build: GPUComputePipeline; publish: GPUComputePipeline }
-interface CachedPage { page: SculptPage; vertices: GPUBuffer; args: GPUBuffer }
+/** A page's draw arguments are 32 bytes at slot * 32 in the one shared args buffer (offset): Dawn validates
+ * indirect draws once per indirect buffer a render pass reads (a WriteBuffer and a compute pass each), so a buffer
+ * per page cost a validation pass per dug page in every pass that draws the walls. */
+interface CachedPage { page: SculptPage; vertices: GPUBuffer; args: GPUBuffer; offset: number }
 /** Changed pages build together, into staging regions copied to their own buffers. */
 interface Staging { vertices: GPUBuffer; args: GPUBuffer; seeds: GPUBuffer; group: GPUBindGroup }
 export class SculptWallMesh {
@@ -183,6 +186,7 @@ export class SculptWallMesh {
   builtPages = 0;
   private source?: unknown;
   private staging?: Staging;
+  private args?: GPUBuffer;
   constructor(private readonly device: GPUDevice) {
     this.layout = device.createBindGroupLayout({ entries: [90, 91].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" as const } })) });
   }
@@ -194,14 +198,15 @@ export class SculptWallMesh {
   }
   encode(encoder: GPUCommandEncoder, plan: SculptBakePlan | undefined, source: unknown, scene: GPUBindGroup, pipelines: SculptWallPipelines): void {
     const live = new Set([...plan?.pages.values() ?? []].map(page => page.slot));
-    for (const [slot, held] of this.pages) if (!live.has(slot)) { held.vertices.destroy(); held.args.destroy(); this.pages.delete(slot); this.revision++; }
+    for (const [slot, held] of this.pages) if (!live.has(slot)) { held.vertices.destroy(); this.pages.delete(slot); this.revision++; }
     const dirty: CachedPage[] = [];
     for (const page of plan?.pages.values() ?? []) {
       let held = this.pages.get(page.slot);
       if (!held) {
         const vertices = this.device.createBuffer({ label: "Cached sculpt wall triangles", size: SCULPT_WALL_VERTEX_CAPACITY * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-        const args = this.device.createBuffer({ label: "Cached sculpt wall draw", size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-        held = { page, vertices, args }; this.pages.set(page.slot, held); this.revision++; dirty.push(held);
+        if (page.slot >= SCULPT_PAGE_CAPACITY) throw new Error(`Sculpt wall page slot ${page.slot} is outside the ${SCULPT_PAGE_CAPACITY}-page args buffer`);
+        const args = this.args ??= this.device.createBuffer({ label: "Cached sculpt wall draws", size: SCULPT_PAGE_CAPACITY * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+        held = { page, vertices, args, offset: page.slot * 32 }; this.pages.set(page.slot, held); this.revision++; dirty.push(held);
       } else if (held.page !== page || this.source !== source) { held.page = page; dirty.push(held); }
     }
     this.source = source;
@@ -223,7 +228,7 @@ export class SculptWallMesh {
       pass.setPipeline(pipelines.publish); pass.dispatchWorkgroups(batch.length);
       pass.end();
       batch.forEach((held, region) => {
-        encoder.copyBufferToBuffer(staging.args, region * 32, held.args, 0, 32);
+        encoder.copyBufferToBuffer(staging.args, region * 32, held.args, held.offset, 32);
         encoder.copyBufferToBuffer(staging.vertices, region * regionBytes, held.vertices, 0, regionBytes);
       });
     }
@@ -237,10 +242,11 @@ export class SculptWallMesh {
     return { vertices, args, seeds, group };
   }
   draw(pass: GPURenderPassEncoder | GPURenderBundleEncoder): void {
-    for (const held of this.pages.values()) { pass.setVertexBuffer(0, held.vertices); pass.drawIndirect(held.args, 0); }
+    for (const held of this.pages.values()) { pass.setVertexBuffer(0, held.vertices); pass.drawIndirect(held.args, held.offset); }
   }
   destroy(): void {
-    for (const held of this.pages.values()) { held.vertices.destroy(); held.args.destroy(); } this.pages.clear();
+    for (const held of this.pages.values()) held.vertices.destroy(); this.pages.clear();
+    this.args?.destroy(); this.args = undefined;
     if (this.staging) { this.staging.vertices.destroy(); this.staging.args.destroy(); this.staging.seeds.destroy(); this.staging = undefined; }
   }
 }

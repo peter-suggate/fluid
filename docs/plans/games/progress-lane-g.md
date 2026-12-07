@@ -1677,6 +1677,36 @@ the baselines `phys1` ran quiet). Pressure-solve phase, ms:
 
 The fixed-state timing (interleaved, contended) agrees: Canal 2 range p50 7.96 merged against 8.67 split (A/A 7.77).
 
+### The render's unlabelled encoders: Dawn validates indirect draws per indirect buffer (coordinator's request 2, 2026-12-08)
+
+**What the ~50 unlabelled encoders a frame are.**
+- Before each render pass with indirect draws, Dawn encodes one validation pass per distinct indirect buffer the pass
+  reads. Each is a WriteBuffer (an unlabelled Blit) plus a compute pass (an unlabelled `Dawn_ComputePassEncoder`).
+- Dawn's key (IndirectDrawMetadata.h `IndexedIndirectConfig`) is the indirect buffer, the draw type and duplicate base
+  vertex. Index buffers are not part of it, which is why the shared index buffer (g-idx27) changed nothing.
+- Each sculpt wall page owned a 32-byte args buffer (sculpt-wall-mesh.ts). So every dug page cost one validation pass, in
+  the voxel surface pass and again in each cached sun shadow pass.
+- Counted by the new reducer `tools/games/xt/validation.mts` (medians over frames).
+
+**Fix (exact):** one shared args buffer of SCULPT_PAGE_CAPACITY × 32 bytes, with each page at slot × 32. The bytes and the
+draws are the same; only their location changes. The GPU wall tests (undo/redo, overflow publish, bounded sources against
+the full scan) pass with WEBGPU_NODE_MODULE.
+
+Canal 2, 600 ticks, one xctrace capture each (`xt/l2-xt-merge29` = 5bad5d2af's tree, `xt/l2-xt-wall29` = plus this).
+Contended: another process held 21-43% of the GPU.
+
+| | Before | Shared args |
+|---|---|---|
+| Validation passes before Voxel surface mesh rasterization | 34 | 3 |
+| … before each Cached sun shadow pass | 19 | 4 |
+| GPU idle a frame (gaps > 20 µs) | 4.19 ms | 2.10 ms |
+| The render-encode gap (Blit 0 → Blit 0): total / of it encoding | 1.64 / 1.27 ms | 0.75 / 0.45 ms |
+| Gap before the validation run (Blit 83 → unlabelled) | 0.42 ms | gone |
+| Harness step p50 / frame p50 | 13.53 / 18.21 ms | 11.73 / 15.51 ms |
+
+What remains are a single validation pass before each water pass with indirect draws (one buffer each), 3 before the
+voxel pass (imported args, mesh state, walls) and 4 before each shadow pass.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag

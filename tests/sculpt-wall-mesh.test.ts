@@ -45,17 +45,19 @@ ${sculptWallMeshWGSL}` });
     const lattice = { origin_m: [0, 0, 0] as const, cellSize_m: [.1, .1, .1] as const };
     const sphere: SolidWorldVoxelPatch = { operation: "clear", kind: "ellipsoid", affectsScenery: true, minimum: [-5,-5,5], maximumExclusive: [5,5,15] };
     const box: SolidWorldVoxelPatch = { operation: "clear", affectsScenery: true, minimum: [-2,-2,2], maximumExclusive: [2,2,8] };
-    async function read(buffer: GPUBuffer, bytes = buffer.size) {
+    async function read(buffer: GPUBuffer, bytes = buffer.size, offset = 0) {
       const target = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(buffer, 0, target, 0, bytes); device.queue.submit([encoder.finish()]);
+      const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(buffer, offset, target, 0, bytes); device.queue.submit([encoder.finish()]);
       await target.mapAsync(GPUMapMode.READ); const result = target.getMappedRange().slice(0); target.unmap(); target.destroy(); return result;
     }
     async function update(patches: SolidWorldVoxelPatch[]) {
       field.publish(arena, 0, packSvoSculptCuts(patches, lattice));
       const encoder = device.createCommandEncoder(); mesh.encode(encoder, field.bakePlan, "source", group, pipelines); device.queue.submit([encoder.finish()]);
       const vertices: string[] = [];
+      // Every page's draw arguments live in one shared indirect buffer, 32 bytes at slot * 32 (one Dawn validation pass).
+      assert.ok([...mesh.pages.values()].every((held, _, all) => held.args === all[0]!.args && held.offset === held.page.slot * 32));
       for (const held of mesh.pages.values()) {
-        const args = new Uint32Array(await read(held.args));
+        const args = new Uint32Array(await read(held.args, 32, held.offset));
         assert.equal(args[0], args[4], "ordinary cuts must use cached triangles, not overflow proxies");
         assert.equal(args[0]! % 3, 0);
         if (!args[0]) continue;
@@ -81,12 +83,14 @@ ${sculptWallMeshWGSL}` });
       // Exercise bounded overflow publication explicitly, without manufacturing
       // pathological geometry or reading a count in the production path.
       const page = [...mesh.pages.values()][0]!;
-      device.queue.writeBuffer(page.args,16,new Uint32Array([SCULPT_WALL_VERTEX_CAPACITY+3]));
+      // The page's vertices and a copy of its draw arguments are region zero of the publish pass's arrays.
+      const ownArgs = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+      const seed = device.createCommandEncoder(); seed.copyBufferToBuffer(page.args, page.offset, ownArgs, 0, 32); device.queue.submit([seed.finish()]);
+      device.queue.writeBuffer(ownArgs,16,new Uint32Array([SCULPT_WALL_VERTEX_CAPACITY+3]));
       const overflow = device.createCommandEncoder(), pass = overflow.beginComputePass();
-      // The page's own buffers are region zero of the publish pass's arrays.
-      const own = device.createBindGroup({ layout: mesh.layout, entries: [{ binding: 90, resource: { buffer: page.vertices } }, { binding: 91, resource: { buffer: page.args } }] });
+      const own = device.createBindGroup({ layout: mesh.layout, entries: [{ binding: 90, resource: { buffer: page.vertices } }, { binding: 91, resource: { buffer: ownArgs } }] });
       pass.setPipeline(pipelines.publish); pass.setBindGroup(0,group); pass.setBindGroup(1,own); pass.dispatchWorkgroups(1); pass.end(); device.queue.submit([overflow.finish()]);
-      assert.equal(new Uint32Array(await read(page.args))[0],36);
+      assert.equal(new Uint32Array(await read(ownArgs))[0],36); ownArgs.destroy();
       const proxy = new Uint32Array(await read(page.vertices,36*32));
       for(let i=0;i<36;i++){assert.equal(proxy[i*8+3],0xffffffff);assert.equal(proxy[i*8+7],page.page.slot);}
       assert.deepEqual(await update([]),[]); assert.equal(mesh.pages.size,0,"undo-all removes every cached page");
@@ -149,9 +153,9 @@ ${wgsl}` });
     const near: SolidWorldVoxelPatch = { operation: "clear", kind: "ellipsoid", affectsScenery: true, minimum: [-5,-5,5], maximumExclusive: [5,5,15] };
     const box: SolidWorldVoxelPatch = { operation: "clear", affectsScenery: true, minimum: [-3,6,8], maximumExclusive: [3,12,16] };
     const far: SolidWorldVoxelPatch = { operation: "clear", kind: "ellipsoid", affectsScenery: true, minimum: [-5,-5,-35], maximumExclusive: [5,5,-25] };
-    async function read(buffer: GPUBuffer, bytes = buffer.size) {
+    async function read(buffer: GPUBuffer, bytes = buffer.size, offset = 0) {
       const target = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(buffer, 0, target, 0, bytes); device.queue.submit([encoder.finish()]);
+      const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(buffer, offset, target, 0, bytes); device.queue.submit([encoder.finish()]);
       await target.mapAsync(GPUMapMode.READ); const result = target.getMappedRange().slice(0); target.unmap(); target.destroy(); return result;
     }
     async function triangles(patches: SolidWorldVoxelPatch[]) {
@@ -161,7 +165,7 @@ ${wgsl}` });
         const encoder = device.createCommandEncoder(); mesh.encode(encoder, field.bakePlan, patches, group, pipelines); device.queue.submit([encoder.finish()]);
         const vertices: string[] = [];
         for (const held of mesh.pages.values()) {
-          const count = new Uint32Array(await read(held.args))[0]!;
+          const count = new Uint32Array(await read(held.args, 32, held.offset))[0]!;
           if (count) { const u = new Uint32Array(await read(held.vertices, count * 32)); for (let i = 0; i < u.length; i += 24) vertices.push(Array.from(u.subarray(i, i + 24)).join(",")); }
         }
         built.push(vertices.sort());

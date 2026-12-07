@@ -82,7 +82,7 @@ export async function benchmarkSculptWallCamera(input: {
   let cachedVertices = 0, overflowPages = 0;
   for (const held of cache.pages.values()) {
     const read = device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(held.args,0,read,0,32); device.queue.submit([encoder.finish()]);
+    const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(held.args,held.offset,read,0,32); device.queue.submit([encoder.finish()]);
     await read.mapAsync(GPUMapMode.READ); const args = new Uint32Array(read.getMappedRange());
     cachedVertices += args[0]!; if(args[0]!==args[4]) overflowPages++;
     read.unmap(); read.destroy();
