@@ -3,7 +3,8 @@ import { rasterHorizonBudgetWGSL, rasterHorizonRangeProducerWGSL, rasterHorizonI
 export { rasterHorizonBudgetWGSL } from "./raster-ao-budget";
 import { RASTER_MAX_LOCAL_SHADOW_VIEWS, RASTER_LIGHTING_PARAM_BYTES, RASTER_LOCAL_LOOKUP_WORD, RASTER_LOCAL_LAYOUT_WORD, RASTER_POINT_SHADOW_SIZE, rasterLocalShadowViews, rasterLocalMapsComplete, rasterShadowTile, rasterShadowAtlasWGSL, type RasterLocalShadowView } from "./raster-local-shadows";
 import { rasterLightVisibilityWGSL } from "./raster-light-visibility";
-import { importedSurfaceShadowWGSL, importedSurfaceShadowCullWGSL, importedSurfaceShadowCullRecords, NATIVE_SHADOW_ARGUMENT_WORDS, type ImportedSurfaceShadowGroup } from "./imported-surface-shadow";
+import { importedSurfaceShadowWGSL, importedSurfaceShadowCullWGSL, importedSurfaceShadowCullRecords, NATIVE_SHADOW_ARGUMENT_WORDS, NATIVE_CLUSTER_ARGUMENT_WORDS, type ImportedSurfaceShadowGroup, type ImportedSurfaceShadowClusters } from "./imported-surface-shadow";
+import { MESH_SURFACE_CLUSTER_TRIANGLES } from "../../../core/imported-assets/mesh-volume-surface";
 import { SVO_SURFACE_MESH_MODE, SVO_SURFACE_MESH_STATE as M } from "../primary-visibility/svo-surface-mesh";
 
 /** Preview backend. Fixed world-space coverage is deliberately independent of the camera. */
@@ -45,12 +46,18 @@ export interface RasterTemporalFrame {
   readonly inputs?: { readonly redraw: { x: number; y: number; width: number; height: number }; readonly spheres: Float32Array;
     readonly lights: readonly { x: number; y: number; z: number }[] };
 }
+/** One asset group of native shadow casters: its instances, its level-zero range and clusters, and its mesh, readable as storage. */
+export type NativeShadowCasterGroup = ImportedSurfaceShadowGroup & ImportedSurfaceShadowClusters & { readonly vertices: GPUBuffer; readonly indices: GPUBuffer };
 export interface RasterAoPipelines {
   shadow: GPURenderPipeline;
   nativeShadow?: GPURenderPipeline;
   /** Zero each layer's native caster counts, then keep the instances that cast into that layer's redraw. */
   nativeCullReset?: GPUComputePipeline;
   nativeCull?: GPUComputePipeline;
+  /** Keep the clusters of the instances that cast into a layer's redraw only in part, and draw them: plain, then tested. */
+  nativeClusterCull?: GPUComputePipeline;
+  nativeClusterPlain?: GPURenderPipeline;
+  nativeCluster?: GPURenderPipeline;
   /** Moving triangle casters (cloth), drawn over a copy of the cached maps. */
   triangleShadow?: GPURenderPipeline;
   nativeCut?: GPURenderPipeline;
@@ -633,6 +640,12 @@ fn rasterShadowRedrawCentre()->vec3f{
 fn rasterShadowRedrawHalf()->vec3f{
   return (vec3f(rasterShadowRedraw.maximum.xyz-rasterShadowRedraw.minimum.xyz)*.5+vec3f(2.0))*dry.mapping.cellSize;
 }
+// The rectangle a partial redraw clears: the redraw's, two texels wider each
+// way for rasterization. Every caster over it must be drawn again.
+fn rasterShadowClearedRectangle(layer:u32)->vec4f{
+  let redraw=rasterShadowRectangle(rasterShadowRedrawCentre(),rasterShadowRedrawHalf(),layer);
+  return vec4f(redraw.xy,redraw.zw+vec2f(4.0/rasterShadowMapSize()));
+}
 // Whether a quad casts into the redrawn rectangle of a map.
 fn rasterShadowCasterRedrawn(quad:SurfaceQuad,layer:u32)->bool{
   // A triangle's points are offsets from its origin: up to eight extents for
@@ -640,7 +653,7 @@ fn rasterShadowCasterRedrawn(quad:SurfaceQuad,layer:u32)->bool{
   var span=vec3f(meshQuadExtent(quad));var middle=vec3f(meshQuadOrigin(quad))+span*.5;
   if(meshDualTriangle(quad)){middle=vec3f(meshQuadOrigin(quad))+span*4.0;span*=8.0;}else if(meshTriangle(quad)){span*=2.0;}
   let caster=rasterShadowRectangle(dry.mapping.worldOrigin+middle*dry.mapping.cellSize,span*.5*dry.mapping.cellSize,layer);
-  let redraw=rasterShadowRectangle(rasterShadowRedrawCentre(),rasterShadowRedrawHalf(),layer);
+  let redraw=rasterShadowClearedRectangle(layer);
   return all(abs(caster.xy-redraw.xy)<=caster.zw+redraw.zw);
 }
 // List the casters of a partial redraw: the quads over the redrawn rectangle
@@ -735,8 +748,8 @@ struct RasterTriangleShadowVertex { @builtin(position) position:vec4f, @location
   let p=array<vec2f,6>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
   let layer=rasterLighting.control.y;
   if(rasterShadowRedrawWhole()){return vec4f(p[vertex],1,1);}
-  let redraw=rasterShadowRectangle(rasterShadowRedrawCentre(),rasterShadowRedrawHalf(),layer);
-  return vec4f(redraw.xy+p[vertex]*(redraw.zw+vec2f(4.0/rasterShadowMapSize())),1,1);
+  let cleared=rasterShadowClearedRectangle(layer);
+  return vec4f(cleared.xy+p[vertex]*cleared.zw,1,1);
 }
 // Cull only the same radial emitter envelope excluded by direct-light rays.
 @fragment fn rasterShadowOpaqueFragment(@builtin(position) pixel:vec4f)->@builtin(frag_depth) f32{
@@ -938,17 +951,30 @@ export class SvoRasterAo {
   private mapsComplete = false;
   private spotCount = 0;
   private shadowPhysicalLayers = 2;
-  /** Native casters per asset group: its level-zero index range and its range of instance records. */
-  private nativeGroups: readonly (ImportedSurfaceShadowGroup & { readonly indexCount: number; readonly firstIndex: number })[] = [];
+  /** Native casters per asset group: its level-zero index range and clusters, its range of instance records, and its mesh. */
+  private nativeGroups: readonly NativeShadowCasterGroup[] = [];
   private nativeRecords: Uint32Array = new Uint32Array();
-  /** Per layer and asset group, one indexed indirect record whose instance count the cull writes. */
+  /** Instances times clusters of their asset, over all groups. */
+  private nativePairs = 0;
+  /**
+   * Per layer and asset group, one indexed indirect record whose instance count
+   * the cull writes; after all of those, per route (plain, tested) one cluster
+   * indirect record each.
+   */
   nativeDrawArguments?: GPUBuffer;
-  /** Per layer, the instance records the cull kept, at each group's first instance. */
+  /**
+   * Per layer, the instance records the cull kept whole, at each group's first
+   * instance; after all of those, per route (plain, tested) and layer the
+   * clusters it kept, at each group's first pair.
+   */
   nativeCulledInstances?: GPUBuffer;
   private nativeCullRecords?: GPUBuffer;
   private nativeCullLayers = 0;
   private nativeCullGroup?: GPUBindGroup;
   private readonly nativeCullLayout: GPUBindGroupLayout;
+  /** A group's mesh as the cluster draw reads it: positions and indices. */
+  private readonly nativeClusterLayout: GPUBindGroupLayout;
+  private nativeClusterGroups: (GPUBindGroup | undefined)[] = [];
 
   constructor(private readonly device: GPUDevice) {
     this.aoRange=device.createBuffer({label:"Visible AO footprint range",size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC});
@@ -1009,6 +1035,8 @@ export class SvoRasterAo {
     this.nativeCullLayout=device.createBindGroupLayout({label:"Native shadow caster cull",entries:[
       {binding:40,visibility:GPUShaderStage.COMPUTE,buffer:{type:"read-only-storage"}},
       {binding:41,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}},{binding:42,visibility:GPUShaderStage.COMPUTE,buffer:{type:"storage"}}]});
+    this.nativeClusterLayout=device.createBindGroupLayout({label:"Native shadow cluster mesh",entries:[
+      {binding:43,visibility:GPUShaderStage.VERTEX,buffer:{type:"read-only-storage"}},{binding:44,visibility:GPUShaderStage.VERTEX,buffer:{type:"read-only-storage"}}]});
     this.emptyGroup=device.createBindGroup({layout:this.emptyLayout,entries:[]});
     this.aoLayout=device.createBindGroupLayout({entries:[uniform,aoRange,{binding:23,visibility:GPUShaderStage.FRAGMENT|GPUShaderStage.COMPUTE,texture:{sampleType:"unfilterable-float"}},
       {binding:1,visibility:GPUShaderStage.COMPUTE,texture:{sampleType:"depth",viewDimension:"2d-array"}},
@@ -1057,8 +1085,17 @@ export class SvoRasterAo {
     ]);
     const mapped=mappedModule?await Promise.all(["rasterLightsMain","rasterExactEdgesMain","rasterInlineEdgesMain"].map(entryPoint=>this.device.createComputePipelineAsync({label:`Cached-map ${entryPoint}`,layout:this.device.createPipelineLayout({bindGroupLayouts:[scene,split,this.lightLayout]}),compute:{module:mappedModule,entryPoint}}))):[];
     const cullLayout=this.device.createPipelineLayout({bindGroupLayouts:[scene,this.emptyLayout,this.shadowLayout,this.nativeCullLayout]});
-    const [nativeCullReset,nativeCull]=nativeShadows?await Promise.all(["rasterNativeCullReset","rasterNativeCullMain"].map(entryPoint=>
-      this.device.createComputePipelineAsync({label:`Native shadow caster ${entryPoint==="rasterNativeCullMain"?"cull":"cull reset"}`,layout:cullLayout,compute:{module,entryPoint}}))):[];
+    const [nativeCullReset,nativeCull,nativeClusterCull]=nativeShadows?await Promise.all(["rasterNativeCullReset","rasterNativeCullMain","rasterNativeClusterCullMain"].map(entryPoint=>
+      this.device.createComputePipelineAsync({label:`Native shadow caster ${({rasterNativeCullReset:"cull reset",rasterNativeCullMain:"cull",rasterNativeClusterCullMain:"cluster cull"})[entryPoint]}`,layout:cullLayout,compute:{module,entryPoint}}))):[];
+    // The mesh arena's group stays empty, as for moving triangle casters: the
+    // vertex stage's storage-buffer budget holds the cluster mesh instead.
+    // A plain cluster needs no fragment stage: its depth is the rasterized one.
+    const clusterPipeline=(label:string,tested:boolean)=>this.device.createRenderPipelineAsync({label,
+      layout:this.device.createPipelineLayout({bindGroupLayouts:[scene,this.emptyLayout,this.shadowLayout,this.nativeClusterLayout]}),
+      vertex:{module,entryPoint:"rasterNativeClusterVertex",buffers:[{arrayStride:8,stepMode:"instance",attributes:[{shaderLocation:0,offset:0,format:"uint32x2"}]}]},
+      ...(tested?{fragment:{module,entryPoint:"rasterNativeShadowFragment",targets:[]}}:{}),
+      primitive:{topology:"triangle-list",cullMode:"none"},depthStencil:{format:"depth32float",depthWriteEnabled:true,depthCompare:"less"}});
+    const [nativeClusterPlain,nativeCluster] = nativeShadows ? await Promise.all([clusterPipeline("Native asset shadow caster clusters (plain)",false),clusterPipeline("Native asset shadow caster clusters (tested)",true)]) : [];
     const nativeCachedCut = nativeShadows ? await this.device.createRenderPipelineAsync({label:"Cached sculpt wall shadow triangles",layout,
       vertex:{module,entryPoint:"rasterCachedWallVertex",buffers:[sculptWallVertexLayout]},fragment:{module,entryPoint:"rasterCachedWallFragment",targets:[]},
       primitive:{topology:"triangle-list",cullMode:"none"},depthStencil:{format:"depth32float",depthWriteEnabled:true,depthCompare:"less"}}) : undefined;
@@ -1077,7 +1114,7 @@ export class SvoRasterAo {
       this.device.createComputePipelineAsync({label:"Temporal visibility tile dispatch",layout:temporalLayout,compute:{module,entryPoint:"rasterFinalizeTiles"}}),
       this.device.createComputePipelineAsync({label:"Moving caster sun-map cells",layout:this.device.createPipelineLayout({bindGroupLayouts:[scene,this.casterMaskLayout,this.shadowLayout,this.triangleCasterLayout]}),compute:{module,entryPoint:"rasterCasterMaskMain"}}),
     ]);
-    return {temporalSelf,temporalList,temporalFinalize,casterMask,triangleShadow,shadow,terrain,casters,ao,nativeShadow,nativeCullReset,nativeCull,nativeCut,nativeCachedCut,lights,lightEdges,aoTiled,classify,finalize,exactEdges,exactFinalize,inlineEdges,exactContact,aoRange,mappedLights:mapped[0],mappedExactEdges:mapped[1],mappedInlineEdges:mapped[2]};
+    return {temporalSelf,temporalList,temporalFinalize,casterMask,triangleShadow,shadow,terrain,casters,ao,nativeShadow,nativeCullReset,nativeCull,nativeClusterCull,nativeClusterPlain,nativeCluster,nativeCut,nativeCachedCut,lights,lightEdges,aoTiled,classify,finalize,exactEdges,exactFinalize,inlineEdges,exactContact,aoRange,mappedLights:mapped[0],mappedExactEdges:mapped[1],mappedInlineEdges:mapped[2]};
   }
   private readonly triangleCasterLayout: GPUBindGroupLayout;
   private readonly emptyLayout: GPUBindGroupLayout;
@@ -1119,31 +1156,37 @@ export class SvoRasterAo {
   }
   /**
    * Full-detail native casters: per asset group its level-zero index range and
-   * its range of `records` (primitive, radius bits per instance). Every layer
-   * gets its own culled copy, sized for the layers the maps hold now.
+   * clusters, its mesh, and its range of `records` (primitive, radius bits per
+   * instance). Every layer gets its own culled copy, sized for the layers the
+   * maps hold now.
    */
-  setNativeCasters(groups:readonly (ImportedSurfaceShadowGroup&{readonly indexCount:number;readonly firstIndex:number})[],records:Uint32Array):void{
+  setNativeCasters(groups:readonly NativeShadowCasterGroup[],records:Uint32Array):void{
     this.releaseNativeCasters();this.nativeGroups=groups;this.nativeRecords=records;this.sizeNativeCasters();
   }
   private releaseNativeCasters():void{
     this.nativeDrawArguments?.destroy();this.nativeCulledInstances?.destroy();this.nativeCullRecords?.destroy();
     this.nativeDrawArguments=this.nativeCulledInstances=this.nativeCullRecords=this.nativeCullGroup=undefined;this.nativeCullLayers=0;
+    this.nativeClusterGroups=[];this.nativePairs=0;
   }
   /** Bytes of the per-layer native caster buffers. */
   get nativeCasterBytes():number{return (this.nativeDrawArguments?.size??0)+(this.nativeCulledInstances?.size??0)+(this.nativeCullRecords?.size??0);}
   private sizeNativeCasters():void{
-    const layers=this.shadowLayerCount,instances=this.nativeRecords.length/2;
-    if(!this.nativeGroups.length||!instances||this.nativeCullLayers===layers)return;
+    const layers=this.shadowLayerCount,instances=this.nativeRecords.length/2,groups=this.nativeGroups.length;
+    if(!groups||!instances||this.nativeCullLayers===layers)return;
     this.releaseNativeCasters();this.nativeCullLayers=layers;
-    const args=new Uint32Array(layers*this.nativeGroups.length*NATIVE_SHADOW_ARGUMENT_WORDS);
-    for(let layer=0;layer<layers;layer++)this.nativeGroups.forEach((group,index)=>args.set([group.indexCount,0,group.firstIndex,0,0],(layer*this.nativeGroups.length+index)*NATIVE_SHADOW_ARGUMENT_WORDS));
     const records=importedSurfaceShadowCullRecords(this.nativeGroups,this.nativeRecords,layers);
+    const pairs=this.nativePairs=records[3]!,clusterArgs=layers*groups*NATIVE_SHADOW_ARGUMENT_WORDS;
+    const args=new Uint32Array(clusterArgs+2*layers*groups*NATIVE_CLUSTER_ARGUMENT_WORDS);
+    for(let layer=0;layer<layers;layer++)this.nativeGroups.forEach((group,index)=>args.set([group.indexCount,0,group.firstIndex,0,0],(layer*groups+index)*NATIVE_SHADOW_ARGUMENT_WORDS));
+    for(let record=0;record<2*layers*groups;record++)args.set([MESH_SURFACE_CLUSTER_TRIANGLES*3,0,0,0],clusterArgs+record*NATIVE_CLUSTER_ARGUMENT_WORDS);
     const upload=(label:string,data:Uint32Array<ArrayBuffer>,usage:number)=>{const buffer=this.device.createBuffer({label,size:data.byteLength,usage,mappedAtCreation:true});new Uint32Array(buffer.getMappedRange()).set(data);buffer.unmap();return buffer;};
-    this.nativeDrawArguments=upload("Native shadow culled indexed arguments",args,GPUBufferUsage.STORAGE|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_SRC);
+    this.nativeDrawArguments=upload("Native shadow culled indexed and cluster arguments",args,GPUBufferUsage.STORAGE|GPUBufferUsage.INDIRECT|GPUBufferUsage.COPY_SRC);
     this.nativeCullRecords=upload("Native shadow caster cull records",records,GPUBufferUsage.STORAGE);
-    this.nativeCulledInstances=this.device.createBuffer({label:"Native shadow culled instance records",size:layers*instances*8,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_SRC});
+    this.nativeCulledInstances=this.device.createBuffer({label:"Native shadow culled instance and cluster records",size:layers*(instances+2*pairs)*8,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_SRC});
     this.nativeCullGroup=this.device.createBindGroup({layout:this.nativeCullLayout,entries:[{binding:40,resource:{buffer:this.nativeCullRecords}},
       {binding:41,resource:{buffer:this.nativeCulledInstances}},{binding:42,resource:{buffer:this.nativeDrawArguments}}]});
+    this.nativeClusterGroups=this.nativeGroups.map(group=>group.clusters.length?this.device.createBindGroup({label:`${group.asset} shadow cluster mesh`,layout:this.nativeClusterLayout,
+      entries:[{binding:43,resource:{buffer:group.vertices}},{binding:44,resource:{buffer:group.indices}}]}):undefined);
   }
   /** Draws one layer's culled native casters; `bindMesh` binds a group's asset vertices and indices. */
   drawNativeCasters(pass:GPURenderPassEncoder,layer:number,bindMesh:(group:number)=>void):void{
@@ -1153,6 +1196,26 @@ export class SvoRasterAo {
       bindMesh(index);
       pass.setVertexBuffer(1,this.nativeCulledInstances!,(layer*instances+group.firstInstance)*8,group.instanceCount*8);
       pass.drawIndexedIndirect(this.nativeDrawArguments!,(layer*this.nativeGroups.length+index)*NATIVE_SHADOW_ARGUMENT_WORDS*4);
+    });
+  }
+  /**
+   * Draws the clusters one layer's cull kept on one route (0 plain, 1 tested),
+   * a group at a time, with that route's pipeline set. Its layout leaves the
+   * mesh arena's group empty; the caller rebinds that group after.
+   */
+  private drawNativeClusters(pass:GPURenderPassEncoder,layer:number,route:number):void{
+    if(!this.nativeCulledInstances||!this.nativeDrawArguments||layer>=this.nativeCullLayers||!this.nativePairs)return;
+    const layers=this.nativeCullLayers,instances=this.nativeRecords.length/2,groups=this.nativeGroups.length;
+    pass.setBindGroup(1,this.emptyGroup);
+    let first=0;
+    this.nativeGroups.forEach((group,index)=>{
+      const pairs=group.instanceCount*group.clusters.length,bind=this.nativeClusterGroups[index];
+      if(pairs&&bind){
+        pass.setBindGroup(3,bind);
+        pass.setVertexBuffer(0,this.nativeCulledInstances!,(layers*instances+(route*layers+layer)*this.nativePairs+first)*8,pairs*8);
+        pass.drawIndirect(this.nativeDrawArguments!,(layers*groups*NATIVE_SHADOW_ARGUMENT_WORDS+((route*layers+layer)*groups+index)*NATIVE_CLUSTER_ARGUMENT_WORDS)*4);
+      }
+      first+=pairs;
     });
   }
   /**
@@ -1317,6 +1380,12 @@ export class SvoRasterAo {
       cull.setPipeline(pipelines.nativeCull);
       const groups=Math.ceil(this.nativeRecords.length/2/64);
       for(let layer=0;layer<this.shadowLayerCount;layer++){cull.setBindGroup(2,this.shadowGroups[layer]!);cull.dispatchWorkgroups(groups);}
+      if(pipelines.nativeClusterCull&&this.nativePairs){
+        // The clusters of the instances only part of which casts into a layer's redraw.
+        cull.setPipeline(pipelines.nativeClusterCull);
+        const pairGroups=Math.ceil(this.nativePairs/64);
+        for(let layer=0;layer<this.shadowLayerCount;layer++){cull.setBindGroup(2,this.shadowGroups[layer]!);cull.dispatchWorkgroups(Math.min(pairGroups,65535),Math.ceil(pairGroups/65535));}
+      }
       cull.end();
     }
     // The casters of a partial redraw, then their count for the draws below.
@@ -1334,7 +1403,13 @@ export class SvoRasterAo {
         const tile=rasterShadowTile(this.localViews[layer-2],layer,this.spotCount,this.shadowResolution);
         pass.setViewport(tile.x,tile.y,tile.size,tile.size,0,1);pass.setScissorRect(tile.x,tile.y,tile.size,tile.size);
         pass.setBindGroup(2,this.shadowGroups[layer]);pass.setPipeline(pipelines.terrain);pass.drawIndirect(this.cache,0);pass.setPipeline(pipelines.shadow);pass.drawIndirect(this.cache,16);
-        if(pipelines.nativeShadow&&drawNative){pass.setPipeline(pipelines.nativeShadow);drawNative(pass,layer,pipelines.nativeCut,pipelines.nativeCachedCut);}
+        if(pipelines.nativeShadow&&drawNative){
+          pass.setPipeline(pipelines.nativeShadow);drawNative(pass,layer,pipelines.nativeCut,pipelines.nativeCachedCut);
+          if(pipelines.nativeClusterPlain&&pipelines.nativeCluster&&this.nativePairs){
+            pass.setPipeline(pipelines.nativeClusterPlain);this.drawNativeClusters(pass,layer,0);
+            pass.setPipeline(pipelines.nativeCluster);this.drawNativeClusters(pass,layer,1);pass.setBindGroup(1,mesh);
+          }
+        }
         layer++;
       }while(layer<this.shadowLayerCount&&rasterShadowTile(this.localViews[layer-2],layer,this.spotCount,this.shadowResolution).layer===physical);
       pass.end();

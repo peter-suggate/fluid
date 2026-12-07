@@ -1330,7 +1330,7 @@ export class SparseVoxelDrySceneRenderer {
       finestTrianglesAcrossInstances: this.importedSurfaceInstances.reduce((sum,instance)=>sum+(this.importedSurfaceMeshes.get(instance.asset)?.count??0)/3,0),
       sharedNativeMeshBytes: [...this.importedSurfaceMeshes.values()].reduce((sum,mesh)=>sum+mesh.vertices.size+mesh.indices.size,0) };
   }
-  private importedSurfaceMeshes = new Map<string, { volume: ReturnType<typeof meshAssetVolume>; vertices: GPUBuffer; indices: GPUBuffer; count: number; levels: ReturnType<typeof meshVolumeSurface>["levels"]; radius: number }>();
+  private importedSurfaceMeshes = new Map<string, { volume: ReturnType<typeof meshAssetVolume>; vertices: GPUBuffer; indices: GPUBuffer; count: number; levels: ReturnType<typeof meshVolumeSurface>["levels"]; clusters: ReturnType<typeof meshVolumeSurface>["clusters"]; radius: number }>();
   private importedSurfaceInstances: { index: number; asset: string }[] = [];
   private surfaceMeshPipelines?: SvoDrySplitPipelineBundle["surfaceMesh"];
   private readonly rasterPrimary: boolean;
@@ -5434,11 +5434,11 @@ export class SparseVoxelDrySceneRenderer {
             geometryChanged = true;
             held?.vertices.destroy(); held?.indices.destroy();
             const surface = meshVolumeSurface(volume);
-            const vertices = this.device.createBuffer({ label: `${asset} native surface vertices`, size: Math.max(4, surface.positions.byteLength), usage: GPUBufferUsage.VERTEX, mappedAtCreation: true });
-            const indices = this.device.createBuffer({ label: `${asset} native surface indices`, size: Math.max(4, surface.indices.byteLength), usage: GPUBufferUsage.INDEX, mappedAtCreation: true });
+            const vertices = this.device.createBuffer({ label: `${asset} native surface vertices`, size: Math.max(4, surface.positions.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE, mappedAtCreation: true });
+            const indices = this.device.createBuffer({ label: `${asset} native surface indices`, size: Math.max(4, surface.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.STORAGE, mappedAtCreation: true });
             new Float32Array(vertices.getMappedRange()).set(surface.positions); vertices.unmap();
             new Uint32Array(indices.getMappedRange()).set(surface.indices); indices.unmap();
-            this.importedSurfaceMeshes.set(asset, { volume, vertices, indices, count: surface.levels[0]!.count, levels: surface.levels, radius: Math.hypot(...volume.header.dimensions.map(v => v * volume.header.cellSize / 2)) });
+            this.importedSurfaceMeshes.set(asset, { volume, vertices, indices, count: surface.levels[0]!.count, levels: surface.levels, clusters: surface.clusters, radius: Math.hypot(...volume.header.dimensions.map(v => v * volume.header.cellSize / 2)) });
           }
           instances.push({ index: i, asset });
         }
@@ -5461,8 +5461,8 @@ export class SparseVoxelDrySceneRenderer {
         const shadows=importedSurfaceShadowInstances(instances,asset=>this.importedSurfaceMeshes.get(asset)!.radius);
         this.importedShadowGroups=shadows.groups;
         this.rasterAo.setNativeCasters(shadows.groups.map(group=>{
-          const level=this.importedSurfaceMeshes.get(group.asset)!.levels[0]!;
-          return {...group,indexCount:level.count,firstIndex:level.first};
+          const mesh=this.importedSurfaceMeshes.get(group.asset)!,level=mesh.levels[0]!;
+          return {...group,indexCount:level.count,firstIndex:level.first,clusters:mesh.clusters,vertices:mesh.vertices,indices:mesh.indices};
         }),shadows.records);
       }
     }

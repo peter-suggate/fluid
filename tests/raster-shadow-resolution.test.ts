@@ -44,9 +44,11 @@ test("GPU shadow resizing preserves screen targets and native casters, with matc
     const raster=new SvoRasterAo(device);
     const internal=raster as unknown as Record<string,any>;
     const output=device.createBuffer({size:16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+    const owned:GPUBuffer[]=[];
     try{
       raster.update([-32,0,-40],[64,8,80],[.25,.25,.25],[0,1,0]);raster.ensureSize(32,24);
-      raster.setNativeCasters([{asset:"caster",firstInstance:0,instanceCount:1,indexCount:3,firstIndex:0}],new Uint32Array([0,0x3f800000]));
+      const mesh=device.createBuffer({size:16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.VERTEX|GPUBufferUsage.INDEX});owned.push(mesh);
+      raster.setNativeCasters([{asset:"caster",firstInstance:0,instanceCount:1,indexCount:3,firstIndex:0,clusters:[{first:0,count:1,centre:[0,0,0],half:[1,1,1]}],vertices:mesh,indices:mesh}],new Uint32Array([0,0x3f800000]));
       const stable=Object.fromEntries(["params","cache","ao","aoRange","aoImportance","shadowVisibility","lightVisibility","guide","tileRequests","exactRequests","nativeDrawArguments","nativeCulledInstances","shadowGroups"].map(k=>[k,internal[k]]));
       const source=rasterAoConsumerWGSL();
       const declarations=source.slice(source.indexOf("struct RasterSpot"),source.indexOf("@group(2) @binding(21)"));
@@ -72,6 +74,6 @@ test("GPU shadow resizing preserves screen targets and native casters, with matc
         }
       }
       assert.ok(rasterAoProducerWGSL(true).includes("pixel.xy-vec2f(rasterAtlasTile(layer).xy)"));
-    }finally{output.destroy();raster.destroy();}
+    }finally{output.destroy();for(const buffer of owned)buffer.destroy();raster.destroy();}
   });
 });
