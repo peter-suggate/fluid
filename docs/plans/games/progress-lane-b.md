@@ -710,3 +710,30 @@ the same validator.
     the first impact, while the test re-drives it at 3 m/s.
   - The stem ends held against the wall (within 2 cm).
   - Passes on HEAD and with lane N's files.
+
+## 2026-12-08: Proxy cuts A/B, n-proxy2 (incremental mass), and the firing frame attributed
+
+Run in timing mode, 1000 ticks, PLAN=broadside. Base is HEAD edd49170; the clone is
+fluid-scratch/games/n-proxy2. All four runs were valid (rc 0, 0 Metal aborts, 0 GPU errors).
+
+| | base | n-proxy2 |
+|---|---|---|
+| frame p50 / p90 | 44.91 / 48.94 | 45.06 / 49.79 |
+| **firing frame, tick 360** (host / fluid step) | **187.8** (133.6 / 26.6) | **142.1** (90.5 / 24.3) |
+| hitches > 60 ms after 360 | 689: 69.9 (fluid step 42.1) | none |
+| host after the hits | 0.3-0.5 ms | about 1.0 ms |
+| outcome | Kestrel struck (waterlogged), ended 915 | Jackdaw struck (waterlogged), ended 861 |
+
+- Sinking holds the waterlogged window. Jackdaw's hold read 0 L at tick 479 and 420 L at 599, and she settled to
+  y 0.603 by tick 839. The strike tick isn't logged.
+- **Firing-frame attribution.** I ran a CPU-only probe (fluid-scratch/games/broadside/proxy2-ab/probe/both.mts) and
+  CPU profiles at ticks 360 and 361 (proxy2-ab/{base,clone}-prof, reduced with reduce.py). Both ships fire at tick 360,
+  three guns each, and each ship hits the other. The six shots cost 28.6, 4.5, 3.6, 52.8, 3.5 and 3.7 ms, about 97 ms
+  in all:
+  - The second ship's first hit (52.8 ms) runs a full-grid massSums with cuts. `SampledBodyGeometry.massLast` is one
+    slot per geometry, and both galleons share it, so Jackdaw's first cut doesn't extend Kestrel's set. The fix is to
+    extend from the longest cached prefix, with the uncut sums pinned and computed at registration.
+  - The first shot (about 17 ms, in both trees) builds raycastWorld's brickSkip distance transform lazily. That build
+    should run at registration instead.
+  - Each later shot costs about 4 ms: openProxy 2-4 ms plus massSumsAfter 1-3 ms.
+  - With the first two fixed, the firing tick's host time is about 25 ms. I sent this to lane N on 2026-12-08.
