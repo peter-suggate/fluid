@@ -95,9 +95,23 @@ const queueLog: string[][] = []; let queueTick = -1;
 if (process.env.QUEUELOG) {
   const g = globalThis as any, passes = new WeakMap<object, string[]>(), buffers = new WeakMap<object, string[]>();
   const log = (e: string) => { (queueLog[queueTick + 1] ??= []).push(e); };
+  // A render pass's label carries "[ind N]" for its N indirect draws (bundles' included): Dawn validates a pass's
+  // indirect draws with a compute pass of its own, encoded at submit.
+  const inds = new WeakMap<object, { list: string[]; at: number; n: number }>(), bundleInds = new WeakMap<object, number>();
   for (const k of ["beginComputePass", "beginRenderPass"]) { const f = g.GPUCommandEncoder.prototype[k];
-    g.GPUCommandEncoder.prototype[k] = function (d: any) { (passes.get(this) ?? passes.set(this, []).get(this)!).push(d?.label ?? "?"); return f.call(this, d); }; }
-  for (const k of ["copyBufferToBuffer", "copyTextureToTexture", "copyBufferToTexture", "copyTextureToBuffer", "clearBuffer"]) { const f = g.GPUCommandEncoder.prototype[k];
+    g.GPUCommandEncoder.prototype[k] = function (d: any) { const list = passes.get(this) ?? passes.set(this, []).get(this)!; list.push(d?.label ?? "?"); const pass = f.call(this, d);
+      if (k === "beginRenderPass") inds.set(pass, { list, at: list.length - 1, n: 0 }); return pass; }; }
+  for (const k of ["drawIndirect", "drawIndexedIndirect"]) {
+    const f = g.GPURenderPassEncoder.prototype[k]; g.GPURenderPassEncoder.prototype[k] = function (...a: any[]) { const e = inds.get(this); if (e) e.n++; return f.apply(this, a); };
+    const fb = g.GPURenderBundleEncoder.prototype[k]; g.GPURenderBundleEncoder.prototype[k] = function (...a: any[]) { bundleInds.set(this, (bundleInds.get(this) ?? 0) + 1); return fb.apply(this, a); };
+  }
+  const bfin = g.GPURenderBundleEncoder.prototype.finish, bundleN = new WeakMap<object, number>();
+  g.GPURenderBundleEncoder.prototype.finish = function (d: any) { const b = bfin.call(this, d); bundleN.set(b, bundleInds.get(this) ?? 0); return b; };
+  const xb = g.GPURenderPassEncoder.prototype.executeBundles;
+  g.GPURenderPassEncoder.prototype.executeBundles = function (bs: any[]) { const e = inds.get(this); if (e) for (const b of bs) e.n += bundleN.get(b) ?? 0; return xb.call(this, bs); };
+  const rend = g.GPURenderPassEncoder.prototype.end;
+  g.GPURenderPassEncoder.prototype.end = function () { const e = inds.get(this); if (e?.n) e.list[e.at] += `[ind ${e.n}]`; return rend.call(this); };
+  for (const k of ["copyBufferToBuffer", "copyTextureToTexture", "copyBufferToTexture", "copyTextureToBuffer", "clearBuffer", "resolveQuerySet"]) { const f = g.GPUCommandEncoder.prototype[k];
     g.GPUCommandEncoder.prototype[k] = function (...a: any[]) { (passes.get(this) ?? passes.set(this, []).get(this)!).push(k); return f.apply(this, a); }; }
   const fin = g.GPUCommandEncoder.prototype.finish;
   g.GPUCommandEncoder.prototype.finish = function (d: any) { const cb = fin.call(this, d); buffers.set(cb, [this.label ?? "", ...(passes.get(this) ?? [])]); return cb; };
@@ -433,6 +447,8 @@ for (tick = 0; tick < ticks; tick++) {
     await draw(); serialDraw = keep; await shoot(`bench-t${tick}.png`);
     break;
   }
+  // PCGAB=tick: the pressure range's fixed-state A/B (tools/games/pcg-ab.mts) at that tick; then stop.
+  if (process.env.PCGAB && tick === Number(process.env.PCGAB)) { const ab = "./pcg-ab.mts"; await (await import(ab)).pcgAB(solver.brickEngine, R, tick); break; }
   // BENCH=tick:K: freeze at that tick and redraw the same state K times (serial), reporting the render's GPU wait; then stop.
   if (process.env.BENCH && tick === Number(process.env.BENCH.split(":")[0])) {
     const K = Number(process.env.BENCH.split(":")[1] ?? 120), g: number[] = [], keep = serialDraw; serialDraw = true;

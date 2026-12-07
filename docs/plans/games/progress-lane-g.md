@@ -1645,6 +1645,38 @@ The brick step's code is the same across these trees (`git diff 7c7d79e46 c74c75
   of the 0.5-0.6 ms that "a cheap closed slot" implied. Not built; reported to the coordinator.
 - Side figure: the whole step's validation tax on Dam is 0.9 ms p50 (step 9.70 → 8.78 with skip_validation).
 
+### Native smoothers: plain and seam pages in one launch (coordinator's request 1, 2026-12-08)
+
+`MGPCGOptions.nativeMerge`, default on while the C pool holds at most `MG_NATIVE_MERGE_PAGES` (256) pages. pmgCoarsenTop
+files every native page on the seam list, and each slot places only the four seam kernels. -4 launches a slot (288 → 256 a
+step at 8 slots). On a plain page the seam kernel's seam sum has no faces, so it is the plain kernel's term. The bound comes
+from A4's split: on the 16x lake's 7623 pages the seam kernel's footprint cost 0.09 ms a kernel (about 12 ns a page), against
+3-5 µs a launch. So large pools keep the split.
+
+**Exactness: a fixed-state A/B of the pressure range** (`tools/games/pcg-ab.mts`, game-play `PCGAB=<tick>`).
+- From the engine's saved state at tick 300, each arm's range runs on the engine's own buffers, and all 26 buffers are
+  compared word for word.
+- The setup before pmgCoarsenTop runs once. The floating components' float CAS sums are order dependent, so they stay out
+  of the comparison (`PCGAB_FROM`).
+- Canal 2 (`step/mab2-l2-mab2`): A/A identical. Merged against split, only 12 pmgTop words differ: the NLP/NLS list counts
+  and entries. pres, vel, pmgF, pmgC and pmgRed are **bit-identical**.
+- Dam (`step/mab2-dam-mab2`): the A/A control is not reproducible inside the slots. pres differs in 25164 words A/A and
+  25165 merged against split, with pmgC 2575 in both. The merge adds nothing beyond that.
+  - `PCGAB_SCAN=1` locates the first divergence (`step/scan1-dam-scan`): pmgTop, after pmgCoarsenTop + pmgPreS.
+  - That is pmgCoarsenTop's own atomicAdd list order (T_SB …). The dot kernels file their partial sums at the list
+    position (pmgRed[R_ZF+g]), so the fold's float order follows the list. This was already there and is not the merge.
+  - Follow-up for reproducible Dam runs: an order-independent list or a keyed fold.
+
+**Price** (one PHYS_TRACE run a scene, 600 ticks, `step/phys8-*`; contended: another process held ~25% of the GPU, while
+the baselines `phys1` ran quiet). Pressure-solve phase, ms:
+
+| Scene | Split (phys1, quiet) | Merged (phys8, contended) |
+|---|---|---|
+| Canal 2 | p50 2.294 / mean 2.398 | 2.097 / 2.171 (-0.20 / -0.23) |
+| Dam | 3.146 / 3.158 | 3.080 / 3.001 (-0.07 / -0.16) |
+
+The fixed-state timing (interleaved, contended) agrees: Canal 2 range p50 7.96 merged against 8.67 split (A/A 7.77).
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag

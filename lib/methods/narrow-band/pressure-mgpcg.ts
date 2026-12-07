@@ -173,6 +173,15 @@ export const MG_TOLERANCE = 0.05;
  * and 1.4-1.5%. Without the guess: 8.00 its with 3 steps capped at 8, and 1.26%.
  */
 export const MG_WALL_DECISIONS = 1, MG_WALL_LOOSE = Infinity;
+/**
+ * The native smoothers' plain and seam pages in one launch a smoother by default while the C pool holds at most this
+ * many pages (MGPCGOptions.nativeMerge). A launch costs about 3-5 us in situ, gated to zero or not: Dawn validates every
+ * indirect dispatch with a one-workgroup dispatch of its own, and a closed slot still encodes all of its launches
+ * (docs/plans/gpu-shape/m7-dispatch.md §1). The seam kernels on a plain page are the plain kernels' sums with a zero
+ * seam term, at the seam kernels' footprint: 0.09 ms a kernel over the 16x lake's 7623 pages (the A4 split,
+ * 2026-12-02), about 12 ns a page, so the merge pays below about 250-400 pages.
+ */
+export const MG_NATIVE_MERGE_PAGES = 256;
 /** L0's Schwarz passes by default (MGPCGOptions.fineOrder). */
 export const MG_FINE_ORDER: "BS" | "BSB" = FINE_ORDER;
 /** The CG scalars (r.z, p.q) folded once a slot by a one-workgroup kernel each (pmgFoldRZ, pmgFoldPQ) rather than by
@@ -343,6 +352,12 @@ export interface MGPCGOptions {
    * C pool exceeds MG_TOP_NARROW_PAGES (and MG_TOP_WIDE).
    */
   readonly topWide?: boolean;
+  /**
+   * The native smoothers' plain and seam pages in one launch a smoother: pmgCoarsenTop files every native page on the
+   * seam list (NLS) and each slot places only the seam kernels, whose seam sum over a plain page's no faces is 0, the
+   * plain kernels' term. Default: while the C pool holds at most MG_NATIVE_MERGE_PAGES pages.
+   */
+  readonly nativeMerge?: boolean;
   /** Encoded slots (PCG iterations) at most a step; brick-abi.md §6.1 says 8. */
   readonly slots?: number;
   /** Divergence tolerance, 1/s. */
@@ -467,6 +482,7 @@ export function poolMGPCG(L: BrickLayout, options: MGPCGOptions = {}): PressureS
   // DEEP16 pages' setup and projection in their own 64-lane launches (DEEP16_SPLIT).
   const split = options.deep16 === true && DEEP16_SPLIT;
   const fold1 = PCG_FOLD1;
+  const nativeMerge = options.nativeMerge ?? L.cap.c <= MG_NATIVE_MERGE_PAGES;
   // DEEP16 pages' PCG vectors in their own 64-lane launches (pmgDirectionD, pmgUpdateD), with the folds' scalars.
   const splitPCG = split && fold1;
   const u = (n: number) => `${n >>> 0}u`;
@@ -1708,7 +1724,7 @@ fn ${name}(key:u32)->u32{
     if(pmgC[pL5(CH_D,cs)]>0.0){let i=atomicAdd(&cN[0],1u);pmgTop[T_SLOT5+i]=cs;pmgTop[T_IDX5+cs]=i;}else{pmgTop[T_IDX5+cs]=NB_NONE;}
     ${split ? "if(!pdDeep16(cs)){" : "{"}
       if(pmgC[pL5(CH_KU,cs)]>0.0){
-        let k=select(0u,1u,min(u32(pmgC[P_SEAMN+cs]),3072u)>0u);let j=atomicAdd(&wNL[k],1u);pmgTop[select(T_NLP,T_NLS,k==1u)+j]=e;
+        let k=${nativeMerge ? "1u" : "select(0u,1u,min(u32(pmgC[P_SEAMN+cs]),3072u)>0u)"};let j=atomicAdd(&wNL[k],1u);pmgTop[select(T_NLP,T_NLS,k==1u)+j]=e;
       }else{pmgRed[R_ZC+e]=0.0;}
     }
   }
@@ -3088,8 +3104,9 @@ var<workgroup> wAlpha:f32;
   const cCap = (kernel: BrickKernel, z: number): BrickPlacement => capDirect ? { kernel, dispatch: { direct: [Math.min(L.cap.c, FOLD), Math.ceil(L.cap.c / FOLD), 1] }, z } : gC(kernel, z);
   const gFC = (kernel: BrickKernel, z: number): BrickPlacement => ({ kernel, dispatch: { indirect: MG_GATE.FC }, z });
   const gS = (kernel: BrickKernel, z: number): BrickPlacement => ({ kernel, dispatch: { indirect: MG_GATE.S }, z });
-  // A native smoother: its plain pages' kernel, then its seam pages' (pmgCoarsenTop's lists, disjoint, a page each).
-  const gN = (n: keyof typeof natPlain, z: number): BrickPlacement[] => [
+  // A native smoother: its plain pages' kernel, then its seam pages' (pmgCoarsenTop's lists, disjoint, a page each);
+  // merged (nativeMerge), the seam kernel over every native page (NLS holds them all, NLP none).
+  const gN = (n: keyof typeof natPlain, z: number): BrickPlacement[] => nativeMerge ? [{ kernel: natSeam[n], dispatch: { indirect: MG_GATE.NS }, z }] : [
     { kernel: natPlain[n], dispatch: { indirect: MG_GATE.NP }, z }, { kernel: natSeam[n], dispatch: { indirect: MG_GATE.NS }, z }];
   // ---- the region pressure change (lane E's region heat, brick-abi.md "PDELTA") ----------------------------------
   // The old engine's per-region pressureDelta (uniform-mixed-region-dynamics.ts publishPressure), on the composite's

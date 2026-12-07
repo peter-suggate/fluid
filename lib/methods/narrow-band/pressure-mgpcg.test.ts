@@ -25,7 +25,7 @@ import { validatePressureSolver } from "./brick-pressure-slot";
 import { MAX_STORAGE_BINDINGS } from "./brick-kernel";
 import { brickField, pressureOracle } from "./brick-oracle";
 import { snapshot, type BrickSnapshot } from "./brick-readback";
-import { MG_HEADER, mgLayout, mgLevels, mgTop, poolMGPCG, type MGPCGOptions } from "./pressure-mgpcg";
+import { MG_HEADER, MG_NATIVE_MERGE_PAGES, mgLayout, mgLevels, mgTop, poolMGPCG, type MGPCGOptions } from "./pressure-mgpcg";
 import { PressureModel, packCell } from "./pressure-model";
 
 const GPU = { skip: !process.env.WEBGPU_NODE_MODULE };
@@ -66,6 +66,19 @@ test("pool MGPCG: slot contract, bindings, and buffers from capacities", () => {
   validatePressureSolver(poolMGPCG(D));
   const T = mgLayout(D).top;
   assert.ok(T.IX8! > T.IX7! && T.IX7! > T.IX6! && T.N8! > T.IX8! && T.words > T.N8!, "the direct tables and L8's count follow the eight-level words");
+});
+
+test("pool MGPCG: the native smoothers merge their plain and seam pages on a small C pool", () => {
+  const layout = (c: number) => new BrickLayout({ lattice: [64, 32, 64], f: 300, c, b: 0, k: 0, particles: 1024 });
+  const labels = (s: ReturnType<typeof poolMGPCG>) => s.slot(0).map(p => p.kernel.label);
+  const small = layout(MG_NATIVE_MERGE_PAGES), large = layout(MG_NATIVE_MERGE_PAGES + 1);
+  const merged = labels(poolMGPCG(small)), split = labels(poolMGPCG(small, { nativeMerge: false }));
+  // Four native smoothers a slot (pre 0, pre 1, post 1, post 0), each one launch merged rather than two.
+  assert.equal(split.length - merged.length, 4);
+  assert.deepEqual(split.filter(l => !merged.includes(l)).length, 4, "the merge drops the four plain-page kernels only");
+  assert.ok(merged.every(l => split.includes(l)));
+  assert.deepEqual(labels(poolMGPCG(large)), labels(poolMGPCG(large, { nativeMerge: false })), "above the bound the lists stay split");
+  assert.deepEqual(labels(poolMGPCG(large, { nativeMerge: true })), labels(poolMGPCG(layout(16))), "the option overrides the bound");
 });
 
 /** The engine's pres channels at the liquid cells, as the model's level 0. */
