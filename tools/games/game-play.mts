@@ -280,18 +280,23 @@ for (tick = 0; tick < ticks; tick++) {
     }
   }
   // EXTRACT_PARTS=tick:K: freeze at that tick and run the water pipeline's production extraction K times, each stage in
-  // its own timestamped pass (sample, classify with the LOD's wall and coarse blocks, prepare, polygonise, transitions),
-  // then stop. Prints EXTRACT_PARTS with each stage's GPU p50/mean in ms. The mesh it writes is the frozen state's own.
+  // its own timestamped pass (sample, classify with the LOD's wall and coarse blocks, prepare, polygonise, and the LOD's
+  // transition, wall cap and coarse cube kernels), then stop. Prints EXTRACT_PARTS with each stage's GPU p50/mean in ms
+  // and the last extraction's counters. The mesh it writes is the frozen state's own.
   if (process.env.EXTRACT_PARTS && tick === Number(process.env.EXTRACT_PARTS.split(":")[0])) {
     const K = Number(process.env.EXTRACT_PARTS.split(":")[1] ?? 60), W = internals.waterPipeline, dev = device!;
     let dims: number[] | undefined; const encode = W.encode; W.encode = function (...a: any[]) { dims = a.slice(2, 5); return encode.apply(W, a); };
     W.invalidateExtraction("parts"); const keep = serialDraw; serialDraw = true; await draw(); W.encode = encode; assert.ok(dims, "EXTRACT_PARTS: the draw did not encode the water");
-    const [nx, ny, nz] = dims as [number, number, number], names = ["sample", "classify", "prepare", "polygonise", "transitions"];
+    const [nx, ny, nz] = dims as [number, number, number], names = ["sample", "classify", "prepare", "polygonise", "transition", "capEmit", "coarseCube", "capSerial"];
     const qs = dev.createQuerySet({ type: "timestamp", count: 2 * names.length });
     const res = dev.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
     const rd = dev.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const tw = (i: number) => ({ querySet: qs, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 });
-    const ms: number[][] = names.map(() => []);
+    // EXTRACT_CAP_AB=1: odd iterations emit the wall caps with the serial reference (polygoniseCapSerialMain, a lane a
+    // cap), timed as capSerial; the last two meshes (one of each) are compared as multisets of triangles, bit for bit.
+    const capAB = process.env.EXTRACT_CAP_AB === "1", serialCap = capAB ? await dev.createComputePipelineAsync({ label: "cap emit serial (A/B)", layout: W.extractionPipelineLayout, compute: { module: W.extractionModule, entryPoint: "polygoniseCapSerialMain" } }) : undefined;
+    const meshes: Uint8Array[] = [], meshCopy = capAB ? dev.createBuffer({ size: W.vertexBuffer.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined;
+    const ms: number[][] = names.map(() => []), counts = dev.createBuffer({ size: 44, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     for (let k = 0; k < K; k++) {
       const e = dev.createCommandEncoder({ label: "extract parts" });
       W.sampleContour(e, tw(0), undefined);
@@ -301,14 +306,31 @@ for (tick = 0; tick < ticks; tick++) {
       let p = e.beginComputePass({ label: "parts classify", timestampWrites: tw(1) }); p.setBindGroup(0, W.extractBindGroup); W.dispatchDenseClassify(p, nx, ny, nz, W.surfaceClassify, false); p.end();
       p = e.beginComputePass({ label: "parts prepare", timestampWrites: tw(2) }); p.setPipeline(W.preparePipeline); p.setBindGroup(0, W.prepareBindGroup); p.dispatchWorkgroups(1); p.end();
       p = e.beginComputePass({ label: "parts polygonise", timestampWrites: tw(3) }); p.setPipeline(W.polygonisePipeline); p.setBindGroup(0, W.extractBindGroup); p.dispatchWorkgroupsIndirect(W.polygoniseDispatchBuffer, 0); p.end();
-      p = e.beginComputePass({ label: "parts transitions", timestampWrites: tw(4) }); p.setBindGroup(0, W.extractBindGroup); W.dispatchTransitions(p, W.surfaceClassify); p.end();
+      // dispatchTransitions' three kernels (transition, wall cap emit, coarse cube), each in its own pass.
+      if (W.surfaceClassify === "blocks" && W.surfaceLod && W.levelSetSource?.brickPhi) [[W.transitionPipeline, 12], capAB && k % 2 ? [serialCap, 12] : [W.capEmitPipeline, 36], [W.coarseCubePipeline, 24]].forEach(([pipe, at], i) => {
+        const q = e.beginComputePass({ label: `parts ${names[4 + i]}`, timestampWrites: tw(i === 1 && capAB && k % 2 ? 7 : 4 + i) }); q.setPipeline(pipe); q.setBindGroup(0, W.extractBindGroup); q.dispatchWorkgroupsIndirect(W.polygoniseDispatchBuffer, at); q.end();
+      });
       e.resolveQuerySet(qs, 0, 2 * names.length, res, 0); e.copyBufferToBuffer(res, 0, rd, 0, 16 * names.length);
+      if (k === K - 1) e.copyBufferToBuffer(W.indirectBuffer, 0, counts, 0, 44);
+      if (meshCopy && k >= K - 2) e.copyBufferToBuffer(W.vertexBuffer, 0, meshCopy, 0, W.vertexBuffer.size);
       dev.queue.submit([e.finish()]); await rd.mapAsync(GPUMapMode.READ); const t = new BigUint64Array(rd.getMappedRange().slice(0)); rd.unmap();
+      if (meshCopy && k >= K - 2) { await meshCopy.mapAsync(GPUMapMode.READ); meshes.push(new Uint8Array(meshCopy.getMappedRange().slice(0))); meshCopy.unmap(); }
       // A stage that encodes nothing (no sampler, no LOD) leaves its pair at zero.
-      if (k >= 5) names.forEach((_, i) => { const d = Number(t[2 * i + 1]! - t[2 * i]!) / 1e6; if (t[2 * i + 1]! > 0n && d >= 0) ms[i]!.push(d); });
+      if (k >= 5) names.forEach((_, i) => { if (capAB && (i === 5 && k % 2 || i === 7 && !(k % 2))) return; const d = Number(t[2 * i + 1]! - t[2 * i]!) / 1e6; if (t[2 * i + 1]! > 0n && d >= 0) ms[i]!.push(d); });
     }
     const st = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return v.length ? { p50: +s[s.length >> 1]!.toFixed(3), mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3), n: v.length } : null; };
-    console.log("EXTRACT_PARTS", JSON.stringify({ tick, grid: [nx, ny, nz], classify: W.surfaceClassify, ...Object.fromEntries(names.map((n, i) => [n, st(ms[i]!)])) }));
+    await counts.mapAsync(GPUMapMode.READ); const c = new Uint32Array(counts.getMappedRange().slice(0)); counts.unmap(); counts.destroy();
+    // The extraction's counters (IndirectArgs): vertices, h cubes, transition records (mixed), plain coarse cubes.
+    const cubes = { vertices: c[0], hCubes: c[4], allocated: c[5], mixed: c[8], cReads: c[9], coarse: c[10] };
+    let capCheck: object | undefined;
+    if (meshes.length === 2) {
+      // Each mesh's triangles (96 bytes: three 32-byte vertices) as hex strings, sorted: the atomics order triangles anyhow.
+      const tris = (m: Uint8Array) => { const out: string[] = []; for (let o = 0; o + 96 <= c[0]! * 32; o += 96) out.push(Buffer.from(m.subarray(o, o + 96)).toString("hex")); return out.sort(); };
+      const [x, y] = meshes.map(tris) as [string[], string[]]; let same = 0; for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] === y[i]) same++;
+      capCheck = { triangles: [x.length, y.length], identical: x.length === y.length && same === x.length, sameSorted: same };
+      meshCopy!.destroy();
+    }
+    console.log("EXTRACT_PARTS", JSON.stringify({ tick, grid: [nx, ny, nz], method: W.surfaceClassify, lod: !!W.surfaceLod, cubes, capCheck, ...Object.fromEntries(names.map((n, i) => [n, st(ms[i]!)])) }));
     W.invalidateExtraction("parts done"); serialDraw = keep; qs.destroy(); res.destroy(); rd.destroy();
     break;
   }

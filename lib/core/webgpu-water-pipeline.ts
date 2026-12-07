@@ -1414,8 +1414,10 @@ fn lodEmitCap(base:vec3i,flags:u32){
 }
 const LOD_FAIL=0x40000000u;
 // The wall caps on the worklist's tail (extractCapMain), their own kernel beside the transitions'.
+// The serial form, a lane a cap (lodEmitCap's walk): the A/B reference for polygoniseCapMain (the games harness's
+// EXTRACT_PARTS=tick:K with EXTRACT_CAP_AB=1). Not dispatched.
 @compute @workgroup_size(64)
-fn polygoniseCapMain(@builtin(global_invocation_id) gid:vec3u){
+fn polygoniseCapSerialMain(@builtin(global_invocation_id) gid:vec3u){
   udrInit();
   if(gid.x>=atomicLoad(&drawArgs.mixedCubeCount)||!lodRecordsFit()){return;}
   // A cap's record is its header alone (extractCapMain): the transitions' kernel raises LOD_FAIL for both.
@@ -1426,6 +1428,64 @@ fn polygoniseCapMain(@builtin(global_invocation_id) gid:vec3u){
   let i=2u*(flags&1u)+((flags>>1u)&1u);var g=vec3u(base)/4u;g[select(0u,2u,(flags&1u)!=0u)]=0u;
   var split=0u;for(var n=0u;n<4u;n++){if(!lodCapMarked(i,g,n)){split|=1u<<n;}}
   lodEmitCap(base,flags|(split<<2u));
+}
+// The wall caps a workgroup each (dispatchArgs[3]: a workgroup a transition record, folded at 65535): lane 0 reads the
+// record, finds its split sides (lodCapMarked) and allocates its triangles as lodEmitCap does; lane m < N then computes
+// point m of the boundary cycle (N <= 17, the walk's points in order, (0, 0) at both ends) and lane 17 the hub, each
+// lodCapPoint's call alone; lane m >= 1 emits triangle (hub, point m - 1, point m) at the walk's own slot. The same
+// points, triangles and order as lodEmitCap, which ran up to 18 lodCapPoint calls (a contact probe and the erosion's
+// 27-read stencil each) one after another in one lane, a single workgroup holding every cap.
+const LOD_CAP_HUB=17u;
+var<workgroup> lodCapHeader:vec4u;
+var<workgroup> lodCapAlloc:vec2u;
+var<workgroup> lodCapPoints:array<SurfaceVertex,18>;
+// Point m of a cap's boundary cycle (sides -c, +b, +c, -b; four h steps on a split side, one 4h step otherwise) and
+// the side it ends.
+fn lodCapWalk(split:u32,m:u32,side:ptr<function,u32>)->vec2i{
+  let dir=array<vec2i,4>(vec2i(1,0),vec2i(0,1),vec2i(-1,0),vec2i(0,-1));let which=array<u32,4>(2u,1u,3u,0u);
+  var p=vec2i(0,0);var at=0u;*side=0u;
+  for(var e=0u;e<4u;e++){
+    let fine=((split>>which[e])&1u)!=0u;
+    for(var k=0;k<select(1,4,fine);k++){if(at==m){return p;}p+=dir[e]*select(4,1,fine);at++;*side=e;}
+  }
+  return p;
+}
+@compute @workgroup_size(32)
+fn polygoniseCapMain(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
+  udrInit();
+  if(lane==0u){
+    let r=wid.y*65535u+wid.x;var header=vec4u(0u);
+    if(r<atomicLoad(&drawArgs.mixedCubeCount)&&lodRecordsFit()){
+      let entry=activeCubes[arrayLength(&activeCubes)-LOD_RECORD*(r+1u)];let flags=entry.y>>12u;
+      if((flags&LOD_CAP)!=0u){
+        let base=vec3u(entry.x&0xffffu,entry.y&0xfffu,entry.x>>16u);
+        let i=2u*(flags&1u)+((flags>>1u)&1u);var g=base/4u;g[select(0u,2u,(flags&1u)!=0u)]=0u;
+        var split=0u;for(var n=0u;n<4u;n++){if(!lodCapMarked(i,g,n)){split|=1u<<n;}}
+        let triangles=select(4u+3u*countOneBits(split),2u,split==0u);
+        let usable=arrayLength(&vertices)-arrayLength(&vertices)%3u;
+        let slot=atomicAdd(&drawArgs.vertexAllocator,3u*triangles);
+        let fitted=u32(clamp(i32(usable)-i32(slot),0,i32(3u*triangles)));
+        if(fitted>0u){atomicAdd(&drawArgs.vertexCount,fitted);}
+        lodCapAlloc=vec2u(slot,usable);header=vec4u(base,flags|(split<<2u));
+      }
+    }
+    lodCapHeader=header;
+  }
+  let header=workgroupUniformLoad(&lodCapHeader);let alloc=workgroupUniformLoad(&lodCapAlloc);
+  if(header.w==0u){return;}
+  let base=vec3i(header.xyz);let flags=header.w;
+  let a=select(0u,2u,(flags&1u)!=0u);let high=(flags&2u)!=0u;let split=(flags>>2u)&15u;let dims=u.gridInfo.xyz;
+  var normal=vec3f(0.0);normal[a]=select(-1.0,1.0,high);
+  let count=1u+4u-countOneBits(split)+4u*countOneBits(split);
+  var side=0u;
+  if(lane<count){lodCapPoints[lane]=lodCapPoint(base,a,lodCapWalk(split,lane,&side),dims,normal);}
+  if(lane==LOD_CAP_HUB){lodCapPoints[LOD_CAP_HUB]=lodCapPoint(base,a,select(vec2i(2,2),vec2i(0,0),split==0u),dims,normal);}
+  workgroupBarrier();
+  if(lane==0u||lane>=count){return;}
+  // Unsplit, only the +b and +c sides' steps (points 2 and 3) emit: two triangles from corner (0, 0).
+  if(split==0u&&(side==0u||side==3u)){return;}
+  emitSlot=alloc.x+3u*select(lane-1u,lane-2u,split==0u);emitLimit=alloc.y;
+  emitTriangle(lodCapPoints[LOD_CAP_HUB],lodCapPoints[lane-1u],lodCapPoints[lane]);
 }
 // A plain coarse cube (its record after the h cubes): the classic marching-cubes cube of its 4h corners, each
 // crossing's normal lodCubeNormal's. Its own kernel, so neither the h polygonise nor the transitions carry the other's
@@ -2285,7 +2345,7 @@ struct IndirectArgs { vertexCount: u32, instanceCount: u32, firstVertex: u32, fi
 struct DispatchArgs { x: u32, y: u32, z: u32 }
 @group(0) @binding(0) var<storage, read> drawArgs: IndirectArgs;
 @group(0) @binding(1) var<storage, read> activeCubes: array<vec2u>;
-@group(0) @binding(2) var<storage, read_write> dispatchArgs: array<DispatchArgs, 3>;
+@group(0) @binding(2) var<storage, read_write> dispatchArgs: array<DispatchArgs, 4>;
 @compute @workgroup_size(1)
 fn prepareMain() {
   let activeTotal = min(drawArgs.activeCubeCount, arrayLength(&activeCubes));
@@ -2294,6 +2354,8 @@ fn prepareMain() {
   dispatchArgs[1] = DispatchArgs(min((drawArgs.mixedCubeCount + 63u) / 64u, 65535u), 1u, 1u);
   // The surface LOD's plain coarse cubes (their records after the h cubes).
   dispatchArgs[2] = DispatchArgs(min((drawArgs.coarseCubeCount + 63u) / 64u, 65535u), 1u, 1u);
+  // The wall caps (polygoniseCapMain): a workgroup a transition record, folded at 65535.
+  dispatchArgs[3] = DispatchArgs(min(drawArgs.mixedCubeCount, 65535u), (drawArgs.mixedCubeCount + 65534u) / 65535u, 1u);
 }
 `;
 
@@ -3685,7 +3747,7 @@ export class RasterWaterPipeline {
       { binding: 3, visibility: GPUShaderStage.VERTEX, texture: { sampleType: "unfilterable-float" } }
     ] });
     const extractionPipelineLayout = this.device.createPipelineLayout({ bindGroupLayouts: [this.extractLayout] });
-    this.polygoniseDispatchBuffer = this.device.createBuffer({ label: "Water polygonise dispatch arguments", size: 36, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
+    this.polygoniseDispatchBuffer = this.device.createBuffer({ label: "Water polygonise dispatch arguments", size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
     this.bulkWindowsDispatchBuffer = this.device.createBuffer({ label: "Water BULK16 window dispatch arguments", size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT });
     const surfacePipelineLayout = this.device.createPipelineLayout({ bindGroupLayouts: [this.surfaceLayout, this.surfacePeelLayout] });
     const causticPipelineLayout = this.device.createPipelineLayout({ bindGroupLayouts: [this.causticLayout] });
@@ -3932,7 +3994,7 @@ export class RasterWaterPipeline {
     if (classify !== "blocks" || !this.levelSetSource?.brickPhi || !this.surfaceLod) return;
     if (!this.transitionPipeline || !this.capEmitPipeline || !this.coarseCubePipeline) throw new Error("Water surface: the surface LOD's transition, wall cap and coarse cube pipelines are not ready");
     pass.setPipeline(this.transitionPipeline); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!, 12);
-    pass.setPipeline(this.capEmitPipeline); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!, 12);
+    pass.setPipeline(this.capEmitPipeline); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!, 36);
     pass.setPipeline(this.coarseCubePipeline); pass.dispatchWorkgroupsIndirect(this.polygoniseDispatchBuffer!, 24);
   }
 

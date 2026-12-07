@@ -1289,6 +1289,52 @@ Frame ms by phase of the round (per-tick rows of each report, mean):
 - The bar is 16.7 ms. The new baseline is 3.6 ms over it on the p50. The steady patched frame is about 21-22 ms
   (step about 19 ms).
 
+### Dam isosurface cut: the wall caps a workgroup each (against the new baseline)
+
+**Attribution** (`EXTRACT_PARTS=600:80`, new in `game-play.mts`: each extraction stage in its own timestamped pass on
+the frozen tick-600 state of the patched round, `iso/parts2-dam600-h24`). Grid 80x28x40, block scan with the surface LOD:
+
+| Stage | GPU p50 ms |
+|---|---|
+| classify (h blocks, wall and coarse blocks) | 0.066 |
+| prepare | 0.000 |
+| polygonise (5,899 h cubes) | 0.786 |
+| LOD transitions (0 records) | 0.000 |
+| **LOD wall cap emit (`polygoniseCapMain`, 43 records)** | **1.442** |
+| LOD coarse cubes (0) | 0.000 |
+
+So most of Dam's 2.11 ms extraction was one kernel, emitting 43 wall caps. It ran a cap a lane, 64 lanes in one
+workgroup. Each lane made up to 18 `lodCapPoint` calls one after another (a contact probe and the thin-sheet erosion's
+27-read stencil each). One workgroup on one core, 1.4 ms of serial latency.
+
+**Change** (`lib/core/webgpu-water-pipeline.ts`): `polygoniseCapMain` is now a workgroup a cap (32 lanes; a new
+`dispatchArgs[3]`, a workgroup a transition record, folded at 65535; the dispatch buffer is 48 bytes).
+- Lane 0 reads the record, finds the split sides and allocates the triangles, as before.
+- Lanes 0..N-1 compute the boundary cycle's points (N <= 17) and lane 17 the hub, each point's `lodCapPoint` call alone.
+- Lane m >= 1 emits triangle (hub, point m - 1, point m) at the walk's own slot.
+- The same points, triangles and order. The serial kernel stays as `polygoniseCapSerialMain`, the A/B reference (not
+  dispatched). `tools/water-lod-compile-check.ts` compiles both: 4.2 s and 8.7 s cold.
+
+**Exactness** (`EXTRACT_CAP_AB=1`, the same frozen state, odd iterations emit with the serial kernel): the two meshes
+are **bit-identical**, 11,258 triangles each, compared as sorted triangle bytes. Cap emit 0.328 ms against 2.49 ms
+serial in that run (load 5.7 at start, lightly contended; the serial kernel read 1.44 quietly). Unit tests 2263 pass,
+types clean.
+
+**Gate** (one quiet pipelined 900-tick Dam run, the patched round; `validate/dam-cap1`, g-head24 with this file; load
+5.0 at start, 3.7 at end):
+
+| Dam, PIPELINE=1, 900 ticks | period p50 | p90 | mean |
+|---|---|---|---|
+| New baseline (aeec971b9) | 20.27 | 23.11 | 20.71 |
+| Wall caps a workgroup each | **19.60** | **22.46** | **19.86** |
+
+- Before the leak (ticks 60-360) both runs play the same state. There the frame is 1.2 ms lower in every 60-tick window
+  (18.3 to 17.1). That is the cut's clean price, close to the kernel's quiet 1.4 ms.
+- After the leak the round's water differs run to run (Bub patches at 465 against 466 and the outflow differs). The
+  60-tick windows there move by up to 1 ms either way, and the 480-900 mean is equal (21.71 against 21.74). The
+  whole-run figures above include that spread.
+- Dam stays 2.9 ms over the 16.7 ms bar on the p50. The rest of its extraction is polygonise (0.79 ms).
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag
