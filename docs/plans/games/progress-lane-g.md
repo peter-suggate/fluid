@@ -1707,6 +1707,47 @@ Contended: another process held 21-43% of the GPU.
 What remains are a single validation pass before each water pass with indirect draws (one buffer each), 3 before the
 voxel pass (imported args, mesh state, walls) and 4 before each shadow pass.
 
+### Played gates at HEAD 94ad499e6 against 16.7 ms (coordinator's request, 2026-12-08)
+
+One run each: 900 ticks, pipelined, the played plans, `g-head30`, logs in `step/gate30-*`.
+- Each started at load 3.6-4.7 after the GPU read 0% idle.
+- The runner's samples saw another process at up to 10-12% (mean 4-7%), so the results are lightly contended.
+
+| Scene | Period p50 / p90 | Frame p50 / p90 | Step p50 / p90 | HUD at 900 |
+|---|---|---|---|---|
+| Canal 2 (`canal2u`) | **15.88** / 18.35 | 15.86 / 18.32 | 13.08 / 15.82 | play, score 200 |
+| Dam (`dam`) | **19.76** / 23.17 | 19.70 / 23.10 | 17.11 / 20.59 | play, score 25 (leak sealed) |
+
+- Canal 2 meets 16.7 ms at the median and misses at p90.
+- Dam misses at both. Its step alone is above the bar, so the gap is physics, not render.
+
+### Indirect-draw validation inventory, all four games (QUEUELOG, 120 ticks each, `xt/qval30-*`)
+
+QUEUELOG now tags each render pass with `[ind N, val V: buffers]`. V is Dawn's validation passes: the pass's distinct
+(indirect buffer, draw type) pairs, with each buffer's label.
+
+**No per-object args buffers remain**, in any of the four games:
+- Scenery and asset LODs, Duck Net's woodland mesh included, all use "Native asset draw-group arguments" (one buffer).
+- Rigid bodies draw directly.
+- The walls share one buffer since 94ad499e6.
+
+Validation passes per render pass, in every game:
+
+| Pass | V |
+|---|---|
+| Voxel surface mesh rasterization | 2, or 3 with walls (native args, mesh publication, walls) |
+| Each cached sun shadow pass | 3, or 4 with walls (the shadow cache, native shadow args ×2 draw types, walls) |
+| Each water interface, aeration and caustics pass | 1 |
+| Deferred dry lighting | 1 |
+
+So each pass is at one per producer. The only exact lever left is merging different producers' args into one buffer
+(-1 or -2 at about 14 µs each), and that is not worth the coupling. Nothing more to fix here.
+
+**Open item: Dam runs are not reproducible.** pmgCoarsenTop files its lists with atomicAdd, so their order varies from
+run to run. The dot kernels file their partial sums at the list position (pmgRed[R_ZF+g]), so the CG scalars' float sums
+change order and the A/A control differs (from pmgPreS on; `PCGAB_SCAN=1`). The fix is a list order that does not depend
+on atomicAdd, or a fold in a fixed order. Parked: it does not block a gate.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag

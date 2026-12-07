@@ -97,20 +97,31 @@ if (process.env.QUEUELOG) {
   const log = (e: string) => { (queueLog[queueTick + 1] ??= []).push(e); };
   // A render pass's label carries "[ind N]" for its N indirect draws (bundles' included): Dawn validates a pass's
   // indirect draws with a compute pass of its own, encoded at submit.
-  const inds = new WeakMap<object, { list: string[]; at: number; n: number }>(), bundleInds = new WeakMap<object, number>();
+  // "val V": the pass's distinct (indirect buffer, draw type) pairs, Dawn's validation passes (one WriteBuffer and one
+  // compute pass each; IndirectDrawMetadata's IndexedIndirectConfig key), with each buffer's label.
+  const inds = new WeakMap<object, { list: string[]; at: number; n: number; keys: Map<object, Set<string>> }>(), bundleInds = new WeakMap<object, number>();
+  const bundleKeys = new WeakMap<object, Map<object, Set<string>>>();
+  const addKey = (m: Map<object, Set<string>>, buffer: object, k: string) => (m.get(buffer) ?? m.set(buffer, new Set()).get(buffer)!).add(k);
   for (const k of ["beginComputePass", "beginRenderPass"]) { const f = g.GPUCommandEncoder.prototype[k];
     g.GPUCommandEncoder.prototype[k] = function (d: any) { const list = passes.get(this) ?? passes.set(this, []).get(this)!; list.push(d?.label ?? "?"); const pass = f.call(this, d);
-      if (k === "beginRenderPass") inds.set(pass, { list, at: list.length - 1, n: 0 }); return pass; }; }
+      if (k === "beginRenderPass") inds.set(pass, { list, at: list.length - 1, n: 0, keys: new Map() }); return pass; }; }
   for (const k of ["drawIndirect", "drawIndexedIndirect"]) {
-    const f = g.GPURenderPassEncoder.prototype[k]; g.GPURenderPassEncoder.prototype[k] = function (...a: any[]) { const e = inds.get(this); if (e) e.n++; return f.apply(this, a); };
-    const fb = g.GPURenderBundleEncoder.prototype[k]; g.GPURenderBundleEncoder.prototype[k] = function (...a: any[]) { bundleInds.set(this, (bundleInds.get(this) ?? 0) + 1); return fb.apply(this, a); };
+    const f = g.GPURenderPassEncoder.prototype[k]; g.GPURenderPassEncoder.prototype[k] = function (...a: any[]) { const e = inds.get(this); if (e) { e.n++; addKey(e.keys, a[0], k); } return f.apply(this, a); };
+    const fb = g.GPURenderBundleEncoder.prototype[k]; g.GPURenderBundleEncoder.prototype[k] = function (...a: any[]) {
+      bundleInds.set(this, (bundleInds.get(this) ?? 0) + 1); addKey(bundleKeys.get(this) ?? bundleKeys.set(this, new Map()).get(this)!, a[0], k); return fb.apply(this, a); };
   }
   const bfin = g.GPURenderBundleEncoder.prototype.finish, bundleN = new WeakMap<object, number>();
-  g.GPURenderBundleEncoder.prototype.finish = function (d: any) { const b = bfin.call(this, d); bundleN.set(b, bundleInds.get(this) ?? 0); return b; };
+  const bundleKeysOf = new WeakMap<object, Map<object, Set<string>>>();
+  g.GPURenderBundleEncoder.prototype.finish = function (d: any) { const b = bfin.call(this, d); bundleN.set(b, bundleInds.get(this) ?? 0); bundleKeysOf.set(b, bundleKeys.get(this) ?? new Map()); return b; };
   const xb = g.GPURenderPassEncoder.prototype.executeBundles;
-  g.GPURenderPassEncoder.prototype.executeBundles = function (bs: any[]) { const e = inds.get(this); if (e) for (const b of bs) e.n += bundleN.get(b) ?? 0; return xb.call(this, bs); };
+  g.GPURenderPassEncoder.prototype.executeBundles = function (bs: any[]) { const e = inds.get(this);
+    if (e) for (const b of bs) { e.n += bundleN.get(b) ?? 0; for (const [buffer, ks] of bundleKeysOf.get(b) ?? []) for (const k of ks) addKey(e.keys, buffer, k); }
+    return xb.call(this, bs); };
   const rend = g.GPURenderPassEncoder.prototype.end;
-  g.GPURenderPassEncoder.prototype.end = function () { const e = inds.get(this); if (e?.n) e.list[e.at] += `[ind ${e.n}]`; return rend.call(this); };
+  g.GPURenderPassEncoder.prototype.end = function () { const e = inds.get(this);
+    if (e?.n) { let v = 0; for (const ks of e.keys.values()) v += ks.size;
+      e.list[e.at] += `[ind ${e.n}, val ${v}: ${[...e.keys].map(([b, ks]) => `${(b as any).label || "?"}${ks.size > 1 ? `x${ks.size}` : ""}`).join(" | ")}]`; }
+    return rend.call(this); };
   for (const k of ["copyBufferToBuffer", "copyTextureToTexture", "copyBufferToTexture", "copyTextureToBuffer", "clearBuffer", "resolveQuerySet"]) { const f = g.GPUCommandEncoder.prototype[k];
     g.GPUCommandEncoder.prototype[k] = function (...a: any[]) { (passes.get(this) ?? passes.set(this, []).get(this)!).push(k); return f.apply(this, a); }; }
   const fin = g.GPUCommandEncoder.prototype.finish;
