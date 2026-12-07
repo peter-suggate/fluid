@@ -3,7 +3,8 @@
  * capability; its net is a coupled cloth held by the two poles; the ducks start afloat in the creek upstream of the
  * falls, the basket stands on the bank inside the net's reach; terrain is whole-cell fills only (the cloth's scene
  * contact supports fills); the duck skin draws inside the body's box without changing its collision shape, and an
- * unknown appearance or a duck skin on another shape fails validation.
+ * unknown appearance or a duck skin on another shape fails validation; a tip raises the net's `tipPole`, so the catch
+ * rolls out over the bank-side pole, which reaches over the basket, and an unknown `tipPole` fails validation.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -24,7 +25,7 @@ import { rigidAppearanceSkin } from '../../../core/rigid-appearance';
 import { ROCK_DUCK_RENDER_SHAPE, RUBBER_DUCK_RENDER_SHAPE } from '../../../core/rubber-duck-render';
 import duckAsset from '../../../core/imported-assets/rubber-duck.generated.json';
 import { duckRuntime, RUBBER_DUCK, STONE_DUCK } from '../duck';
-import { NET_POLE, poleRuntime } from '../net';
+import { NET_POLE, netKind, netRuntime, poleRuntime } from '../net';
 import { sampledBodyGeometry } from '../../../core/sampled-body';
 import { loadDuckNetModels } from './models';
 import { brickSceneSetup } from '../../../methods/narrow-band/brick-scene';
@@ -111,6 +112,37 @@ test('the ducks start afloat upstream, the basket on the bank within the net\'s 
     assert.ok(falls.min[0] > creek.falls_x && falls.max[1] < creek.bed, 'the falls sensor is in the plunge pool, below the lip');
     assert.ok(net.carryY > creek.bank + 0.15, 'the carried net clears the banks');
   }
+});
+
+test('a tip raises the tipPole, so the catch rolls out over the bank-side pole, which reaches over the basket; an unknown tipPole fails', () => {
+  const tick = (config: Record<string, unknown>) => {
+    const spread = config.spread as number, y = config.carryY as number, x = config.homeX as number, z = config.homeZ as number;
+    const body = (entityId: string, bodyId: number, side: number) => ({ entityId, bodyId, bodyGeneration: 1,
+      transform: { position_m: { x, y, z: z + side * spread / 2 }, orientation: { x: 0, y: 0, z: 0, w: 1 } },
+      linearVelocity_m_s: { x: 0, y: 0, z: 0 }, angularVelocity_rad_s: { x: 0, y: 0, z: 0 } });
+    const impulses: { bodyId: number; linear_N_s: { y: number } }[] = [];
+    const ctx = { dt_s: 1 / 60, entity: { id: 'net' }, behavior: { id: 'net', config }, pointer: undefined,
+      snapshot: { bodies: [body('pole-left', 1, -1), body('pole-right', 2, 1)] },
+      input: { actions: [{ entityId: 'net', behaviorId: 'net', actionId: 'tip', value: true }] },
+      enqueue: (command: any) => impulses.push(command) };
+    netRuntime.create(undefined as any, undefined as any).tick('before-physics' as any, ctx as any);
+    const lift = (id: number) => impulses.find(i => i.bodyId === id)!.linear_N_s.y;
+    return { left: lift(1), right: lift(2) };
+  };
+  for (const level of DUCK_NET_LEVELS) {
+    const entities = createDuckNetScene(level).interaction!.entities;
+    const net = entities.find(e => e.id === 'net')!.config as Record<string, any>, basket = entities.find(e => e.id === 'basket')!.transform.position_m;
+    assert.equal(net.tipPole, 'left', `level ${level}: the basket is on the +z bank, so the -z pole rises`);
+    const lifted = tick(net);
+    assert.ok(lifted.left > lifted.right, `level ${level}: tipping raises the left pole (${lifted.left} against ${lifted.right} N s)`);
+    // The right pole (centre + spread / 2 at yaw 0) is the low edge: the net can put it over the bowl's centre.
+    const centreZ = basket.z - net.spread / 2;
+    assert.ok(basket.z > 0 && centreZ >= net.minZ && centreZ <= net.maxZ && basket.x >= net.minX && basket.x <= net.maxX,
+      `level ${level}: the low pole reaches over the basket (centre z ${centreZ.toFixed(3)} in [${net.minZ}, ${net.maxZ}])`);
+    const right = tick({ ...net, tipPole: 'right' });
+    assert.ok(right.right > right.left, `level ${level}: tipPole right raises the right pole`);
+  }
+  assert.ok(netKind.schema.validate({ ...netKind.schema.defaults, tipPole: 'up' }).length > 0, 'an unknown tipPole fails validation');
 });
 
 test('terrain is whole-cell fills from the container corner, and anything else fails', () => {

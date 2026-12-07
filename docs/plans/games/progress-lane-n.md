@@ -650,6 +650,57 @@ With the net alone in its scene, batching shares nothing. The largest single exa
 Brought to the coordinator before anything is changed. The probe's billows dryness failure is still there, now
 0.014 against the duck's 0.004 N s weight (left alone).
 
+**Re-timed at HEAD 391e46085 (user ruling: about 30 fps accepted; done at 33 ms or less).** Quiet GPU (10% max
+before; an earlier attempt that started at 98% busy was discarded), same round and settings, snapshot
+`n-head-391e460`. Period p50 33.79, p90 37.50; frame p50 33.73; step p50 30.59 ms. 0.8 ms over at p50.
+
+Split (xctrace `n-duck3-391e`, 300 ticks, period p50 33.82, GPU busy a frame p50):
+
+| ms | p50 | p90 |
+| --- | ---: | ---: |
+| frame wall | 33.82 | 35.29 |
+| all work | 31.14 | 32.66 |
+| net (cloth command buffers) | 12.69 | 14.04 |
+| fluid | 10.29 | 10.77 |
+| render | 13.36 | 14.64 |
+| fluid + render | 23.72 | 25.12 |
+| net alone | 7.40 | 8.03 |
+
+- 86658c86e halved the water composite (10.5 to 5.5 ms own).
+- The woodland voxel mesh raster is now 2.95 ms own, not 7.9. Only 0.47 ms of it overlaps nothing, so cutting it alone
+  is unlikely to close the 0.8 ms.
+- The fluid step (part 2 7.0, part 1 2.4) overlaps nothing.
+- The GPU is idle 2.3 ms a frame (`gaps.mts`). 1.65 ms of that is in front of the cloth's command buffers:
+  - 0.96 ms from the isosurface extract to the cloth's first chunk (0.50 ms the CPU not yet encoding it, 0.25 ms
+    encoding, 0.21 ms committed but not started);
+  - 0.69 ms between cloth chunks (0.43 ms of it the CPU still encoding the next chunk).
+- The cheapest exact lever: the net's submission is CPU-encode-bound, and the GPU waits on it. Rebalance the chunked
+  frame (`ClothSystem.encodeFrame`'s split points) so the first chunk carries enough GPU work to cover the next
+  chunk's encode. It is scheduling only (the same launches in the same order, bit-identical) and worth up to about
+  1.6 ms against the 0.8 ms gap. Brought to the coordinator; not built.
+
+**Gameplay, scripted rounds (2026-12-07; check mode, clones of the HEAD snapshot with lane N's patch).**
+- Tip side, fixed: the tip used to raise the right (+z) pole, so a catch poured toward -z, away from the basket on the
+  +z bank. The net could not put the low pole over the bowl (that needs centre z 0.7 against maxZ 0.5).
+  - The net now has `tipPole` ("right" by default, or "left"; any other value fails validation). Duck Net sets
+    "left", so the catch rolls out over the bank-side pole.
+  - Regression: `scenes.test.ts`, "a tip raises the tipPole ...". On every level, a tip raises the left pole and the
+    low pole can reach over the basket.
+- `PLAN=hunt` (`tools/games/duck-plans.mts`) plays to score: it picks a reachable rubber duck, dips upstream of it,
+  scoops along +x (the net's open ends face x), lifts, carries until the low pole is over the bowl, and tips. It logs
+  `HUNT` lines.
+- The ducks circle the upper creek for the first 15 s, some drifting upstream toward the spring (x -1.4). Over a 30 s
+  round 3 reached the falls, so the current develops late. Cause, not yet measured: the spring is a 4 cm near-bed jet
+  at 1.1 m/s (y 0.54 under a 0.6 surface), and that drives a recirculation cell whose surface flow runs back upstream.
+- Catches work. duck-8 was lifted to y 0.76-0.80, centred in the net, in two of three rounds.
+- **Carry loses the duck at once.** Within 0.33 s of moving the net sideways (+z, across the poles) the duck was back
+  at the water at the same x and z. That was the same with the default hands (`response_s` 0.06, `maxSpeed`
+  1.6 m/s) and gentler ones (0.25 s, 0.6 m/s), so the net seems to move out from under it.
+  - This may be the cloth-duck contact rather than handling. It would be the net showing up in play.
+  - The net probe's billows dryness failure (the lifted duck still taking fluid impulse) may be the same defect.
+  - Next: a close probe of lift and carry (duck depth against the cloth, contact pairs, any penetration).
+- 0 ducks landed so far.
+
 **Open items, not fixed now unless they show up in play:**
 - HEAD's sphere clearance:
   - in the rotating-sphere ladder the cloth's least true distance to the analytic sphere is about 0.2 mm

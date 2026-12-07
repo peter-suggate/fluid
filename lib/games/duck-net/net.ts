@@ -8,8 +8,8 @@
  *   the cloth, the raster and picking read its signed distance grid, Box3D its proxy boxes. `length` and `thickness`
  *   size the editor's preview only. No logic of its own.
  * - `duck.net`: the controller (controllable, no body). The mouse ray on the water's plane sets where the net is, a
- *   held left button (or Space) dips it, a held right button (or Shift) tips it (the right pole rises, so the catch
- *   rolls out over the left one) and A/D or the arrows turn it. Each tick it asks each pole for the velocity that closes on its target within `response_s`
+ *   held left button (or Space) dips it, a held right button (or Shift) tips it (the `tipPole` rises, "right" or
+ *   "left", so the catch rolls out over the other one) and A/D or the arrows turn it. Each tick it asks each pole for the velocity that closes on its target within `response_s`
  *   (at most `maxSpeed`), holds it up against gravity, and caps the whole impulse at `maxForce` dt: a force the
  *   cloth's reaction then opposes, never a pose written over the physics.
  * - `autopilot`: a scripted sweep for captures and probes (dip upstream, lift, carry to `homeX/homeZ`, tip), the same
@@ -60,14 +60,14 @@ export const poleRuntime: PhysicsBehaviorFactory = {
 
 const netRules: Record<string, SettingRule> = {
   left: { maxLength: 80 }, right: { maxLength: 80 }, spread: { min: 0.05, max: 3 },
-  waterY: { min: 0, max: 50 }, carryY: { min: 0, max: 50 }, dipY: { min: 0, max: 50 }, tipLift: { min: 0, max: 2 },
+  waterY: { min: 0, max: 50 }, carryY: { min: 0, max: 50 }, dipY: { min: 0, max: 50 }, tipLift: { min: 0, max: 2 }, tipPole: { choices: ["right", "left"] },
   minX: { min: -50, max: 50 }, maxX: { min: -50, max: 50 }, minZ: { min: -50, max: 50 }, maxZ: { min: -50, max: 50 },
   turnRate: { min: 0, max: 10 }, yaw: { min: -7, max: 7 }, maxSpeed: { min: 0.05, max: 10 }, response_s: { min: 0.02, max: 2 },
   maxForce: { min: 0.1, max: 1000 }, maxTorque: { min: 0.01, max: 100 },
   homeX: { min: -50, max: 50 }, homeZ: { min: -50, max: 50 }, catchX: { min: -50, max: 50 }, catchZ: { min: -50, max: 50 },
   autopilotPeriod: { min: 1, max: 120 }, poleDensity: { min: 100, max: 3000 }, gravityY: { min: -100, max: 0 },
 };
-const netSchema = gameSchema({ left: "pole-left", right: "pole-right", spread: 0.36, waterY: 0.3, carryY: 0.55, dipY: 0.3, tipLift: 0.3,
+const netSchema = gameSchema({ left: "pole-left", right: "pole-right", spread: 0.36, waterY: 0.3, carryY: 0.55, dipY: 0.3, tipLift: 0.3, tipPole: "right",
   minX: -1, maxX: 1, minZ: -1, maxZ: 1, turnRate: 1.6, yaw: 0, maxSpeed: 1.6, response_s: 0.06, maxForce: 9, maxTorque: 1.5,
   autopilot: false, homeX: 0, homeZ: 0, catchX: 0, catchZ: 0, autopilotPeriod: 12, poleDensity: 650, gravityY: -9.80665 }, netRules);
 
@@ -157,9 +157,10 @@ export const netRuntime: PhysicsBehaviorFactory = { type: NET_BEHAVIOR, create: 
     aim ??= { x: (mid[0]!.x + mid[1]!.x) / 2, z: (mid[0]!.z + mid[1]!.z) / 2 };
     const centre = { x: Math.min(num(c, "maxX"), Math.max(num(c, "minX"), aim.x)), y: dip ? num(c, "dipY") : num(c, "carryY"), z: Math.min(num(c, "maxZ"), Math.max(num(c, "minZ"), aim.z)) };
     const q = yawQuat(yaw), across = rotate(q, { x: 0, y: 0, z: num(c, "spread") / 2 });
+    const raised = str(c, "tipPole") === "left" ? 0 : 1;
     const gravity = { x: 0, y: num(c, "gravityY"), z: 0 }, mass = sampledBodyGeometry(NET_POLE).massProperties(num(c, "poleDensity"));
     bodies.forEach((body, side) => {
-      const sign = side ? 1 : -1, target = { x: centre.x + sign * across.x, y: centre.y + (side && tip ? num(c, "tipLift") : 0), z: centre.z + sign * across.z };
+      const sign = side ? 1 : -1, target = { x: centre.x + sign * across.x, y: centre.y + (side === raised && tip ? num(c, "tipLift") : 0), z: centre.z + sign * across.z };
       const { linear, angular } = poleImpulse(body!, target, q, mass, gravity, c, dt);
       ctx.enqueue({ kind: "impulse", bodyId: body!.bodyId, bodyGeneration: body!.bodyGeneration, linear_N_s: linear, angular_N_m_s: angular });
     });

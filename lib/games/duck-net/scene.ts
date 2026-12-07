@@ -135,7 +135,9 @@ export function createDuckNetScene(level: DuckNetLevel): SceneDescription {
     gameEntity(poleKind, "pole-left", { x: home.x, y: carry, z: home.z - NET.width_m / 2 }, {}, "Left pole"),
     gameEntity(poleKind, "pole-right", { x: home.x, y: carry, z: home.z + NET.width_m / 2 }, {}, "Right pole"),
     gameEntity(netKind, "net", { x: home.x, y: carry + 0.1, z: home.z }, { spread: NET.spread_m, waterY: n.waterY, carryY: carry, dipY: n.dipY,
-      minX: n.minX, maxX: n.maxX, minZ: n.minZ, maxZ: n.maxZ, homeX: home.x, homeZ: home.z, catchX: (n.minX + n.maxX) / 2, catchZ: 0, gravityY: scene.fluid.gravity_m_s2.y }, "Net"),
+      minX: n.minX, maxX: n.maxX, minZ: n.minZ, maxZ: n.maxZ, homeX: home.x, homeZ: home.z, catchX: (n.minX + n.maxX) / 2, catchZ: 0, gravityY: scene.fluid.gravity_m_s2.y,
+      // The basket is on the +z bank: the left (-z) pole rises on a tip, so the catch rolls out over the right one.
+      tipPole: "left" }, "Net"),
     duckNetBasket(level, round.target),
     gameEntity(fallsKind, "falls", centre(m.falls), { ...size(m.falls), maxLost: level === 1 ? 4 : 5 }, "Waterfall"),
   ];
