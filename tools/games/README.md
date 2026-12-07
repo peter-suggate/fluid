@@ -46,6 +46,8 @@ tools/gpu/fluid-gpu-run.sh timing env SCENE=dam-keeper PLAN=dam PIPELINE=1 TICKS
 | `MARKS=1` | per-frame host marks in a pipelined run: step done to advance, advance to draw start, draw start to first queue submit (`MARKS`) |
 | `PROBE_ALL` | the harness's whole-container volume probe (`probe/all`, which the app does not run): sampled every 60 ticks and at the end by default; `every` adds it to every step as before |
 | `PROBE_ALL_AB=N` | the probe every tick or sampled, in alternating N-tick blocks; prints the frame period of each (`PROBE_ALL_AB`) |
+| `PROFILE_TICKS=360,361` | a CPU profile of the host's advance on those ticks (`host-t<tick>.cpuprofile`, 50 µs sampling); the profiler's own stop (~110 ms) lands in the next row's host |
+| `KTIMER=from:to` | every compute dispatch on those ticks timed on the GPU (`tools/gpu-kernel-timer.ts`), one `ktimer.json` entry a tick: sum, dispatch count, ms by label. Splitting serialises passes, so compare ticks with each other, not with clean wall time; render passes are not timed |
 | `AHEAD=0`, `AHEAD_AB=N` | the renderer's surface extraction ahead of the frame (`waterExtractionAhead`) off for the run, or off and on in alternating N-tick blocks (`AHEAD_AB`: period p50/p90/mean of each) |
 | `AHEAD_CHECK=1` | at each shot tick: the frame and mesh as drawn, a redraw with the mesh kept, and a redraw that extracts inside the frame; meshes compared triangle by triangle, frames pixel by pixel (`AHEAD_CHECK`) |
 | `COMPOSITE_PROBE=a,b;c` | with `BENCH=tick:K`: for each `;` group, the composite and dry grade drawn with the shader patched by the group's probes on alternate redraws (`COMPOSITE_PROBE`: shipped and probed render GPU p50/mean, `probe-<group>.png`) |
@@ -55,3 +57,8 @@ tools/gpu/fluid-gpu-run.sh timing env SCENE=dam-keeper PLAN=dam PIPELINE=1 TICKS
 
 `T` lines per sampled tick, `GATE`, `REPORT`, `SPLIT` (player, advance, step, cpu, gpu, yield, frame and period, each
 mean/p50/p90 over the drawn ticks), `PASSTRACE`, `SHADE`, `BENCH`, `BENCH_AB`, `PIPE_AB`, `SUBMIT_AB`, `AERATION_AB`, `EXTRACT_PARTS`, `MARKS`, `PROBE_ALL_AB`, `COMPOSITE_PROBE`, `AHEAD`, `AHEAD_AB`, `AHEAD_CHECK`.
+
+The report's `rows` hold one entry a tick: `at` (the tick's start, epoch ms, to line it up with an xctrace capture),
+`stepMs`, `frameMs`, `host` (the host's advance less the fluid step: Box3D and the game), the draw's `cpu`, `gpu` and
+`yield` (zero on undrawn ticks), the step's pressure iterations `pit`, and the brick counts `liveF`, `liveC` and
+`particles`.

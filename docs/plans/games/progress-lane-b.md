@@ -810,3 +810,51 @@ is in fluid-scratch/games/broadside/proxy2-ab/head-out.
   - **The round hadn't ended by tick 1000.** Rippled shots leave from a ship rolling under the earlier guns, so they
     land elsewhere. At tick 1000 Kestrel had settled to y 0.586 (rest about 0.88; she struck at 0.495 in the 1fa4760f
     round) and Jackdaw floated at 0.704. Whether this round ends by sinking needs a longer run, which I haven't done.
+
+## 2026-12-08: The rippled round ends; the non-firing hitches attributed (not more GPU work)
+
+**The round ends.** I played it to 1600 ticks on bcfbf2996 (timing mode; outputs in fluid-scratch/games/broadside/
+ripple-1600/out). It was valid: rc 0, 0 Metal aborts, 0 GPU errors.
+- "Kestrel is waterlogged and strikes her colours. Player 1 wins the broadside!" The round finished at tick 1100.
+- The harness ran 91 ticks of the held end screen. In final.png, Kestrel is down to y 0.474, and Jackdaw, also holed,
+  is at 0.521. t1000.png shows both ships settling.
+- The timed-dispatch run of the same tree finished at tick 1045, with the same strike.
+- So a rippled round runs about 17-18 s (1045-1100 ticks), against 861-915 ticks with every gun on one tick. Aim and
+  damage are unchanged.
+
+**The hitches at 574 and 589 are sporadic, not workload.** Across four runs of the same tree:
+
+| run | hitches (not firing ticks), tick: frame ms |
+|---|---|
+| ripple, 1000 ticks | 325: 62.9 (fluid step +20), 574: 74.1 (fluid step +27), 589: 114.9 (draw GPU wait +71) |
+| ripple-1600 | 378: 77.0 (fluid step +19, draw CPU 12.7), 521: 61.9 (draw GPU wait +13) |
+| KTIMER (every dispatch timed, every tick) | 169, 320, 378, 415, 485, 529: +10 to +42 in the fluid step or the draw's GPU wait |
+| Metal System Trace, 700 ticks | none (only the firing ticks 363 and 366, 61-67 ms) |
+
+- No tick recurs between runs.
+- With every compute dispatch timed (tools/gpu-kernel-timer.ts, KTIMER=0:1199):
+  - each tick's labelled GPU work is flat: p50 26.8 ms, p90 30.8, max 38.1, and the same 924 dispatches every tick;
+  - the hitch ticks' sums are ordinary, 25-36 ms;
+  - pressure iterations stay at 3-4, and liveF, liveC and particles show no jump.
+  So a hitch is not more solver or extraction work. That rules out flooding inflow, pool growth and cut-atlas growth:
+  the pools are fixed, and the dispatch count is constant.
+- The extra time is a wait: the fluid step's readback, or the draw's wait for the GPU (render passes, which the timer
+  doesn't cover). Occasionally the draw's CPU encode also rises to 12-14 ms.
+- The Metal System Trace caught no stall in 700 ticks, so what the GPU or Dawn was doing during one is still open.
+  - Candidates: GPU power-state ramps (the trace shows many short "Minimum" performance-state intervals), Dawn's
+    paced event polling delaying a completion, or CPU scheduling.
+  - Not attributed, and not fixed.
+
+**Tools in the repo** (commit below):
+- tools/gpu-kernel-timer.ts now reads a range only once its command buffer was submitted, and frees a query set only
+  when nothing unread uses it. The brick engine encodes a step ahead, so per-tick collects failed with "kernel timer
+  resolve used in submit while destroyed". Its queue proxy keeps wrappers that are assigned onto it.
+- tools/games/game-play.mts gains `PROFILE_TICKS` (host CPU profiles) and `KTIMER=from:to` (ktimer.json).
+- Its rows now carry `at`, `host`, the draw's `cpu`/`gpu`/`yield`, `pit`, `liveF`, `liveC` and `particles`.
+- tools/games/README.md lists the new options.
+- tests/gpu-kernel-timer.test.ts gains two regressions: a buffer encoded ahead keeps its resources until a collect
+  after its submit, and a submit wrapper on the timer's queue doesn't recurse. Submit tracking only applies once the
+  queue has submitted through the timer, so the existing mock-device tests keep their behaviour.
+- Checked on the GPU with a 40-tick Broadside run (KTIMER=20:30, PROFILE_TICKS=25): rc 0, 0 aborts, 0 GPU errors.
+  The first enabled tick reads short (12 ms), because its step was encoded before the timer was on.
+- The gate passed on a clean snapshot: types rc 0, unit 2310 pass, 0 fail.

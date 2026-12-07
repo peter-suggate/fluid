@@ -22,7 +22,13 @@ const QUERIES = 4096;
 
 export function gpuKernelTimer(device: GPUDevice): GPUKernelTimer {
   // Each resolved range: its labels by query index (2 a pass) from `first`.
-  const pending: { read: GPUBuffer; resolve: GPUBuffer; first: number; labels: Map<number, string> }[] = [];
+  // Once the device's queue has submitted through the timer, a range is read only after its command buffer was
+  // submitted: the brick engine encodes a step ahead, so at a per-tick collect a finished but unsubmitted buffer still
+  // holds its resolve and query set (destroying them then failed the submit: "kernel timer resolve used in submit
+  // while destroyed"). A set is destroyed once no unread range uses it; with none unread, every set goes and the next
+  // pair opens a new one.
+  const pending: { read: GPUBuffer; resolve: GPUBuffer; first: number; labels: Map<number, string>; cb?: GPUCommandBuffer; set: GPUQuerySet }[] = [];
+  const submitted = new WeakSet<object>(); let tracking = false;
   // Timestamp pairs come from a few shared query sets, handed out in order across every encoder: a new set only when
   // the current one is full, each destroyed at collect. (One set an encoder, held to collect, ran a probe of tens of
   // steps past Metal's live counter sample buffers: "Cannot allocate sample buffer".)
@@ -87,17 +93,29 @@ export function gpuKernelTimer(device: GPUDevice): GPUKernelTimer {
           const read = device.createBuffer({ label: "kernel timer read", size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
           target.resolveQuerySet(querySet, first, count, resolveBuffer, 0);
           target.copyBufferToBuffer(resolveBuffer, 0, read, 0, bytes);
-          pending.push({ read, resolve: resolveBuffer, first, labels: byIndex });
+          pending.push({ read, resolve: resolveBuffer, first, labels: byIndex, set: querySet });
         }
-        return target.finish(descriptor);
+        const cb = target.finish(descriptor);
+        for (const e of pending) if (!e.cb) e.cb = cb;
+        return cb;
       };
       const value = Reflect.get(target, key);
       return typeof value === "function" ? value.bind(target) : value;
     } });
   };
+  // One queue proxy: submit marks its command buffers; a wrapper assigned onto it (managedGPUDevice, MARKS) is kept on
+  // the proxy, so it calls this submit rather than itself.
+  const overrides = new Map<PropertyKey, unknown>();
+  const markSubmit = (cbs: Iterable<GPUCommandBuffer>) => { const a = [...cbs]; tracking = true; for (const c of a) submitted.add(c); return device.queue.submit(a); };
+  let queue: GPUQueue | undefined;
+  const queueProxy = () => queue ??= new Proxy(device.queue, {
+    get(qt, k) { if (overrides.has(k)) return overrides.get(k); if (k === "submit") return markSubmit; const v = Reflect.get(qt, k); return typeof v === "function" ? v.bind(qt) : v; },
+    set(_qt, k, v) { overrides.set(k, v); return true; },
+  });
   const timer: GPUKernelTimer = {
     enabled: false,
     device: new Proxy(device, { get(target, key) {
+      if (key === "queue") return queueProxy();
       if (key === "createComputePipeline") return (d: GPUComputePipelineDescriptor) => named(target.createComputePipeline(d), d);
       if (key === "createComputePipelineAsync") return async (d: GPUComputePipelineDescriptor) => named(await target.createComputePipelineAsync(d), d);
       if (key === "createCommandEncoder") return (descriptor?: GPUCommandEncoderDescriptor) => {
@@ -109,8 +127,12 @@ export function gpuKernelTimer(device: GPUDevice): GPUKernelTimer {
     } }),
     async collect() {
       const byLabel = new Map<string, number>(); let dispatches = 0;
-      const batch = pending.splice(0), used = sets.splice(0);
-      cursor = QUERIES;
+      const ready = (e: (typeof pending)[number]) => !tracking || (e.cb !== undefined && submitted.has(e.cb));
+      const batch = pending.filter(ready), keep = pending.filter(e => !ready(e));
+      pending.splice(0, pending.length, ...keep);
+      const current = keep.length ? sets[sets.length - 1] : undefined, used = sets.filter(q => q !== current && !keep.some(e => e.set === q));
+      for (const q of used) sets.splice(sets.indexOf(q), 1);
+      if (!sets.length) cursor = QUERIES;
       try {
         await device.queue.onSubmittedWorkDone();
         for (const { read, first, labels } of batch) {

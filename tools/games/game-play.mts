@@ -19,6 +19,12 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateSync } from "node:zlib";
 const R = (process.env.R ?? fileURLToPath(new URL("../../", import.meta.url))).replace(/\/?$/, "/");
+// PROFILE_TICKS=360,361: a CPU profile of the host's advance on those ticks (host-t<tick>.cpuprofile; 50 us sampling;
+// the profiler's own stop costs ~110 ms, booked to the next row's host).
+const { Session } = await import("node:inspector");
+const inspector = new Session(); inspector.connect();
+const profileTicks = new Set((process.env.PROFILE_TICKS ?? "").split(",").filter(Boolean).map(Number));
+if (profileTicks.size) await new Promise<void>((ok, no) => inspector.post("Profiler.enable", (e: any) => e ? no(e) : inspector.post("Profiler.setSamplingInterval", { interval: 50 }, (e2: any) => e2 ? no(e2) : ok())));
 await import(R + "lib/methods/index.ts");
 const { FluidLabRenderer } = await import(R + "lib/core/webgpu-renderer.ts");
 const { managedGPUDevice } = await import(R + "lib/core/gpu-compilation-manager.ts");
@@ -76,6 +82,9 @@ let scene = markSceneRevision(structuredClone(sceneDocument(definition)));
     return realFetch(input, init); }) as typeof fetch; }
 await (await import(R + "tools/blender/register-assets.ts")).registerSceneMeshAssets(scene);
 const errors: string[] = [];
+// KTIMER=from:to: every compute dispatch on those ticks timed on the GPU (tools/gpu-kernel-timer.ts), one ktimer.json
+// entry a tick (sum, dispatches, ms by label). Splitting serialises the passes: compare ticks, not wall time.
+let ktimer: any; const ktRange = (process.env.KTIMER ?? "").split(":").map(Number); const ktLog: any[] = [];
 let device: GPUDevice | undefined, swap: GPUTexture | undefined, failure: string | undefined, effective: any;
 paceDawnEventPolling();
 const dawn = await import(pathToFileURL(resolve(R, "node_modules/webgpu/index.js")).href); Object.assign(globalThis, dawn.globals);
@@ -104,7 +113,9 @@ if (process.env.QUEUELOG) {
 if (typeof navigator === "undefined") Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
 Object.defineProperty(navigator, "gpu", { configurable: true, value: {
   requestAdapter: async () => ({ features: adapter.features, limits: adapter.limits, info: adapter.info, requestDevice: async (d: GPUDeviceDescriptor) => {
-    const dev = await adapter.requestDevice(d); device = dev; managedGPUDevice(dev, { requireWorkerRealm: false });
+    let dev = await adapter.requestDevice(d);
+    if (process.env.KTIMER) { const { gpuKernelTimer } = await import(R + "tools/gpu-kernel-timer.ts"); ktimer = gpuKernelTimer(dev); dev = ktimer.device; }
+    device = dev; managedGPUDevice(dev, { requireWorkerRealm: false });
     dev.addEventListener("uncapturederror", (e: any) => { e.preventDefault(); errors.push(e.error.message); console.error("GPU", e.error.message); });
     void dev.lost.then((info: GPUDeviceLostInfo) => { failure ??= `GPU lost: ${info.message}`; });
     return dev;
@@ -228,7 +239,10 @@ for (let i = 0; i < 4; i++) await draw();
 const solver = internals.gpuFluid, cap = solver.brickEngine?.layout?.cap;
 console.log("SOLVER", JSON.stringify({ engine: solver.info.nbEngine, lattice: [solver.info.nx, solver.info.ny, solver.info.nz], cap, bytes: solver.info.allocatedBytes }));
 
-const rows: { tick: number; stepMs: number; frameMs: number; volumes?: Record<string, number> }[] = [];
+// A row: the fluid step, the whole tick, the host's own advance (Box3D, the game: advance less the step), the draw
+// (encode, the GPU wait after its last submit, the yield), the step's pressure iterations and brick counts, and the
+// tick's start in epoch ms (to line a row up with an xctrace capture).
+const rows: { tick: number; at: number; stepMs: number; frameMs: number; host: number; cpu: number; gpu: number; yield: number; pit?: number; liveF?: number; liveC?: number; particles?: number; volumes?: Record<string, number> }[] = [];
 const edits: { tick: number; ms: number; patches: number; error?: string }[] = [];
 const probeAllAB = Number(process.env.PROBE_ALL_AB ?? 0), probeAllPeriods = { every: [] as number[], sampled: [] as number[] };
 const probeAllEvery = (t: number) => probeAllAB ? Math.floor(t / probeAllAB) % 2 === 1 : process.env.PROBE_ALL === "every";
@@ -289,13 +303,23 @@ for (tick = 0; tick < ticks; tick++) {
   if (submitAB) { const prev = tick - 1, block = Math.floor(prev / submitAB), mode = block % 2;
     if (prev >= submitAB && prev - block * submitAB >= 2 && Number.isFinite(lastT0)) (mode ? submitPeriods.on : submitPeriods.off).push(t0 - lastT0);
     internals.frameSubmitSeams = Math.floor(tick / submitAB) % 2 ? submitSeamsOn : new Set(); }
+  if (ktimer) ktimer.enabled = tick >= ktRange[0]! && tick <= ktRange[1]!;
   await sendView();
   await player(tick, { send, nextSeq: () => ++seq, view: () => host!.getView(), scene: () => scene, camera: () => viewCamera });
   const t = performance.now();
+  const profiling = profileTicks.has(tick);
+  if (profiling) await new Promise<void>((ok, no) => inspector.post("Profiler.start", (e: any) => e ? no(e) : ok()));
   await host.advance(1 / 60); time_s += 1 / 60; const advanced = performance.now();
+  if (profiling) { const { profile } = await new Promise<any>((ok, no) => inspector.post("Profiler.stop", (e: any, r: any) => e ? no(e) : ok(r)));
+    writeFileSync(resolve(outDir, `host-t${tick}.cpuprofile`), JSON.stringify(profile)); }
   const aheadAtDraw: number = internals.waterPipeline?.framesExtractedAhead ?? 0;
   if (tick % drawEvery === 0 || shots.has(tick)) { await draw(); const r = internals.svoDryScenePipeline?.bodyShadeRect; shadeStats.frames++; if (r) { shadeStats.partial++; shadeStats.area += r.width * r.height / (width * height); } else { const k = String(internals.svoDryScenePipeline?.bodyShadeDecline ?? "none").split(" ")[0]; (shadeStats.declines as any)[k] = ((shadeStats.declines as any)[k] ?? 0) + 1; } const ao = internals.svoDryScenePipeline?.rasterAo; if (ao?.temporalStatistics) { const k = String(ao.temporalDecline ?? "temporal"); shadeStats.temporal[k] = (shadeStats.temporal[k] ?? 0) + 1; } }
-  rows.push({ tick, stepMs, frameMs: performance.now() - t, volumes: tick % 60 === 59 ? lastVolumes : undefined });
+  const drawn = tick % drawEvery === 0 || shots.has(tick), brick = solver.info.brickEngine;
+  rows.push({ tick, at: performance.timeOrigin + t, stepMs, frameMs: performance.now() - t, host: advanced - t - stepMs, ...(drawn ? lastDraw : { cpu: 0, gpu: 0, yield: 0 }),
+    pit: solver.info.pressureIterations, liveF: brick?.liveF, liveC: brick?.liveC, particles: brick?.particles, volumes: tick % 60 === 59 ? lastVolumes : undefined });
+  if (ktimer?.enabled) { const k = await ktimer.collect(), by = [...k.byLabel.entries()].sort((a: any, b: any) => b[1] - a[1]);
+    ktLog.push({ tick, total: by.reduce((a: number, e: any) => a + e[1], 0), dispatches: k.dispatches, untimed: k.untimed, byLabel: Object.fromEntries(by) });
+    writeFileSync(resolve(outDir, "ktimer.json"), JSON.stringify(ktLog)); }
   if (process.env.MARKS === "1" && tick % drawEvery === 0 && !shots.has(tick) && firstSubmitAt) marks.push({ host: advanced - stepDoneAt, between: lastDrawStart - advanced, firstSubmit: firstSubmitAt - lastDrawStart });
   if (tick % drawEvery === 0 && !gateTicks.has(tick) && !shots.has(tick)) split.push({ player: t - t0, advance: advanced - t, step: stepMs, ...lastDraw, frame: performance.now() - t, period: t0 - lastT0 });
   if (shots.has(tick)) await shoot(`t${tick}.png`);
