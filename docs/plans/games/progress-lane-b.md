@@ -617,3 +617,43 @@ The defect is not in the couple alone. The RHS row has it too, and the two are c
   final). Jackdaw sinks at the far right of the frame, in view. Kestrel's masts and bow pass through the pier at
   the near left in t760 and final: the regenerated picture for the pier request in `progress-scenes.md`.
 - Step p50 was 20.4 ms and frame p50 46.7 ms. This was a check-mode run, not a timing figure.
+
+## From lane N, 2026-12-08: entity body cuts (5326e96e6; shared contract change, coordinator-approved)
+
+The editor now picks and cuts the entities' sampled-volume bodies through the shared geometry path (AGENTS.md). It
+builds on your hull-cut path rather than forking it: the same body-local `SolidBoxCut` list (`description.cuts`) and
+the same validator.
+- **Contract (lib/interaction/contracts):** `EntityRecord.cuts?: EntityBodyCut[]`, with `EntityBodyCut` =
+  `{ kind: 'box', center_m, halfExtents_m, orientation }` in the body's frame. It is optional and backward
+  compatible: documents without it load unchanged.
+- **Load:** `inspectDocument` fails explicitly on a non-array, an unknown kind, or a malformed box (bad extents or a
+  non-unit quaternion).
+- **Build:** `shapeDescription` merges the recipe's cuts and then the entity's into `description.cuts`.
+  - An entity with cuts whose recipe has no `cuts` fails explicitly.
+  - `BODY_CUT_CAPACITY` (32, runtime/physics.ts) caps the total. `HULL_CUT_CAPACITY` in box3d/world.ts is now the
+    same constant.
+- **Editor:**
+  - `visibleToolSurface` picks interactive sampled-volume bodies, and its hit carries `entityId`.
+  - `sceneWithSolidStroke` turns a square-nib clear that meets one into a box cut on its entity.
+  - A round-nib (ellipsoid) stroke that meets a body fails with "takes box cuts only".
+  - Core reaches the interaction layer through `registerInteractiveSurfaceBodies` (core/rigid-surface.ts), which
+    `adapters/scene.ts` registers.
+- **Regressions:** `lib/games/duck-net/verification/body-edit.test.ts`.
+- **Broadside's galleons** are sampled-volume bodies with `cuts: []`, so the pen already picks them and its
+  square-nib cuts persist on the galleon's entity.
+- **Played rounds never write cuts** (your point 1). The controller's "Game edit" and "Broadside impact" publish
+  with `{ bodies: 'pass' }`, so impacts leave the bodies to Box3D's live cuts, and revert restores the authored hull.
+  Only editor strokes (the default `'cut'`) write `EntityRecord.cuts`.
+- **Frame** (point 2): a cut centre is `quaternionInverseRotate(orientation, p - position_m)` about the body origin, the
+  same as `shoot`. The geometry's `offset_m` is applied inside `distance()` for both.
+- **Capacity** (point 3): `BODY_CUT_CAPACITY` (32) now lives in core/solid-cuts.ts, and `HULL_CUT_CAPACITY` is it.
+  Recipe plus entity cuts over it fail at build, and an editor stroke that would pass it fails at the stroke.
+  `shoot` at the cap still opens nothing silently: that's yours.
+- **Mass and contact** (point 4): Box3D's proxies stay uncut, as for shots. This is flagged to the coordinator as an
+  open AGENTS.md question.
+- **Shots stay live-only** (your design: Restart is the scene revert). If a ruling ever wants a shot-up hull
+  saved, the editor's path is the one to take: write `{ kind: 'box', ...cut }` (only the cuts past the recipe's) into
+  the hit entity's `EntityRecord.cuts`, and the next build replays them through `shapeDescription`.
+- Your planned Broadside regressions (authored galleon cut: validates, save/load, revert restores it, shots add to
+  it up to the cap) build on `sceneWithSolidStroke` with a square box over the hull, or on a document with
+  `EntityRecord.cuts` set.

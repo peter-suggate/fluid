@@ -976,21 +976,66 @@ Clone gate at d5d49d84c: check:types clean; test:unit 2286 pass, 0 fail, 1 todo.
 - `body-roster.test.ts`: 24 ducks build and 25 fail explicitly. Every level fits the roster and the net's 16 contact
   frames (`CLOTH_EXT_FRAMES`), which is now Duck Net's binding limit.
 
-**The editor's sampled-body gap (not started; needs a ruling).**
-- `visibleToolSurface` (lib/core/voxel-editor/surface.ts) picks voxels, scenery, rounded plates, static spheres and
-  cloth, but not sampled-volume bodies. These are the interactive ducks, poles and basket that `interactionScene` adds,
-  which the editor's document scene does not hold. A pen ray therefore passes through a drawn duck or basket to the
-  bank behind.
-- Picking alone would be worse: the stroke would then carve the bank at the body's surface.
-- A full fix needs three things:
-  - entity records that hold body-local cuts, persisted, so undo and save/load work. EntityRecord (interaction
-    contracts) would gain `cuts`, validated in `inspectDocument` and merged in `shapeDescription`, only for recipes
-    that declare `cuts`.
-  - a stroke path beside `sceneWithClothStroke` / `sceneWithRoundedPlateCuts`.
-  - a decision on the round pen: its strokes are ellipsoids (`subcellEllipsoidPatch`), and sampled bodies take only box
-    cuts (`SolidBoxCut`, shared by the fluid, the raster, the cloth and Box3D's proxies). Rounded plates refuse
-    non-box strokes today.
-- These are shared contracts, so they go to the coordinator.
+**The editor's sampled-body gap: fixed in 5326e96e6 (coordinator's ruling, 2026-12-08).**
+
+The gap: `visibleToolSurface` (lib/core/voxel-editor/surface.ts) did not pick the sampled-volume bodies that
+`interactionScene` adds (the interactive ducks, poles and basket). A pen ray passed through a drawn duck or basket, and
+the stroke carved the bank behind it, which breaks the AGENTS.md contract.
+
+- **Picking.** `sampledBodySurfaceAt` (core/rigid-surface.ts) ray-casts every interactive sampled-volume body with its
+  live cuts, at its published pose when there is one. Nearer than a voxel, scenery or rounded-plate hit, it wins
+  (cloth still wins nearer still). The hit carries `rigidBodyId` and the new `entityId`. Core cannot import the
+  interaction layer (TDZ cycle), so `adapters/scene.ts` registers the derivation with
+  `registerInteractiveSurfaceBodies`.
+- **Cuts persist on the entity.** `EntityRecord.cuts?: EntityBodyCut[]`, with `EntityBodyCut` =
+  `{ kind: 'box', center_m, halfExtents_m, orientation }` in the body's frame. It is optional, so old documents load
+  unchanged.
+  - `inspectDocument` validates it: a non-array, an unknown kind, or a malformed box (`validateSolidBoxCuts`) fails
+    by entity.
+  - `shapeDescription` merges the recipe's cuts and then the entity's into `description.cuts`. This is the same list
+    lane B's `Box3DWorld.shoot` appends to, and the fluid, the raster, the cloth and Box3D's proxies read it.
+  - Cuts on an entity whose recipe takes none fail explicitly.
+  - `BODY_CUT_CAPACITY` (32, runtime/physics.ts) caps recipe plus entity cuts. `HULL_CUT_CAPACITY` is now that same
+    constant.
+- **Strokes.** `sceneWithSolidStroke` runs `sceneWithEntityBodyCuts` after the rounded-plate cuts.
+  - A clear stroke whose box meets a body's surface (a Lipschitz octree test on `surfaceDistance`) appends a
+    body-local box cut to that entity's record.
+  - Box strokes only. A round nib (ellipsoid) that meets a body fails with "the body takes box cuts only; use a square
+    nib to cut it", as rounded plates do. A stroke that meets no body carves as before.
+  - Cut values are stored as plain JSON numbers (no -0), so a saved and loaded cut equals the record.
+  - A stroke that would take a body past `BODY_CUT_CAPACITY` (now in core/solid-cuts.ts) fails explicitly at the
+    stroke. Recipe plus entity cuts over it fail at build.
+- **Editor only, never a played round** (lane B's point). `sceneWithSolidStroke(base, patches, { bodies })` takes
+  `'cut'` (the default: the pen and the editor's transactions) or `'pass'`.
+  - The game paths pass `'pass'`: the controller's "Game edit" (`publishSolid`) and "Broadside impact".
+  - A round's digs and impacts therefore never write cuts into the document, and revert restores the authored
+    bodies. A game's round dig over a body is not refused.
+  - The render worker's patch replay (`extendSolidEditScene`, and the cache's `prepare`) also passes. A stroke that
+    cut a body changed the entities, so `differInSolidPatchesAlone` sends that document whole, and an undo across it
+    crosses whole too.
+- **Frame.** A cut's centre is `quaternionInverseRotate(orientation, p - position_m)`, with `position_m` as
+  `interactionScene` places the body (Box3D's body origin). This is the same convention as `Box3DWorld.shoot`. The
+  sampled geometry applies its `offset_m` inside `distance()`, so the galleon's 0.14 m offset is handled the same way
+  for shots and strokes.
+- **Open: Box3D's proxies stay uncut.** Box3D keeps the uncut proxy boxes for mass and contact (lane B's design for
+  shots). An editor cut opens the body for the fluid, the raster, the cloth and picking. A duck in Box3D still meets
+  the basket's proxy wall where it was cut, and the proxy's mass is the uncut mass. AGENTS.md asks for both surfaces
+  to open, so this needs a ruling: cut the proxies (a box-minus-box decomposition), or accept it as for shots.
+- **Live.** An entity-cut stroke changes `scene.interaction`, so the interaction host rebuilds its world
+  (`replaceScene`), as for any entity edit. The bodies go back to their authored poses.
+- **Lane B's shots stay live-only, by design** (lane B, 2026-12-08). A round's Restart is the scene revert, which must
+  bring the authored hull back. Lane B will add the Broadside regressions for an authored galleon cut.
+- **Regressions.** `body-edit.test.ts`:
+  - picking meets the duck before the bank behind it;
+  - a square-nib erase cuts the basket wall: locality (3000 points outside the cut keep their side), every other body
+    untouched, save/load round trip of the record and the body, undo (the document before the stroke is the intact
+    basket), and a second stroke appends;
+  - a round nib on a body is refused, while one off every body carves;
+  - a game's digs (box and round) and the worker's replay leave the entities as they are; a full basket refuses the
+    next cut, and one over the capacity fails at build;
+  - load validation: unknown kind, malformed box, non-array, cuts on the falls (no cuts), and parseScene.
+- The queued ducks sit under the bank's moss today, so a downward ray onto them correctly meets the moss first. The
+  test lifts duck-1 clear of it. The queue strip is in the scenes Request.
 
 ## Answers to the scenes agent
 
@@ -1086,8 +1131,8 @@ Clone gate at d5d49d84c: check:types clean; test:unit 2286 pass, 0 fail, 1 todo.
    sails fit.
 3. Gameplay: 0 ducks landed in the scripted rounds. The race basket's bow handle stands over the bowl, out of the
    net's reach: Codex's asset (Request 2026-12-08). The bowl check (eed9609e2) has a todo that flips when it is fixed;
-   then rerun the hunt. Level 3's body limit is lifted to the roster (24). The editor's sampled-body gap waits on a
-   ruling (2026-12-08 notes).
+   then rerun the hunt. Level 3's body limit is lifted to the roster (24). The editor's sampled-body gap is fixed
+   (EntityRecord.cuts, 2026-12-08 notes). Open: ellipsoid cuts on bodies; Box3D's proxies stay uncut (needs a ruling).
 4. HUD and controls legend check in the app.
 5. Captures with the patched `~/code/me/fluid-scratch/detail/capture.mts` into `fluid-scratch/games/duck-net/`.
 6. Scenes request 1: the duck and pole assets through the body path (the basket landed in 45f876a9).

@@ -1677,3 +1677,25 @@ Scratch (all in `~/code/me/fluid-scratch/games/`, none in /private/tmp):
 - `canal-scene.pre-look.ts`, `dam-scene.pre-look.ts`;
 - `hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr`;
 - `unit-look.log`.
+
+## From lane N, 2026-12-08: entity body cuts (5326e96e6; shared contract change, coordinator-approved)
+
+The editor now picks and cuts the entities' sampled-volume bodies through the shared geometry path (AGENTS.md).
+- **Contract (lib/interaction/contracts):** `EntityRecord.cuts?: EntityBodyCut[]`, with `EntityBodyCut` =
+  `{ kind: 'box', center_m, halfExtents_m, orientation }` in the body's frame. It is optional and backward
+  compatible: documents without it load unchanged.
+- **Load:** `inspectDocument` fails explicitly on a non-array, an unknown kind, or a malformed box (bad extents or a
+  non-unit quaternion).
+- **Build:** `shapeDescription` merges the recipe's cuts and then the entity's into `description.cuts`.
+  - An entity with cuts whose recipe has no `cuts` fails explicitly.
+  - `BODY_CUT_CAPACITY` (32, runtime/physics.ts) caps the total. `HULL_CUT_CAPACITY` in box3d/world.ts is now the
+    same constant.
+- **Editor:**
+  - `visibleToolSurface` picks interactive sampled-volume bodies, and its hit carries `entityId`.
+  - `sceneWithSolidStroke` turns a square-nib clear that meets one into a box cut on its entity.
+  - A round-nib (ellipsoid) stroke that meets a body fails with "takes box cuts only".
+  - Core reaches the interaction layer through `registerInteractiveSurfaceBodies` (core/rigid-surface.ts), which
+    `adapters/scene.ts` registers.
+- **Regressions:** `lib/games/duck-net/verification/body-edit.test.ts`.
+- **Lane G:** nothing changes for your scenes unless an entity's recipe declares `cuts`. Then its body is pickable,
+  and a square-nib clear stroke over it cuts the body rather than the terrain behind.
