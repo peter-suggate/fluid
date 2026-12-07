@@ -1335,6 +1335,59 @@ types clean.
   whole-run figures above include that spread.
 - Dam stays 2.9 ms over the 16.7 ms bar on the p50. The rest of its extraction is polygonise (0.79 ms).
 
+### Broadside no sails: third attempt, contended again (3cbad6c6, lane B's plans, PIPELINE=1, 900 ticks)
+
+`validate/bs-nosails-pipe3`. The run waited for a 1-minute load under 6 and a 5-minute load under 8, and started at
+load 2.1. The load was sampled every 30 s: 3.2 to 4.3 through start-up and voxelization, then 11, 22, 67 and 81 at the
+end. The 900 ticks played inside that rise, from other sessions' node processes and a Metal compile. The runner also
+saw the GPU 6% busy before and after.
+
+| Run | period p50 | p90 | mean | step p50 |
+|---|---|---|---|---|
+| attempt 3, **contended** (load 22-81 during play) | 38.56 | 50.67 | 41.38 | 34.29 |
+| attempt 2, contended (load 5 at start, 26 at end) | 36.96 | 42.25 | 38.15 | 33.78 |
+| attempt 1, contended (load 25) | 37.43 | 45.03 | 39.18 | 33.82 |
+| lane B's record | 34.96 | 37.79 | | |
+
+Not repeated. No attempt has found a quiet stretch as long as a Broadside round. A valid figure needs the other
+sessions' CPU work held for about 5 minutes.
+
+### Canal 2 toward 16.7 ms: where the pipelined frame waits (226f05e21 = g-head25, quiet)
+
+xctrace of a pipelined 300-tick `canal2u` round (`xt/l2-pipe-h25`, load 3.5-4 during play): period p50 18.91, p90
+24.63. An untraced run with host marks (`validate/l2-marks-h25`, `MARKS=1`) gives 17.83 p50. `tools/games/xt/bubble.mts`
+measures the GPU's idle gap from the end of the step's part 2 to the render's first GPU work:
+
+| Gap, ms a frame | p50 | mean | p90 |
+|---|---|---|---|
+| part 2 end to the render's first GPU work | 2.46 | 2.65 | 3.40 |
+| part 2 end to the render's CPU encode start | 1.72 | 1.83 | 2.26 |
+| host marks: fluid result to `advance` returning (Box3D, game logic) | 0.24 | 0.25 | 0.27 |
+| host marks: draw start to the draw's first `queue.submit` | 0.60 | 0.65 | 0.81 |
+
+The rest of the gap is the step's readback latency (about 0.9 ms between the GPU finishing part 2 and the host
+seeing the result) and the first submit reaching the GPU (about 0.7 ms). The levers are: submit the field-only
+surface extraction as soon as the step is queued, not after its readback; and move the draw's first submit earlier.
+Each is bounded by the gap, and neither changes a pass.
+
+### The harness's whole-box probe: priced (a measurement correction, not a speed-up)
+
+Every tick, the harness added a whole-container volume probe (`probe/all`) to the step, for its own `T` lines,
+rows and REPORT. The app never runs it. It costs a full-box sum (256 chunks for every box). Since this change it
+rides only the ticks that read it (every 60th and the last). `PROBE_ALL=every` restores the old behaviour, and
+`PROBE_ALL_AB=N` alternates the two in N-tick blocks of one run, with the periods booked like `SUBMIT_AB`'s. One
+pipelined run each, `PROBE_ALL_AB=30`, g-head25:
+
+| Scene (ticks) | every tick: period p50 / mean | sampled: p50 / mean | difference p50 / mean | load, GPU guard |
+|---|---|---|---|---|
+| Canal 2, `canal2u` (600) | 17.35 / 18.04 | 16.65 / 17.59 | 0.71 / 0.45 | load 3.6, GPU 9-10% busy (lightly contended) |
+| Dam, `dam` (900, sealed at 720) | 19.66 / 19.49 | 18.91 / 19.32 | 0.76 / 0.17 | load 2.4, GPU 12-21% busy (lightly contended) |
+
+So every pipelined harness figure before today overstates the app's frame by about 0.2-0.5 ms on the mean, and about
+0.7 ms on the p50 in these two runs. That includes the new Dam baseline (20.27) and the cap gate (19.60). They stay
+as recorded, comparable among themselves. Figures from today on use the sampled probe, so they are not comparable
+with earlier ones without this correction. `validate/probeab-l2-h25`, `validate/probeab-dam-h25`.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag

@@ -122,13 +122,19 @@ const submitAB = Number(process.env.SUBMIT_AB ?? 0), submitSeamsOn = internals.f
 if (process.env.FRAME_SUBMIT_SEAMS === "none") internals.frameSubmitSeams = new Set();
 // OVERLAY=motion|speed|fine|water: the particle layer composed over the frame at full opacity (whitewater pricing probe).
 const gridOverlay = process.env.OVERLAY ? { axis: "z", position: 0, layers: { enabled: ["particles"], visible: true, opacity: { particles: Number(process.env.OVERLAY_OPACITY ?? 1) }, particles: process.env.OVERLAY } } : { axis: "off", position: 0 };
+// MARKS=1: the CPU path from the fluid step's result to the render's first submit, per drawn tick (MARKS line at the end):
+// fluid result -> advance returns (the host: Box3D, game logic), -> draw starts, -> the draw's first queue.submit.
+const marks: { host: number; between: number; firstSubmit: number }[] = []; let drawStartAt = 0, lastDrawStart = 0, firstSubmitAt = 0;
+let marksHooked = false;
+const hookMarks = () => { if (marksHooked || process.env.MARKS !== "1") return; marksHooked = true;
+  const q = device!.queue, submit = q.submit.bind(q); q.submit = (buffers: Iterable<GPUCommandBuffer>) => { if (!firstSubmitAt && drawStartAt) firstSubmitAt = performance.now(); return submit(buffers); }; };
 const draw = async () => {
   if (failure) throw new Error(failure);
-  const drawStart = performance.now();
+  hookMarks(); const drawStart = performance.now(); drawStartAt = lastDrawStart = drawStart; firstSubmitAt = 0;
   renderer.draw(time_s, scene, camera, host?.currentBodies() ?? [], undefined,
     { methodId: method.id, quality: profile.quality, values, simulationEpoch: 0, inFlightDepth: 2 } as any,
     gridOverlay as any, preset.background, preset.presentationMode, "shaded", { ...DEFAULT_SVO_LIGHTING_OPTIONS } as any, undefined, { ...sceneRenderTuning(scene.renderProfile) } as any);
-  const encoded = performance.now();
+  const encoded = performance.now(); drawStartAt = 0;
   // PIPELINE=1 (the app's loop): the render is submitted, not awaited, so the next tick's step is queued behind it;
   // that step's own readback (Box3D needs it) is the only wait. No onSubmittedWorkDone, no setTimeout yield.
   if (pipelined && !serialDraw) { lastDraw = { cpu: encoded - drawStart, gpu: 0, yield: 0 }; if (errors.length) throw new Error(errors.join("\n")); return; }
@@ -214,7 +220,9 @@ console.log("SOLVER", JSON.stringify({ engine: solver.info.nbEngine, lattice: [s
 
 const rows: { tick: number; stepMs: number; frameMs: number; volumes?: Record<string, number> }[] = [];
 const edits: { tick: number; ms: number; patches: number; error?: string }[] = [];
-let stepMs = 0, tick = 0, all = { id: "probe/all", min_m: { x: -scene.container.width_m / 2, y: 0, z: -scene.container.depth_m / 2 }, max_m: { x: scene.container.width_m / 2, y: scene.container.height_m, z: scene.container.depth_m / 2 } };
+const probeAllAB = Number(process.env.PROBE_ALL_AB ?? 0), probeAllPeriods = { every: [] as number[], sampled: [] as number[] };
+const probeAllEvery = (t: number) => probeAllAB ? Math.floor(t / probeAllAB) % 2 === 1 : process.env.PROBE_ALL === "every";
+let stepDoneAt = 0, stepMs = 0, tick = 0, all = { id: "probe/all", min_m: { x: -scene.container.width_m / 2, y: 0, z: -scene.container.depth_m / 2 }, max_m: { x: scene.container.width_m / 2, y: scene.container.height_m, z: scene.container.depth_m / 2 } };
 let peak = { f: 0, c: 0, particles: 0 }, lastVolumes: Record<string, number> = {}, fail: string | undefined;
 const capabilityHost = {
   scene: () => scene,
@@ -232,8 +240,13 @@ const capabilityHost = {
 host = new SceneInteractionHost(scene, {
   fluid: { isReady: () => true, step: async (request: any) => {
     const t = performance.now();
-    const result = fluidStepResult(await renderer.advanceInteractionFluid({ ...request, volumeProbes: [...(request.volumeProbes ?? []), all] }));
-    stepMs = performance.now() - t; lastVolumes = { ...(result.volumes ?? {}) };
+    // The whole-container probe is the harness's (the T lines, the rows' volumes, REPORT): the app never runs it. It costs a
+    // full-box sum every step it rides (256 chunks for every box), so by default it rides only the ticks that read it.
+    // PROBE_ALL=every: every tick (the harness before 2026-12-07); PROBE_ALL_AB=N: every and sampled in alternating
+    // N-tick blocks of one run, the periods booked like SUBMIT_AB's (PROBE_ALL_AB line).
+    const probeAll = probeAllEvery(tick) || tick % 60 === 59 || tick === ticks - 1;
+    const result = fluidStepResult(await renderer.advanceInteractionFluid({ ...request, volumeProbes: [...(request.volumeProbes ?? []), ...(probeAll ? [all] : [])] }));
+    stepDoneAt = performance.now(); stepMs = stepDoneAt - t; lastVolumes = { ...(result.volumes ?? {}) };
     const b = solver.info.brickEngine; if (b) { peak.f = Math.max(peak.f, b.peakF, b.liveF); peak.c = Math.max(peak.c, b.liveC); peak.particles = Math.max(peak.particles, b.particles); }
     return result;
   } },
@@ -257,6 +270,8 @@ for (tick = 0; tick < ticks; tick++) {
   queueTick = tick; const t0 = performance.now(); if (tick) lastT0 = previousT0; previousT0 = t0;
   // SUBMIT_AB=N: the frame's split submit off and on in alternating N-tick blocks of one run; the period that holds a
   // tick's draw is booked to that tick's mode, skipping each block's first two ticks.
+  if (probeAllAB) { const prev = tick - 1, block = Math.floor(prev / probeAllAB);
+    if (prev >= probeAllAB && prev - block * probeAllAB >= 2 && Number.isFinite(lastT0)) (block % 2 ? probeAllPeriods.every : probeAllPeriods.sampled).push(t0 - lastT0); }
   if (submitAB) { const prev = tick - 1, block = Math.floor(prev / submitAB), mode = block % 2;
     if (prev >= submitAB && prev - block * submitAB >= 2 && Number.isFinite(lastT0)) (mode ? submitPeriods.on : submitPeriods.off).push(t0 - lastT0);
     internals.frameSubmitSeams = Math.floor(tick / submitAB) % 2 ? submitSeamsOn : new Set(); }
@@ -266,6 +281,7 @@ for (tick = 0; tick < ticks; tick++) {
   await host.advance(1 / 60); time_s += 1 / 60; const advanced = performance.now();
   if (tick % drawEvery === 0 || shots.has(tick)) { await draw(); const r = internals.svoDryScenePipeline?.bodyShadeRect; shadeStats.frames++; if (r) { shadeStats.partial++; shadeStats.area += r.width * r.height / (width * height); } else { const k = String(internals.svoDryScenePipeline?.bodyShadeDecline ?? "none").split(" ")[0]; (shadeStats.declines as any)[k] = ((shadeStats.declines as any)[k] ?? 0) + 1; } const ao = internals.svoDryScenePipeline?.rasterAo; if (ao?.temporalStatistics) { const k = String(ao.temporalDecline ?? "temporal"); shadeStats.temporal[k] = (shadeStats.temporal[k] ?? 0) + 1; } }
   rows.push({ tick, stepMs, frameMs: performance.now() - t, volumes: tick % 60 === 59 ? lastVolumes : undefined });
+  if (process.env.MARKS === "1" && tick % drawEvery === 0 && !shots.has(tick) && firstSubmitAt) marks.push({ host: advanced - stepDoneAt, between: lastDrawStart - advanced, firstSubmit: firstSubmitAt - lastDrawStart });
   if (tick % drawEvery === 0 && !gateTicks.has(tick) && !shots.has(tick)) split.push({ player: t - t0, advance: advanced - t, step: stepMs, ...lastDraw, frame: performance.now() - t, period: t0 - lastT0 });
   if (shots.has(tick)) await shoot(`t${tick}.png`);
   if (process.env.AERATION_AB && shots.has(tick)) await aerationAB(tick);
@@ -334,6 +350,37 @@ for (tick = 0; tick < ticks; tick++) {
     W.invalidateExtraction("parts done"); serialDraw = keep; qs.destroy(); res.destroy(); rd.destroy();
     break;
   }
+  // COMPOSITE_PROBE=a,b;c (with BENCH=tick:K, composite-probes.mts): freeze at the tick; for each ';'-separated group,
+  // build a copy of the composite shader patched by the group's probes and draw the composite and the dry grade with it
+  // on alternate redraws (K redraws a group). Prints COMPOSITE_PROBE per group: shipped and probe render GPU p50/mean,
+  // and the group's last probe frame as probe-<group>.png beside the shipped bench-t<tick>.png.
+  if (process.env.BENCH && process.env.COMPOSITE_PROBE && tick === Number(process.env.BENCH.split(":")[0])) {
+    const K = Number(process.env.BENCH.split(":")[1] ?? 120), keep = serialDraw, W = internals.waterPipeline; serialDraw = true;
+    const { compositeShader } = await import(R + "lib/core/webgpu-water-pipeline.ts"), { WATER_INTERFACE_DEPTH } = await import(R + "lib/core/water-interface-depth.ts");
+    const { patchComposite } = await import(new URL("./composite-probes.mts", import.meta.url).href) as typeof import("./composite-probes.mjs");
+    const d = W.lensCompositeDescriptor as GPURenderPipelineDescriptor, depth = (depthCompare: GPUCompareFunction) => ({ format: WATER_INTERFACE_DEPTH.format, depthWriteEnabled: false, depthCompare });
+    if (!d?.fragment || W.reflectionMode === "environment") throw new Error("COMPOSITE_PROBE needs the shaded screen-space composite");
+    const shipped = { compositePipeline: W.compositePipeline, dryCompositePipeline: W.dryCompositePipeline };
+    const st = (v: number[]) => { const s = v.slice(5).sort((x, y) => x - y); return { p50: +s[s.length >> 1]!.toFixed(3), mean: +(s.reduce((x, y) => x + y, 0) / s.length).toFixed(3) }; };
+    for (const group of process.env.COMPOSITE_PROBE.split(";").filter(Boolean)) {
+      const names = group.split(",").filter(Boolean);
+      const module = device!.createShaderModule({ label: `composite probe ${group}`, code: patchComposite(compositeShader, names) });
+      const bad = (await module.getCompilationInfo()).messages.filter(m => m.type === "error");
+      if (bad.length) throw new Error(`COMPOSITE_PROBE ${group}: ${bad.map(m => `${m.lineNum}:${m.linePos} ${m.message}`).join("; ")}`);
+      const [compositePipeline, dryCompositePipeline] = await Promise.all([
+        device!.createRenderPipelineAsync({ ...d, label: "Probe water optics", vertex: { ...d.vertex, module }, fragment: { ...d.fragment, module }, depthStencil: depth("less") }),
+        device!.createRenderPipelineAsync({ ...d, label: "Probe dry grade", vertex: { ...d.vertex, module }, fragment: { ...d.fragment, module, entryPoint: "dryCompositeMain" }, depthStencil: depth("equal") })]);
+      const base: number[] = [], probe: number[] = [];
+      for (let k = 0; k < K; k++) {
+        if (k % 2) { Object.assign(W, { compositePipeline, dryCompositePipeline }); await draw(); probe.push(lastDraw.gpu); Object.assign(W, shipped); if (k === K - 1) await shoot(`probe-${names.join("+")}.png`); }
+        else { await draw(); base.push(lastDraw.gpu); }
+      }
+      const B = st(base), P = st(probe);
+      console.log("COMPOSITE_PROBE", JSON.stringify({ tick, probe: group, pairs: probe.length, shipped: B, probed: P, saved: +(B.p50 - P.p50).toFixed(3) }));
+    }
+    await draw(); serialDraw = keep; await shoot(`bench-t${tick}.png`);
+    break;
+  }
   // BENCH=tick:K: freeze at that tick and redraw the same state K times (serial), reporting the render's GPU wait; then stop.
   if (process.env.BENCH && tick === Number(process.env.BENCH.split(":")[0])) {
     const K = Number(process.env.BENCH.split(":")[1] ?? 120), g: number[] = [], keep = serialDraw; serialDraw = true;
@@ -393,6 +440,10 @@ if (split.length > 30) {
   const q = (k: keyof typeof tail[0], f: number) => { const v = tail.map(r => r[k]).sort((a, b) => a - b); return +v[Math.min(v.length - 1, Math.floor(f * v.length))]!.toFixed(2); };
   if (submitAB) { const q = (v: number[], f: number) => { const w = [...v].sort((x, y) => x - y); return +w[Math.min(w.length - 1, Math.floor(f * w.length))]!.toFixed(3); };
   console.log("SUBMIT_AB", JSON.stringify({ block: submitAB, on: { n: submitPeriods.on.length, p50: q(submitPeriods.on, .5), p90: q(submitPeriods.on, .9), mean: +(submitPeriods.on.reduce((a, b) => a + b, 0) / submitPeriods.on.length).toFixed(3) }, off: { n: submitPeriods.off.length, p50: q(submitPeriods.off, .5), p90: q(submitPeriods.off, .9), mean: +(submitPeriods.off.reduce((a, b) => a + b, 0) / submitPeriods.off.length).toFixed(3) } })); }
+if (marks.length > 20) { const m = marks.slice(10), st = (k: keyof typeof m[0]) => { const v = m.map(r => r[k]).sort((a, b) => a - b); return { p50: +v[v.length >> 1]!.toFixed(3), mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3), p90: +v[Math.floor(0.9 * v.length)]!.toFixed(3) }; };
+  console.log("MARKS", JSON.stringify({ n: m.length, host: st("host"), between: st("between"), firstSubmit: st("firstSubmit") })); }
+if (probeAllAB) { const st = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return { n: v.length, p50: +s[s.length >> 1]!.toFixed(3), mean: +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3) }; };
+  console.log("PROBE_ALL_AB", JSON.stringify({ block: probeAllAB, every: st(probeAllPeriods.every), sampled: st(probeAllPeriods.sampled) })); }
 console.log("SPLIT", JSON.stringify(Object.fromEntries(keys.map(k => [k, { mean: +(tail.reduce((a, r) => a + r[k], 0) / tail.length).toFixed(2), p50: q(k, .5), p90: q(k, .9) }]))));
 }
 if (process.env.QUEUELOG) writeFileSync(resolve(outDir, "queue.log"), queueLog.map((l, i) => `## ${i - 1}\n${(l ?? []).join("\n")}`).join("\n") + "\n");
