@@ -2,6 +2,7 @@ import { interactionScene } from "../adapters/scene";
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createEmptyScene } from '../../core/empty-scene';
+import { GPU_RIGID_BODY_CAPACITY } from '../../core/rigid-capacity';
 import { parseScene } from '../../core/model';
 import { interactionCatalog } from '../installed';
 import { SceneInteractionHost } from '../runtime/host';
@@ -60,7 +61,7 @@ test('invalid edit keeps world and document; capacity and stale generation are e
  const r=await h.dispatch({id:'bad',generation:v.generation,documentRevision:v.documentRevision,command:{kind:'place',entity:entity('fluid.character','hero')}});assert.equal(r.accepted,false);assert.equal(h.getView().generation,v.generation);assert.equal(h.getView().readiness.state,'ready');
  await send(h,{kind:'transport',action:'reset'});const stale=await h.dispatch({id:'old',generation:v.generation,documentRevision:v.documentRevision,command:{kind:'possess',entityId:'hero'}});assert.equal(stale.accepted,false);
  }finally{await h.dispose();}
- const tooMany=new SceneInteractionHost(scene(Array.from({length:13},(_,i)=>entity('fluid.crate',`c${i}`))));await assert.rejects(tooMany.ready,/12 physical/);await tooMany.dispose();
+ const tooMany=new SceneInteractionHost(scene(Array.from({length:GPU_RIGID_BODY_CAPACITY+1},(_,i)=>entity('fluid.crate',`c${i}`))));await assert.rejects(tooMany.ready,new RegExp(`${GPU_RIGID_BODY_CAPACITY} physical bodies per scene .*got ${GPU_RIGID_BODY_CAPACITY+1}`));await tooMany.dispose();
 });
 test('solid edits retain poses, reject burying bodies, and deleting support resumes gravity',async()=>{
  // The crate rests on a 1 m voxel platform inside the container (cells 13-19 square, y 0-4): deleting it drops the crate

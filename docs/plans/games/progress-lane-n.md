@@ -930,6 +930,68 @@ upwelling (no recirculation), and pace the round by releasing ducks from upstrea
 - C1 ladder 2: a strip stretched past its strain limit, half on a ledge, does not settle as required. It failed
   before the margin and still fails on HEAD (gate set 142 pass, 20 todo).
 
+## The basket's bow, the bowl check, and the body roster (2026-12-08)
+
+**What stops the net is the bow handle.** The bowl itself matches the entity. Probe of `brook-race-basket`'s sampled
+geometry in the basket's frame (origin y 0.718):
+- Bounds reach y 0.363.
+- 17 of the 66 proxy boxes stand over the bowl's footprint above the rim, the highest to 0.306.
+- The highest solid over the footprint is at 0.294 (x -0.015, z -0.072): world about 1.01, leaning toward -z, the
+  side the net comes from.
+- Inside the bowl, 1 sample in 800 is solid.
+
+Clearing the bow would need the poles above about 1.15, which is over the container's top (1.12): the netting must stay
+in the cloth's solid field. Request filed in progress-scenes.md (d5d49d84c, numbers corrected in ff009b94a): take the
+bow off, or keep side ears under rim + 0.06; keep the bowl; clear the -z queue strip of mossy rocks.
+
+**The scoring bowl is checked against the model (eed9609e2).** `basketBowlFit` (duck.ts) measures:
+- the floor's top and the rim, down columns;
+- each wall's inner face, out from the axis at mid-height;
+- the interior's solid fraction;
+- the highest solid over the footprint.
+
+`basketRuntime.body` throws when the model and the entity's bowl disagree past `BASKET_FIT`:
+- floor or rim more than 2.5 cm off;
+- a wall face more than 2 cm inside or 5 cm outside the box side;
+- more than 2% of the interior solid.
+
+The space over the bowl is measured but is not a fit problem. The measurement corrected the entity: the bowl's axis is
+(0, 0), measured as faces 0.158 (x) and 0.164 (z) out from it. The old (0.015, 0.018) was the bounds' centre, pulled off
+by the bow. Defaults are now axis (0, 0), rim 0.11 (the model's rim measures 0.098), floor -0.09. The measurement takes
+6 ms and is memoised per bowl.
+
+`basket-fit.test.ts`:
+- every level fits and builds;
+- seven moved, resized, raised or sunk bowls fail by name, and their bodies refuse to build;
+- a todo: nothing over the bowl above rim + 0.06 (the bow reaches 0.294 today).
+
+Clone gate at d5d49d84c: check:types clean; test:unit 2286 pass, 0 fail, 1 todo.
+
+**Level 3's body limit.**
+- `Box3DWorld.create` defaulted to 12 physical bodies. That default dates from 2026-10-18 and is older than the shared
+  GPU rigid roster (`GPU_RIGID_BODY_CAPACITY` 24, 2026-11-02), which the raster, the fluid coupling and the cut atlas
+  already take.
+- Level 3 has exactly 12: two poles, the basket and nine ducks (the falls are a sensor).
+- The default is now the roster, and the error names the count.
+- `body-roster.test.ts`: 24 ducks build and 25 fail explicitly. Every level fits the roster and the net's 16 contact
+  frames (`CLOTH_EXT_FRAMES`), which is now Duck Net's binding limit.
+
+**The editor's sampled-body gap (not started; needs a ruling).**
+- `visibleToolSurface` (lib/core/voxel-editor/surface.ts) picks voxels, scenery, rounded plates, static spheres and
+  cloth, but not sampled-volume bodies. These are the interactive ducks, poles and basket that `interactionScene` adds,
+  which the editor's document scene does not hold. A pen ray therefore passes through a drawn duck or basket to the
+  bank behind.
+- Picking alone would be worse: the stroke would then carve the bank at the body's surface.
+- A full fix needs three things:
+  - entity records that hold body-local cuts, persisted, so undo and save/load work. EntityRecord (interaction
+    contracts) would gain `cuts`, validated in `inspectDocument` and merged in `shapeDescription`, only for recipes
+    that declare `cuts`.
+  - a stroke path beside `sceneWithClothStroke` / `sceneWithRoundedPlateCuts`.
+  - a decision on the round pen: its strokes are ellipsoids (`subcellEllipsoidPatch`), and sampled bodies take only box
+    cuts (`SolidBoxCut`, shared by the fluid, the raster, the cloth and Box3D's proxies). Rounded plates refuse
+    non-box strokes today.
+- These are shared contracts, so they go to the coordinator.
+
 ## Answers to the scenes agent
 
 - Request 2 (voxel-collision prefix): supported.
@@ -1022,8 +1084,10 @@ upwelling (no recirculation), and pace the round by releasing ducks from upstrea
 2. Lane B's tear: `cut` { path_m, radius_m, document? }, a swept sphere against the live pose, reported as
    observations.cloth.cut. Measure six cuts in a tick (one re-topology a document) against 16 ms. Parked until the
    sails fit.
-3. Gameplay: 0 ducks landed in the scripted rounds. The race basket (0.40 m tall, rim at the container's top) is out
-   of the net's reach: Codex's asset (2026-12-08 notes). Also the editor's sampled-body gap, and level 3's body limit.
+3. Gameplay: 0 ducks landed in the scripted rounds. The race basket's bow handle stands over the bowl, out of the
+   net's reach: Codex's asset (Request 2026-12-08). The bowl check (eed9609e2) has a todo that flips when it is fixed;
+   then rerun the hunt. Level 3's body limit is lifted to the roster (24). The editor's sampled-body gap waits on a
+   ruling (2026-12-08 notes).
 4. HUD and controls legend check in the app.
 5. Captures with the patched `~/code/me/fluid-scratch/detail/capture.mts` into `fluid-scratch/games/duck-net/`.
 6. Scenes request 1: the duck and pole assets through the body path (the basket landed in 45f876a9).

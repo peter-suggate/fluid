@@ -8,6 +8,7 @@ import { containerWallPlanes } from '../../../core/rigid-assembly-contact';
 import type { BodySnapshot, EntityRecord, FluidExchange, PhysicsCommand, TickIdentity } from '../../contracts';
 import { assertFiniteSnapshot, colliderOrientation, shapeDescription, fluidBodyParts, type BodyRecipe, type SensorContact } from '../../runtime/physics';
 import { compileSolidChunks, SolidCollisionCache } from '../solid-world/collision';
+import { GPU_RIGID_BODY_CAPACITY } from '../../../core/rigid-capacity';
 import { loadBox3D, type B3Body, type B3Joint, type B3Ray, type B3Shape, type B3World } from './api';
 export interface WorldBody { entityId: string; generation: number; description: RigidBodyDescription; recipe?: BodyRecipe; native: B3Body; tag: number; grounded: boolean; coyote: number; jumpBuffer: number; submerged: number; facing?: number; flipTime?: number; flipped?: boolean; climbing?: string; bearing?: { anchor: B3Body; joint: B3Joint } }
 const zero = () => ({ x: 0, y: 0, z: 0 });
@@ -27,14 +28,14 @@ export class Box3DWorld {
   private lastFluidTick = -1;
   private grab?: { entityId: string; anchor: B3Body; joint: B3Joint };
   private constructor(private world: B3World, private scene: SceneDescription, readonly generation: number) {}
-  static async create(scene: SceneDescription, entities: readonly { entity: EntityRecord; recipe: BodyRecipe }[], generation: number, bodyCapacity = 12) {
+  static async create(scene: SceneDescription, entities: readonly { entity: EntityRecord; recipe: BodyRecipe }[], generation: number, bodyCapacity = GPU_RIGID_BODY_CAPACITY) {
     const module = await loadBox3D();
     const native = new module.World({ gravity: scene.fluid.gravity_m_s2, enableContinuous: true });
     const result = new Box3DWorld(native, scene, generation);
     try {
       for (const body of scene.rigidBodies) result.add(body.id, body);
       for (const { entity, recipe } of entities) result.add(entity.id, shapeDescription(entity, recipe), recipe);
-      if (result.renderBodies().length > bodyCapacity) throw new Error(`Interactive rendering and fluid coupling support ${bodyCapacity} physical bodies per scene`);
+      if (result.renderBodies().length > bodyCapacity) throw new Error(`Interactive rendering and fluid coupling support ${bodyCapacity} physical bodies per scene (the GPU rigid roster), got ${result.renderBodies().length}`);
       result.updateSolids(scene);
       return result;
     } catch (error) { result.destroy(); throw error; }
