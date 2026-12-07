@@ -33,7 +33,7 @@ import {
   CLOTH_BINDING, CLOTH_DISPATCH_STRIDE, CLOTH_SCRIPT_KIND, CLOTH_SEGMENT_ALIGN, CLOTH_SLOT, CLOTH_STATE, CLOTH_STATE_SEGMENTS, CLOTH_STATUS,
   CLOTH_STATUS_RING_BASE, CLOTH_STATUS_RING_SLOTS, CLOTH_STATUS_WORD, CLOTH_STATUS_SLOT_WORDS, CLOTH_STATUS_WORDS, CLOTH_WORKGROUP, clothSolverWGSL,
 } from './gpu-solver-wgsl';
-import { CLOTH_EXT, CLOTH_EXT_CUT_RECORDS, CLOTH_EXT_CUTS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_POINTS_PER_VERTEX, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
+import { CLOTH_EXT, CLOTH_EXT_CUT_RECORDS, CLOTH_EXT_CUTS, CLOTH_EXT_FACE_CAP, CLOTH_EXT_FACE_RECORDS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_POINTS_PER_VERTEX, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE, CLOTH_EXT_FRICTION_SLOTS, CLOTH_FRICTION_EPS_V_M_S } from './external-wgsl';
 import { packSolidBoxCuts, type SolidBoxCut } from '../core/solid-cuts';
 import { packClothContactFields } from './contact-field';
 import { CLOTH_BATCH_SLOTS, type ClothBatch, type ClothBatchSlot, clothBatchCombineWGSL } from './batch';
@@ -165,6 +165,9 @@ export interface ClothExternalFrame {
   /** A dynamic body: its mass and principal inertia in its own axes, so its pose is six more unknowns of the cloth's
    * Newton step (the joint solve, external-wgsl.ts; a one-patch cloth only). Absent: kinematic, the end pose is given. */
   readonly body?: { readonly mass_kg: number; readonly inertia_kg_m2: ClothVector };
+  /** The cloth's friction coefficient against the body's shape (the body's own, as the cloth on the scene's moving
+   * solid; IPC lagged friction, external-wgsl.ts). Absent or 0: frictionless. */
+  readonly friction?: number;
 }
 
 /** One vertex's external terms (ClothGPUSolver.setExternalVertices). */
@@ -540,10 +543,10 @@ export function packClothGPUTables(model: ClothSolverModel, origin: ClothVector,
     // The frame count is the live table's (ClothGPUSolver.setExternalFrames); none until frames are set.
     params.set([externalRecord, 0, 1, frameRecord], PARAM_EXT);
     // The penalty a contact point (vertex or face point): the areal stiffness the document authors (external-wgsl.ts).
-    paramsF.set([x.kc_N_m / CLOTH_EXT_POINTS_PER_VERTEX, x.radius_m, options.dt_s, 0], PARAM_EXTK);
+    paramsF.set([x.kc_N_m / CLOTH_EXT_POINTS_PER_VERTEX, x.radius_m, options.dt_s, CLOTH_FRICTION_EPS_V_M_S * options.dt_s], PARAM_EXTK);
   }
   // nw: segments, face records, assembled blocks and bending entries, line-search partials, PCG partials and scalars, control.
-  const newtonFaces = clothNewtonSegmentCount(!!options.contact) * stride, newtonBlocks = align(newtonFaces + 3 * T, CLOTH_SEGMENT_ALIGN);
+  const newtonFaces = clothNewtonSegmentCount(!!options.contact) * stride, newtonBlocks = align(newtonFaces + 3 * T + (options.external ? CLOTH_EXT_FACE_RECORDS * T : 0), CLOTH_SEGMENT_ALIGN);
   const newtonBends = newtonBlocks + pcg.blockRecords, newtonPartials = align(newtonBends + pcg.bendRecords, CLOTH_SEGMENT_ALIGN);
   const pcgPartials = align(newtonPartials + CLOTH_NEWTON_TRIAL_RECORDS * workgroups, CLOTH_SEGMENT_ALIGN);
   const pcgScalars = pcgPartials + CLOTH_PCG_PARTIALS * pcg.patches;
@@ -577,7 +580,7 @@ const CONTACT_LIN_PCG_KERNELS = ['pcgStepOverflow'] as const;
 /** With contact: the BDF2 restart's scans of C2's contact state. */
 const RESTART_KERNELS = ['restartScan', 'onsetScan'] as const;
 /** With external terms: an attachment's anchors, and the step end's frame reactions and contact onsets. */
-const EXTERNAL_KERNELS = ['extNormals', 'extBegin', 'extEnd', 'extBodyPrep', 'extBodyDir'] as const;
+const EXTERNAL_KERNELS = ['extNormals', 'extBegin', 'extEnd', 'extBodyPrep', 'extBodyDir', 'extFaceEval', 'extFrictionLag'] as const;
 type Kernel = typeof EXTERNAL_KERNELS[number] | 'nwTrialHead' | 'nwTrialTail' | 'nwTrialHeadGate' | typeof CLOTH_MG_KERNELS[number] | 'grabBegin' | 'beginStep' | 'frameElements' | 'frame' | 'diagnose' | 'reduceDiagnostics' | 'finishStep' | typeof NEWTON_KERNELS[number] | typeof RESTART_KERNELS[number] | typeof CONTACT_NEWTON_KERNELS[number] | typeof CONTACT_LIN_KERNELS[number] | typeof CONTACT_LIN_PCG_KERNELS[number];
 /** A batch's shared launch state (ClothGPUSolver.compileBatched). */
 interface ClothSolverBatchShared {
@@ -620,6 +623,9 @@ export class ClothGPUSolver {
   private externalFrames = 0;
   /** Whether any of the step's frames is a dynamic body (the joint step's extBodyPrep and extBodyDir run). */
   private externalDynamic = false;
+  /** Whether the frames carry friction, and whether the friction slots hold last step's (extFrictionLag clears them). */
+  private externalFriction = false;
+  private externalFrictionLive = false;
   /** The sampled geometry slots whose contact fields are packed into the state buffer (ClothExternalOptions.sampledSlots). */
   private readonly sampledSlots: ReadonlySet<number>;
   private externalAnchorsPending = false;
@@ -1029,7 +1035,7 @@ export class ClothGPUSolver {
     if (frames.length > CLOTH_EXT_FRAMES) throw new Error(`Cloth external terms take at most ${CLOTH_EXT_FRAMES} frames, got ${frames.length}`);
     const o = this.options.origin_m, R = CLOTH_EXT_FRAME_RECORDS, F = CLOTH_EXT_FRAME, table = new Float32Array(4 * R * Math.max(frames.length, 1));
     const pending = new Set(beginning), cuts = new Float32Array(12 * CLOTH_EXT_CUTS);
-    let dynamic = false, cutCount = 0;
+    let dynamic = false, friction = false, cutCount = 0;
     if (this.externalBeginAll) { frames.forEach((_, i) => pending.add(i)); this.externalBeginAll = false; }
     frames.forEach((f, i) => {
       const unit = (q: readonly number[], what: string) => {
@@ -1063,6 +1069,10 @@ export class ClothGPUSolver {
         if (!(m > 0 && Number.isFinite(m) && I.every(c => c > 0 && Number.isFinite(c)))) throw new Error(`Cloth frame ${i}: a body's mass and inertia must be positive and finite`);
         table.set([m, ...I], at(F.body)); dynamic = true;
       }
+      if (f.friction !== undefined) {
+        if (!(f.friction >= 0 && Number.isFinite(f.friction))) throw new Error(`Cloth frame ${i}: friction must be finite and non-negative, got ${f.friction}`);
+        if (f.friction > 0 && f.contact && kind !== CLOTH_EXT_SHAPE.none) { table[at(F.cuts) + 2] = f.friction; friction = true; }
+      }
       if (f.cuts?.length) {
         if (cutCount + f.cuts.length > CLOTH_EXT_CUTS) throw new Error(`Cloth frames take at most ${CLOTH_EXT_CUTS} cuts in all, frame ${i} brings the total to ${cutCount + f.cuts.length}`);
         cuts.set(packSolidBoxCuts(f.cuts), 12 * cutCount);
@@ -1074,7 +1084,7 @@ export class ClothGPUSolver {
     // The joint step's body coupling is a low-rank term summed inside the one-workgroup solve (pcgSolve).
     if (dynamic && (this.tables.pcg.patches !== 1 || this.tables.pcg.multigrid))
       throw new Error(`Cloth frames with dynamic bodies need a one-patch cloth (pcgSolve, at most ${CLOTH_PCG_PATCH} vertices, no multigrid); this cloth has ${this.tables.pcg.patches} patches`);
-    this.externalDynamic = dynamic;
+    this.externalDynamic = dynamic; this.externalFriction = friction;
     for (const i of pending) if (!(Number.isInteger(i) && i >= 0 && i < frames.length)) throw new Error(`Cloth frame slot ${i} is not in the frame list`);
     this.device.queue.writeBuffer(this.state, 16 * this.tables.frameRecord, table);
     if (cutCount) this.device.queue.writeBuffer(this.state, 16 * this.tables.stateRecords, cuts, 0, 12 * cutCount);
@@ -1168,6 +1178,12 @@ export class ClothGPUSolver {
     if (any(s => s.externalAnchorsPending)) { this.run(pass, 'extBegin', W); for (const s of cohort) s.externalAnchorsPending = false; }
     if (limited || this.tables.damped) this.run(pass, 'frameElements', this.threads(Math.max(limited ? this.E : 0, this.tables.damped ? this.T : 0)));
     this.run(pass, 'frame', W);
+    // The body contact's lagged friction at the step start (x_t, the frames' start poses); once more after the frames
+    // lose it, to clear the slots.
+    if (this.options.external && any(s => s.externalFriction || s.externalFrictionLive)) {
+      this.run(pass, 'extFrictionLag', W);
+      for (const s of cohort) s.externalFrictionLive = s.externalFriction;
+    }
     pass = this.hooks.afterFrame?.(pass, split) ?? pass;
     this.run(pass, 'nwBeginStep', 1);
     const its = Math.max(1, Math.min(o.iterations, encodeIterations ?? o.iterations));
@@ -1209,6 +1225,8 @@ export class ClothGPUSolver {
       this.hooks.afterNewtonStep?.(pass, n === its - 1);
     }
     this.hooks.beforeFinish?.(pass);
+    // The face points' body contact records at the final iterate (diagnose and extEnd read them; nwApply moved it).
+    if (this.options.external && externalFrames) this.run(pass, 'extFaceEval', this.threads(this.T));
     if (diagnostics) {
       this.run(pass, 'diagnose', W);
       this.run(pass, 'reduceDiagnostics', 1);
@@ -1444,6 +1462,8 @@ export class ClothGPUSolver {
     const out: string[] = [];
     if (status & CLOTH_STATUS.nonFinite) out.push('A cloth position or velocity became non-finite');
     if (status & CLOTH_STATUS.unverifiedDone) out.push('Newton ended a step at a candidate done the contact detector never verified');
+    if (status & CLOTH_STATUS.frictionOverflow) out.push(`A cloth vertex touched more than ${CLOTH_EXT_FRICTION_SLOTS} frictional moving bodies at once (its friction slots)`);
+    if (status & CLOTH_STATUS.faceContactOverflow) out.push(`A cloth face's points touched moving bodies more than ${CLOTH_EXT_FACE_CAP} times (its contact records' capacity)`);
     return out;
   }
 

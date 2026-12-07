@@ -4,7 +4,7 @@
 import { CLOTH_AVBD } from './oracle';
 import { CLOTH_BEND_ROWS } from './topology';
 import { clothNewtonWGSL, type ClothPCGLayout } from './gpu-newton-wgsl';
-import { clothExternalWGSL } from './external-wgsl';
+import { clothExternalWGSL, CLOTH_STATUS_FACE_OVERFLOW, CLOTH_STATUS_FRICTION_OVERFLOW } from './external-wgsl';
 
 /** vec4<f32> per-vertex segments of the `state` buffer, each CLOTH_SEGMENT_ALIGN-padded N long.
  * Segment 0 is the step-start velocity, so C2 binds `state` as its velocity input. After the
@@ -16,7 +16,7 @@ export const CLOTH_STATE_SEGMENTS = 10;
 /** Segment padding in vec4 records: 16 records = 256 B, the storage binding offset alignment. */
 export const CLOTH_SEGMENT_ALIGN = 16;
 /** Status words: [0] status bits (sticky), [1] steps completed; slots start at CLOTH_STATUS_RING_BASE. */
-export const CLOTH_STATUS = { nonFinite: 1, unverifiedDone: 2 } as const;
+export const CLOTH_STATUS = { nonFinite: 1, unverifiedDone: 2, faceContactOverflow: CLOTH_STATUS_FACE_OVERFLOW, frictionOverflow: CLOTH_STATUS_FRICTION_OVERFLOW } as const;
 export const CLOTH_STATUS_RING_BASE = 16;
 /** Status words below the ring: 0 status flags, 1 steps; the contact restart's words (Newton with contact): this step's
  * onset, the next step's restart, and restarts since the state was uploaded. */

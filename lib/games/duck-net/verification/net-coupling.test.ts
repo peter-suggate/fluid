@@ -264,11 +264,12 @@ test('the net billows in the current, scoops a floating duck out of the water, a
  * 4 cm inside the upstream open end, and frictionless contact lets it slide out along the trough when carried), then
  * carried 0.2 m toward a bank, as the game's player carries a catch to the basket. Regression for the vertex-only body
  * contact, where the trough's faces cut into the duck between vertices and the sideways carry pushed it through the
- * netting in about three steps (external-wgsl.ts, the face points).
+ * netting in about three steps (external-wgsl.ts, the face points), and for frictionless body contact, where the catch
+ * slid out of the trough's open end (the lagged friction).
  */
-// TODO until the duck's body contact has friction: frictionless, the catch keeps the current's drift along the trough
-// (about 0.2 m/s) and slides 0.5 m out of its open end during the carry (it no longer passes through the netting).
-test('a duck caught mid-trough stays in the net when carried sideways at play speed', { ...GPU, todo: 'body contact is frictionless: the catch slides out of the trough\'s open end (lane N, 2026-12-07)' }, async () => {
+// (Frictionless, the catch kept the current's drift along the trough, about 0.2 m/s, and slid 0.5 m out of its open end
+// during the carry; the body contact's lagged friction holds it: the duck's 0.6 on the netting.)
+test('a duck caught mid-trough stays in the net when carried sideways at play speed', GPU, async () => {
   const carry = { dz: 0.2, lift_s: 2.5 }, steps = Math.round((carry.lift_s + 0.8 + 1.8) * 60);
   const out = await run(true, carry, steps);
   assert.equal(out.failure, undefined);

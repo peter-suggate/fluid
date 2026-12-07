@@ -151,6 +151,8 @@ export function clothStepFrames(terms: ClothCouplingTerms, bodies: readonly Rigi
     const I = b.inertiaBody_kg_m2, dynamic = b.inverseMass_kg > 0 && !b.held && !b.kinematic, a = dynamic ? gravity.map(c => c * dt * dt) : [0, 0, 0];
     return { shape: contact ? clothBodyShape(b.description) : { kind: 'none' }, contact,
       ...(contact && b.description.cuts?.length ? { cuts: b.description.cuts } : {}),
+      // The cloth's friction against the body: the body's own coefficient (as on the scene's moving solid, scene-contact.ts).
+      ...(contact && b.description.friction > 0 ? { friction: b.description.friction } : {}),
       ...(dynamic ? { body: { mass_kg: b.mass_kg, inertia_kg_m2: [I.x, I.y, I.z] as ClothVector } } : {}),
       start: { position_m: [p.x, p.y, p.z], orientation: q },
       end: { position_m: [p.x + v.x * dt + a[0]!, p.y + v.y * dt + a[1]!, p.z + v.z * dt + a[2]!], orientation: clothAdvanceOrientation(q, [w.x, w.y, w.z], dt) } };

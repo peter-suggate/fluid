@@ -750,6 +750,68 @@ Split (xctrace `n-duck3-391e`, 300 ticks, period p50 33.82, GPU busy a frame p50
     centroid, and a 15-float coupling block in pcgSolve's register cache.
   - Next: an undistorted per-kernel trace (xctrace) of the probe, then the played round's frame against 33 ms.
 
+**Face points: per-face contact records (2026-12-07).**
+- Cost probe: removing the face code from `extBlock` and `extFaceTouches` alone cut the probe's span by 1.2 ms
+  with no duck in contact. The cost was code size, not work: the sampled body's B-spline SDF sampler was inlined
+  into the single-workgroup kernels (pcgSolve, nwGradient) in every face loop.
+- Fix: `extFaceEvaluate` runs once per face per Newton iteration, in `nwFaces`, and once more before the step-end
+  kernels (`extFaceEval`). It stores each face's contacts as records (n, pen) with tags q + 8 f, up to
+  `CLOTH_EXT_FACE_CAP` = 14 per face. Every consumer at the iterate reads the records: the gradient, the
+  assembly's face blocks, the coupling block, the body sums and the reaction. The line search still evaluates the
+  trial pose, behind a per-frame bounding mask. A face that overflows its records sets status bit 4, which fails
+  the step explicitly (`cloth-face-contact-overflow`).
+- Net probe, interleaved timing pairs: 11.93 / 11.93 ms per step, against 10.09 / 10.36 for the parent without
+  face points. The mask-only build measured 13.37 / 13.70 against a probe at 12.39 / 12.32.
+- Gates: cloth-external 9/9; gate set 144 pass, 20 todo, 1 fail (ladder 2, already failing at HEAD).
+
+**Body contact friction: IPC lagged friction (2026-12-07, coordinator ruling (a)).**
+- Model: the scene solids' model (ogcFriction), lumped per vertex.
+  - At each step's start, `extFrictionLag` (after the frame pass) freezes, per vertex and frame: the normal force
+    lambda (the vertex point's kc pen plus its face points' shares mu w_v kc pen, at the frame's start pose), the
+    lambda-weighted normal, and x_t in the body's coordinates.
+  - Over the step: D = mu lambda f0(|u|), with u = T (x - (c + R y)) the slip against the body's material point.
+    eps = eps_v dt, with eps_v = 1 mm/s (`CLOTH_FRICTION_EPS_V_M_S`, now also the source of
+    CLOTH_SCENE_CONTACT.epsV_m_s).
+  - The gradient and PSD Hessian go into `extSystem`, D into the line search's `extEnergyAt` (at the trial body
+    pose), and the coupling block into `extBlock` (l += Mf, t -= Mf [R y]x).
+  - A dynamic body takes friction in `extBodyPrep` (F += g, tau += R y x g, J^T Mf J). The pair's momentum is
+    therefore conserved by the joint solve. A kinematic frame's reaction adds g in `extEnd`.
+  - mu is the frame's `friction`, the body's own coefficient: clothStepFrames passes `body.description.friction`,
+    as the cloth on the scene's moving solid already does. Duck 0.6, basket 0.6.
+  - Each vertex holds 3 frictional frames (`CLOTH_EXT_FRICTION_SLOTS`). More fail explicitly (status bit 8,
+    `cloth-friction-overflow`).
+- Regressions:
+  - `cloth-external.test.ts`: a sheet on a flat box with gravity tilted (the reverse of a body on a tilted sheet),
+    mu 0.5.
+    - tan theta 0.3 holds: it creeps 0.367 mm/s, against the analytic (1 - sqrt(1 - tan theta / mu)) eps_v = 0.368,
+      and the box carries 1.0000 x the downhill weight.
+    - tan theta 0.6 slides at 0.8412 m/s^2, against the analytic g (sin theta - mu cos theta) = 0.8412, and the box
+      takes 1.0000 x mu N.
+    - A negative friction value fails explicitly.
+  - `net-coupling.test.ts`: the carry gate (lift at 2.5 s, carry 0.2 m) passes with its todo removed. Carried at
+    1.58 m/s, the duck ends 0.4 mm from the poles' centre in z and 1 cm from it in x. The billows test passes in
+    the same run (its dryness check is flaky: the records tree also passed it once).
+- Cost: net probe, interleaved pairs, 11.67 / 12.58 ms per step with friction against 12.39 / 12.78 without. No
+  measurable cost.
+- Gates on the friction tree: cloth-external 10/10; the net-coupling billows and carry tests pass; gate set 140
+  pass, 17 todo, 1 fail (ladder 2, as at HEAD).
+  - The gate run's cloth-system.test.ts process died with SIGSEGV in Dawn's `AsyncRunner::Reject` (a rejected
+    promise), at the run's end. The runner saw another process using the GPU at 85% then, and there were no Metal
+    aborts in the log. Rerun alone, the file gives 15 pass and its 3 known todos.
+- Played round (duck-net-3, PLAN=duck, 900 ticks, 960 x 540, timing mode, single runs):
+
+  | Build                     | period p50 | step p50 | period p90 |
+  |---------------------------|-----------:|---------:|-----------:|
+  | Parent, no face points    |      32.46 |    29.45 |      34.10 |
+  | HEAD ee4f27ec5            |      36.17 |        — |          — |
+  | Bounding mask             |      36.05 |    32.96 |      37.73 |
+  | Records                   |      34.47 |    31.37 |      39.01 |
+  | Records + friction        |      35.23 |    32.09 |      40.65 |
+
+  Records + friction is still over the 33 ms bar. Friction's +0.76 ms over records is one pair of single runs. It
+  may be the play itself: with friction the netted ducks stay in contact longer. The face points still cost about
+  2 ms of the round over the parent.
+
 **Open items, not fixed now unless they show up in play:**
 - HEAD's sphere clearance:
   - in the rotating-sphere ladder the cloth's least true distance to the analytic sphere is about 0.2 mm

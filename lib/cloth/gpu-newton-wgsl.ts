@@ -512,7 +512,11 @@ fn wgIndex(wg: vec3u, nwg: vec3u) -> u32 { return wg.x + wg.y * nwg.x; }
 // is (the exact membrane Hessian) - and the softened tangent diagonal.
 @compute @workgroup_size(${workgroup}) fn nwFaces(@builtin(global_invocation_id) id: vec3u) {
   let f = id.x;
-  if (f >= P.n.y || nw[nwControl()].x != 0.0) { return; }
+  if (f >= P.n.y) { return; }${external ? `
+  // The face's body contact records at the iterate (extFaceEvaluate), written whether or not Newton is done: extBodyPrep reads them.
+  let tf = tris(f); let em = f32(extFaceEvaluate(f, pos(tf.x), pos(tf.y), pos(tf.z)));
+  if (nw[nwControl()].x != 0.0) { nw[nwFaceRecord(f) + 2u].w = em; return; }` : `
+  if (nw[nwControl()].x != 0.0) { return; }`}
   let t = tris(f); let dm = rest[P.rest0.x + f]; let c0 = rest[P.rest1.z + 2u * t.w]; let c1 = rest[P.rest1.z + 2u * t.w + 1u];
   let x0 = pos(t.x); let e1 = pos(t.y) - x0; let e2 = pos(t.z) - x0;
   let f0 = e1 * dm.x + e2 * dm.y; let f1 = e1 * dm.z + e2 * dm.w;
@@ -531,7 +535,7 @@ fn wgIndex(wg: vec3u, nwg: vec3u) -> u32 { return wg.x + wg.y * nwg.x; }
     }
   }
   let r = nwFaceRecord(f);
-  nw[r] = vec4f(f0, S.x); nw[r + 1u] = vec4f(f1, S.y); nw[r + 2u] = vec4f(S.z, c0.x - w11, c0.y - w22, 0.0);
+  nw[r] = vec4f(f0, S.x); nw[r + 1u] = vec4f(f1, S.y); nw[r + 2u] = vec4f(S.z, c0.x - w11, c0.y - w22, ${external ? 'em' : '0.0'});
 }
 
 // ---------------------------------------------------------------- compiled topology (gpu-solver.ts)
@@ -642,7 +646,7 @@ fn nwAssembleRow(v: u32, Hb: ptr<function, array<mat3x3f, PCG_MAXK1>>, Bw: ptr<f
     if (wd) { T0 = state[P.state1.x + 2u * f]; T1 = state[P.state1.x + 2u * f + 1u]; sc = fr.y * fr.x / h; }
     let gk0 = ak * T0.xyz; let gk1 = bk * T1.xyz; let gk2 = ak * T1.xyz + bk * T0.xyz;${external ? `
     // The external face points' blocks with the face's other corners (the diagonal one is extSystem's).
-    let eb = extFaceBlocks(t, k);` : ''}
+    let eb = extFaceBlocks(f, t, k);` : ''}
     for (var c = 0u; c < 3u; c++) {
       let al = a[c]; let bl = b[c];
       let rl0 = al * f0; let rl1 = bl * f1; let rl2 = al * f1 + bl * f0;
@@ -1031,7 +1035,17 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
       let Q0 = nwD4(t.x); let Q1 = nwD4(t.y); let Q2 = nwD4(t.z);
       let linear = Q0.w == 0.0 && Q1.w == 0.0 && Q2.w == 0.0;${external ? `
       // The external face points' contact energy (this vertex owns the face), the frames at their trial poses.
-      let ef0 = extFaceEnergyAt(x0, x1, x2, 0.0);` : ''}
+      let ef0 = extFaceEnergy(f);
+      // The frames that can reach the face at any trial (its corners' largest trial move: alpha |d|, or a cut arc's).
+      var dmx = max(length(Q0.xyz), max(length(Q1.xyz), length(Q2.xyz)));
+      if (!linear) {
+        var al = 1.0;
+        // (Index i, not k: lazy-line-search.ts counts and rewrites the trial loops 'k < TRIALS'; this one covers every trial.)
+        for (var i = 0u; i < ${CLOTH_NEWTON_TRIALS}u; i++) {
+          dmx = max(dmx, max(length(nwMove(t.x, i, al)), max(length(nwMove(t.y, i, al)), length(nwMove(t.z, i, al))))); al *= 0.5;
+        }
+      }
+      let etm = extFaceTrialMask(x0, x1, x2, dmx);` : ''}
       let G0 = a.x * Q0.xyz + a.y * Q1.xyz + a.z * Q2.xyz; let G1 = b.x * Q0.xyz + b.y * Q1.xyz + b.z * Q2.xyz;
       var alpha = 1.0;
       for (var k = 0u; k < ${CLOTH_NEWTON_TRIALS}u; k++) {
@@ -1057,7 +1071,7 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
         {
           var D0 = alpha * Q0.xyz; var D1 = alpha * Q1.xyz; var D2 = alpha * Q2.xyz;
           if (!linear) { D0 = nwMove(t.x, k, alpha); D1 = nwMove(t.y, k, alpha); D2 = nwMove(t.z, k, alpha); }
-          let ef = extFaceEnergyAt(x0 + D0, x1 + D1, x2 + D2, alpha);
+          let ef = extFaceEnergyAt(x0 + D0, x1 + D1, x2 + D2, alpha, etm);
           out += vec2f(ef - ef0, abs(ef0) + abs(ef));
         }` : ''}
         nwAdd(k, out);

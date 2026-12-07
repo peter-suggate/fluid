@@ -13,6 +13,9 @@
  *   it rests on the sagging sheet; and the joint Newton step's own checks: the corners carry box and sheet within 5%
  *   and the box's step lands on the pose the cloth solved for (block Gauss-Seidel, one body Newton step a cloth
  *   iteration, failed both: corners 2.6x the load at 16 iterations, 1.6x at 64, pose 1-5 mm apart);
+ * - lagged friction (IPC's, the scene solids' model): a sheet on a flat frame box under gravity tilted by theta holds
+ *   below the friction angle (tan theta < mu: it creeps under eps_v, and the box carries its downhill weight) and above
+ *   it slides at the analytic a = g (sin theta - mu cos theta), the box taking mu N;
  * - invalid frames, vertices and settings fail explicitly, and dynamic bodies on a cloth past one PCG patch.
  */
 import assert from 'node:assert/strict';
@@ -358,6 +361,52 @@ test('a light dynamic sampled-volume box on the sheet: corners carry box and she
   });
 });
 
+/** A sheet laid at rest height on a wide flat frame box (friction `mu`) under gravity tilted by atan(tanTheta) along +x:
+ * its centroid's x at every step and the box's reactions (the incline as a rotated gravity: the box stays flat). */
+async function sheetOnIncline(device: GPUDevice, tanTheta: number, mu: number, steps: number) {
+  const n = 14, top = 0.05, r = 2e-3, th = Math.atan(tanTheta);
+  const data = clothGridData({ columns: n, rows: n, width_m: 0.3, height_m: 0.3, origin_m: [-1.3, top + r, -0.15] });
+  const { solver, mass } = await solverFor(device, data, [G * Math.sin(th), -G * Math.cos(th), 0], [-1.15, top, 0]);
+  solver.setExternalVertices(Array.from({ length: n * n }, () => undefined));
+  const box: ClothExternalFrame = { ...frameAt([0, 0, 0], [0, 0, 0], { kind: 'box', halfExtents_m: [1.5, top, 0.25] }, true), friction: mu };
+  const xs: number[] = [], reactions: ClothVector[] = [];
+  for (let s = 0; s < steps; s++) {
+    const out = await step(device, solver, [box]);
+    reactions.push(out[0]!.linear_N_s as ClothVector);
+    xs.push(centroid((await solver.readState()).positions_m)[0]!);
+  }
+  const status = (await solver.readStatus()).status;
+  solver.destroy();
+  return { xs, reactions, mass, th, status };
+}
+const meanAxis = (rs: ClothVector[], a: number) => rs.reduce((s, x) => s + x[a]!, 0) / rs.length;
+
+test('lagged body friction: a sheet on a tilted box holds below the friction angle and slides at g (sin - mu cos) above it', { skip: !gpu }, async t => {
+  await withDevice(async device => {
+    const mu = 0.5;
+    {
+      // tan theta 0.3 < mu: static. Under eps_v the friction is f1(|u|) mu lambda with f1 rising to 1 at eps_v dt, so the
+      // sheet holds at a creep of (1 - sqrt(1 - tan theta / mu)) eps_v (0.37 mm/s).
+      const { xs, reactions, mass, th, status } = await sheetOnIncline(device, 0.3, mu, 90);
+      const creep = (xs[89]! - xs[59]!) / (30 * DT), carried = meanAxis(reactions.slice(60), 0) / DT, weight = mass * G * Math.sin(th);
+      t.diagnostic(`hold: creep ${(1000 * creep).toFixed(4)} mm/s; the box carries ${(carried / weight).toFixed(4)} x the downhill weight`);
+      assert.ok(creep >= -1e-5 && creep < 1e-3, `below the friction angle the sheet holds (creeps ${(1000 * creep).toFixed(4)} mm/s, eps_v 1 mm/s)`);
+      assert.ok(Math.abs(carried / weight - 1) < 0.03, `the box's friction carries the sheet's downhill weight (${carried.toFixed(6)} of ${weight.toFixed(6)} N)`);
+      assert.equal(status, 0);
+    }
+    {
+      // tan theta 0.6 > mu: it slides, at a constant acceleration (the second difference over 0.5 s spans).
+      const { xs, reactions, mass, th, status } = await sheetOnIncline(device, 0.6, mu, 90);
+      const span = 30 * DT, a = (xs[89]! - 2 * xs[59]! + xs[29]!) / (span * span), expected = G * (Math.sin(th) - mu * Math.cos(th));
+      const drag = meanAxis(reactions.slice(60), 0) / DT, normal = mass * G * Math.cos(th);
+      t.diagnostic(`slide: a ${a.toFixed(4)} of ${expected.toFixed(4)} m/s^2; the box takes ${(drag / (mu * normal)).toFixed(4)} x mu N`);
+      assert.ok(Math.abs(a / expected - 1) < 0.03, `above the friction angle it slides at g (sin - mu cos) (${a.toFixed(4)} of ${expected.toFixed(4)} m/s^2)`);
+      assert.ok(Math.abs(drag / (mu * normal) - 1) < 0.03, `the box takes mu N (${drag.toFixed(6)} of ${(mu * normal).toFixed(6)} N)`);
+      assert.equal(status, 0);
+    }
+  });
+});
+
 test('external terms fail explicitly on invalid frames, vertices and solvers', { skip: !gpu }, async () => {
   await withDevice(async device => {
     const n = 4, data = clothGridData({ columns: n, rows: n, width_m: 0.1, height_m: 0.1, origin_m: [0, 0, 0] });
@@ -370,6 +419,7 @@ test('external terms fail explicitly on invalid frames, vertices and solvers', {
     assert.throws(() => solver.encodeSteps(device.createCommandEncoder(), 1), /setExternalFrames/);
     assert.throws(() => solver.setExternalFrames(Array.from({ length: 17 }, () => frameAt([0, 0, 0], [0, 0, 0]))), /at most 16/);
     assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), shape: { kind: 'cup' } as never }]), /unknown shape kind/);
+    assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), friction: -0.1 }]), /friction must be finite and non-negative/);
     assert.throws(() => solver.setExternalFrames([{ ...frameAt([0, 0, 0], [0, 0, 0]), end: { position_m: [0, 0, 0], orientation: [0, 0, 0, 2] } }]), /unit quaternion/);
     // A sampled body the solver was not built with, a bad reach, too many cuts, a malformed cut.
     assert.throws(() => solver.setExternalFrames([frameAt([0, 0, 0], [0, 0, 0], { kind: 'sampled', slot: 0, reach_m: 0.1 }, true)]), /not in the solver's sampledSlots/);

@@ -22,6 +22,15 @@ import { clothContactFieldWGSL } from './contact-field-wgsl';
  *   the rest through nwAssembleRow's face slots, extFaceBlocks), and the corner-0 vertex owns a face's energy, body
  *   sums and reaction. On the vertices alone a body rounder than the mesh sat between them, the faces inside it (Duck
  *   Net's 3 cm duck bottom on the net's 4 cm cells: 2 cm), and a sideways carry pushed it through the sheet in 3 steps;
+ * - body friction: IPC's lagged friction on that contact, the model the scene's solids take (ogcFriction), lumped at
+ *   the vertices: at the step start (extFrictionLag) each vertex's normal force lambda against a frame (its own
+ *   point's kc pen and its faces' points' shares mu w_v kc pen, at the frame's start pose) and their lambda-weighted
+ *   normal n are frozen with the vertex's position y in the body's coordinates; over the step
+ *   D = mu lambda f0(|u|), u = T (x - (c + R y)), T = I - n n^T the slip against the body's material point that sat
+ *   at the vertex when the step began, with the gradient mu lambda f1(|u|)/|u| u and the PSD Hessian
+ *   mu lambda f1/|u| T (eps = eps_v dt). mu is the frame's (the body's own coefficient, as the cloth on the scene's
+ *   moving solid). A dynamic body takes it in its joint blocks like the penalty (its point c + R y: Jacobian
+ *   [I, -[R y]x]), so the friction's reaction is the body's and the pair conserves momentum;
  * - drag: netting's quadratic drag on the relative velocity w = v - u (Loland), normal and tangential to the sheet,
  *   f = -c_n |w_n| w_n - c_t |w_t| w_t with c = rho_w C A_v / 2 x the wet fraction, from the convex dissipation
  *   potential h~ (c_n |w_n|^3 + c_t |w_t|^3) / 3 in x (v = (x - x^) / h~, the step's own velocity; the normal frozen at
@@ -74,8 +83,25 @@ export const CLOTH_EXT = {
   fluid: 2,
   /** Whether the vertex touched a frame's shape at the end of the last step (x). */
   contact: 3,
+  /** The body contact's lagged friction (extFrictionLag, every step's start): CLOTH_EXT_FRICTION_SLOTS slots of two
+   * segments each, the lagged normal (xyz) and mu lambda (w, N), then the vertex's step-start position in the frame's
+   * body coordinates (xyz) and the frame slot + 1 (w; 0: an empty slot). */
+  friction: 4,
 } as const;
-export const CLOTH_EXT_SEGMENTS = 4;
+/** Frames a vertex's lagged friction holds at once (more fail explicitly: CLOTH_STATUS_FRICTION_OVERFLOW). */
+export const CLOTH_EXT_FRICTION_SLOTS = 3;
+export const CLOTH_EXT_SEGMENTS = CLOTH_EXT.friction + 2 * CLOTH_EXT_FRICTION_SLOTS;
+/** IPC's friction regularization eps_v (m/s; the scene contact's, CLOTH_SCENE_CONTACT.epsV_m_s): below it a sticking
+ * contact creeps at about eps_v-scale speeds. */
+export const CLOTH_FRICTION_EPS_V_M_S = 1e-3;
+/** Status bit (word 0): a vertex touched more than CLOTH_EXT_FRICTION_SLOTS frictional frames at a step's start. */
+export const CLOTH_STATUS_FRICTION_OVERFLOW = 8;
+/** Contact records a face holds (two frames on each of its EXT_FACE_POINTS points), and vec4 records a face's take in the
+ * Newton scratch (the contacts, then their tags four a record), after the face records (extFaceEvaluate). */
+export const CLOTH_EXT_FACE_CAP = 14;
+export const CLOTH_EXT_FACE_RECORDS = CLOTH_EXT_FACE_CAP + Math.ceil(CLOTH_EXT_FACE_CAP / 4);
+/** Status bit (word 0): a face's points touched more than CLOTH_EXT_FACE_CAP times (the step's result is invalid). */
+export const CLOTH_STATUS_FACE_OVERFLOW = 4;
 /** Frames one document's table holds. */
 export const CLOTH_EXT_FRAMES = 16;
 /** vec4 records a frame. */
@@ -92,7 +118,8 @@ export const CLOTH_EXT_CUT_RECORDS = 3 * CLOTH_EXT_CUTS;
  * (extBodyPrep, extBodyDir; zero for a kinematic frame): C^-1 by 3x3 blocks, columns xyz (the linear block, the
  * linear-angular block, the angular block); its gradient g_b (linear xyz and w 1 while it is not stationary; angular
  * xyz); C^-1 g_b (linear, angular); and the iteration's direction dp (linear, angular); its box cuts (x: the first
- * cut's record in the cut region, y: the cut count; body coordinates, packSolidBoxCuts' three records a cut). */
+ * cut's record in the cut region, y: the cut count; body coordinates, packSolidBoxCuts' three records a cut) and the
+ * cloth's friction coefficient against the body (z; 0: frictionless). */
 export const CLOTH_EXT_FRAME = { end: 0, endOrientation: 1, shape: 2, start: 3, startOrientation: 4, linear: 5, angular: 6, body: 7, predicted: 8, predictedOrientation: 9,
   inverseLinear: 10, inverseCross: 13, inverseAngular: 16, gradient: 19, gradientAngular: 20, rhs: 21, step: 23, cuts: 25 } as const;
 /** Shape kinds: dimensions are a sphere's (radius), a capsule's (radius, half segment along y), a cylinder's (radius,
@@ -176,6 +203,17 @@ fn extPose(f: u32, alpha: f32) -> ExtPose {
   let dp = extTwistAt(f, ${CLOTH_EXT_FRAME.step}u);
   return ExtPose(p + alpha * dp.l, normalize(extQuatMul(extQuatExp(alpha * dp.a), q)));
 }
+// extPose in two parts, the position first: the line search tests a face's bounding sphere before it rotates the frame.
+fn extPosAt(f: u32, alpha: f32) -> vec3f {
+  let p = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
+  if (alpha == 0.0 || !extDynamic(f)) { return p; }
+  return p + alpha * extFrame(f, ${CLOTH_EXT_FRAME.step}u).xyz;
+}
+fn extPoseFrom(f: u32, p: vec3f, alpha: f32) -> ExtPose {
+  let q = extFrame(f, ${CLOTH_EXT_FRAME.endOrientation}u);
+  if (alpha == 0.0 || !extDynamic(f)) { return ExtPose(p, q); }
+  return ExtPose(p, normalize(extQuatMul(extQuatExp(alpha * extFrame(f, ${CLOTH_EXT_FRAME.step + 1}u).xyz), q)));
+}
 // Frame f at pose o: its contact with x (cloth-local), the outward normal and the penetration r - d (w > 0 in contact, else zero).
 fn extContactPose(f: u32, x: vec3f, o: ExtPose) -> vec4f {
   let s = extFrame(f, ${CLOTH_EXT_FRAME.shape}u);
@@ -188,6 +226,24 @@ fn extContactPose(f: u32, x: vec3f, o: ExtPose) -> vec4f {
   return vec4f(qRot(o.q, sd.xyz), pen);
 }
 fn extContactAt(f: u32, x: vec3f) -> vec4f { return extContactPose(f, x, extPose(f, 0.0)); }
+// The lagged friction (extFrictionLag's slots): IPC's f0 and f1(y)/y at eps = eps_v dt (P.extK.w).
+const EXT_FRIC = ${CLOTH_EXT.friction}u; const EXT_FRIC_SLOTS = ${CLOTH_EXT_FRICTION_SLOTS}u;
+fn extF0(y: f32) -> f32 { let e = P.extK.w; if (y >= e) { return y; } return -y * y * y / (3.0 * e * e) + y * y / e + e / 3.0; }
+fn extF1OverY(y: f32) -> f32 { let e = P.extK.w; if (y >= e) { return 1.0 / y; } return 2.0 / e - y / (e * e); }
+struct ExtFric { n: vec3f, ml: f32, y: vec3f, f: u32 }
+// Vertex v's friction slot s (f: the frame slot + 1; 0 empty, and the slots after it).
+fn extFric(v: u32, s: u32) -> ExtFric {
+  let a = state[extSeg(EXT_FRIC + 2u * s, v)]; let b = state[extSeg(EXT_FRIC + 2u * s + 1u, v)];
+  return ExtFric(a.xyz, a.w, b.xyz, u32(b.w));
+}
+// The slot's arm R y from the frame's centre at pose o, and the tangential slip of x against that body point.
+fn extFricArm(fr: ExtFric, o: ExtPose) -> vec3f { return qRot(o.q, fr.y); }
+fn extFricSlip(fr: ExtFric, x: vec3f, o: ExtPose) -> vec3f { let d = x - o.p - extFricArm(fr, o); return d - fr.n * dot(fr.n, d); }
+// Whether vertex v holds friction against frame f.
+fn extFricHas(v: u32, f: u32) -> bool {
+  for (var s = 0u; s < EXT_FRIC_SLOTS; s++) { let k = u32(state[extSeg(EXT_FRIC + 2u * s + 1u, v)].w); if (k == 0u) { break; } if (k == f + 1u) { return true; } }
+  return false;
+}
 // A face's contact points (the corners contact as vertices): the barycentric lattice of step 1/3 less its corners,
 // two points an edge (weight (w_0, w_1, w_2), mu 1/2: the edge's other face holds the other half; a boundary edge's
 // points hold half) and the centroid (mu 1). Point spacing a third of the edges': a sphere of radius R presses at most
@@ -199,21 +255,86 @@ fn extFaceWeights(k: u32) -> vec4f {
   w[e] = (2.0 - s) / 3.0; w[(e + 1u) % 3u] = (1.0 + s) / 3.0;
   return vec4f(w, 0.5);
 }
-// Whether frame f's shape at pose o can reach the face at a, b, c within the contact radius (bounding spheres).
-fn extFaceNear(f: u32, a: vec3f, b: vec3f, c: vec3f, o: ExtPose) -> bool {
+// Whether frame f's shape at position p can reach the face at a, b, c within the contact radius (bounding spheres).
+fn extFaceNear(f: u32, a: vec3f, b: vec3f, c: vec3f, p: vec3f) -> bool {
   let reach = extFrame(f, ${CLOTH_EXT_FRAME.shape}u).w;
   if (!(reach > 0.0)) { return false; }
   let m = (a + b + c) * (1.0 / 3.0); let rf = sqrt(max(dot(a - m, a - m), max(dot(b - m, b - m), dot(c - m, c - m))));
-  let d = m - o.p; let l = reach + P.extK.y + rf;
+  let d = m - p; let l = reach + P.extK.y + rf;
   return dot(d, d) < l * l;
 }
-// A face's contact energy, sum mu (kc/2) pen^2 over its points and every frame, at corners a, b, c and the frames at
-// their end poses moved by alpha dp (the line search's trial).
-fn extFaceEnergyAt(a: vec3f, b: vec3f, c: vec3f, alpha: f32) -> f32 {
-  var e = 0.0;
+// A face's contact records: its points in contact at the live iterate and the end poses, (n, pen) as extContactPose
+// gives them, in frame-then-point order, with each one's tag q + 8 f. extFaceEvaluate writes them per face at the start
+// of every Newton iteration (nwFaces) and before the step-end kernels (extFaceEval; the iterate moved), and every
+// consumer at the iterate reads them: the shape (a sampled body's B-spline field) is evaluated once a point an
+// iteration, not in each of the gradient's, the assembly's, the coupling's and the body sums' loops (inlined there it
+// cost the probe's single-workgroup kernels 1.2 ms a step with no duck in contact). The count is the face record's
+// last word; more than EXT_FACE_CAP contacts (two frames on every point) fail the step explicitly.
+const EXT_FACE_CAP = ${CLOTH_EXT_FACE_CAP}u;
+fn extFaceRecBase(face: u32) -> u32 { return P.newton0.x + 3u * P.n.y + ${CLOTH_EXT_FACE_RECORDS}u * face; }
+fn extFaceCount(face: u32) -> u32 { return u32(nw[nwFaceRecord(face) + 2u].w); }
+fn extFaceContact(face: u32, i: u32) -> vec4f { return nw[extFaceRecBase(face) + i]; }
+fn extFaceTag(face: u32, i: u32) -> u32 { return u32(nw[extFaceRecBase(face) + EXT_FACE_CAP + i / 4u][i % 4u]); }
+// Writes face face's records at corners a, b, c and returns their count (the caller stores it).
+fn extFaceEvaluate(face: u32, a: vec3f, b: vec3f, c: vec3f) -> u32 {
+  if (P.ext.z == 0u) { return 0u; }
+  let base = extFaceRecBase(face); var n = 0u;
   for (var f = 0u; f < P.ext.y; f++) {
-    let o = extPose(f, alpha);
-    if (!extFaceNear(f, a, b, c, o)) { continue; }
+    let o = extPose(f, 0.0);
+    if (!extFaceNear(f, a, b, c, o.p)) { continue; }
+    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+      let w = extFaceWeights(q); let cp = extContactPose(f, w.x * a + w.y * b + w.z * c, o);
+      if (cp.w > 0.0) {
+        if (n < EXT_FACE_CAP) { nw[base + n] = cp; nw[base + EXT_FACE_CAP + n / 4u][n % 4u] = f32(q + 8u * f); }
+        n++;
+      }
+    }
+  }
+  if (n > EXT_FACE_CAP) { atomicOr(&status[0], ${CLOTH_STATUS_FACE_OVERFLOW}u); n = EXT_FACE_CAP; }
+  return n;
+}
+// The step-end refresh (before diagnose and extEnd): the records at the final iterate.
+@compute @workgroup_size(${workgroup}) fn extFaceEval(@builtin(global_invocation_id) id: vec3u) {
+  let face = id.x;
+  if (face >= P.n.y || P.ext.z == 0u) { return; }
+  let t = tris(face);
+  nw[nwFaceRecord(face) + 2u].w = f32(extFaceEvaluate(face, pos(t.x), pos(t.y), pos(t.z)));
+}
+// A face's contact energy at the iterate, from its records.
+fn extFaceEnergy(face: u32) -> f32 {
+  var e = 0.0;
+  for (var i = 0u; i < extFaceCount(face); i++) {
+    let w = extFaceWeights(extFaceTag(face, i) & 7u); let ct = extFaceContact(face, i);
+    e += 0.5 * w.w * P.extK.x * ct.w * ct.w;
+  }
+  return e;
+}
+// The frames that can reach the face at a line-search trial: its corners moved by at most dmax, the frame's position
+// by alpha dp (alpha <= 1; a rotation leaves the bounding sphere's centre in place). The trial's centroid is within
+// dmax of a, b, c's and its corners within rf + 2 dmax of it, so this holds wherever extFaceNear does at any trial.
+fn extFaceTrialMask(a: vec3f, b: vec3f, c: vec3f, dmax: f32) -> u32 {
+  let m = (a + b + c) * (1.0 / 3.0); let rf = sqrt(max(dot(a - m, a - m), max(dot(b - m, b - m), dot(c - m, c - m))));
+  var out = 0u;
+  for (var f = 0u; f < P.ext.y; f++) {
+    let reach = extFrame(f, ${CLOTH_EXT_FRAME.shape}u).w;
+    if (!(reach > 0.0)) { continue; }
+    var l = reach + P.extK.y + rf + 3.0 * dmax;
+    if (extDynamic(f)) { l += length(extFrame(f, ${CLOTH_EXT_FRAME.step}u).xyz); }
+    l = l * 1.001 + 1e-6;
+    let d = m - extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
+    if (dot(d, d) < l * l) { out |= 1u << f; }
+  }
+  return out;
+}
+// A face's contact energy, sum mu (kc/2) pen^2 over its points and the frames of mask (a superset of those near), at
+// corners a, b, c and the frames at their end poses moved by alpha dp (the line search's trial).
+fn extFaceEnergyAt(a: vec3f, b: vec3f, c: vec3f, alpha: f32, mask: u32) -> f32 {
+  var e = 0.0; var bits = mask;
+  while (bits != 0u) {
+    let f = firstTrailingBit(bits); bits &= bits - 1u;
+    let p = extPosAt(f, alpha);
+    if (!extFaceNear(f, a, b, c, p)) { continue; }
+    let o = extPoseFrom(f, p, alpha);
     for (var q = 0u; q < EXT_FACE_POINTS; q++) {
       let w = extFaceWeights(q); let ct = extContactPose(f, w.x * a + w.y * b + w.z * c, o);
       if (ct.w > 0.0) { e += 0.5 * w.w * P.extK.x * ct.w * ct.w; }
@@ -223,34 +344,25 @@ fn extFaceEnergyAt(a: vec3f, b: vec3f, c: vec3f, alpha: f32) -> f32 {
 }
 // Vertex v (corner k of face t) against the face's other corners: the Gauss-Newton blocks sum mu w_k w_c kc n n^T of
 // the face's points over every frame, at the live iterate (column c: corner c; nwAssembleRow adds c != k).
-fn extFaceBlocks(t: vec4u, k: u32) -> array<mat3x3f, 3> {
+fn extFaceBlocks(face: u32, t: vec4u, k: u32) -> array<mat3x3f, 3> {
   var out = array<mat3x3f, 3>(mat3x3f(), mat3x3f(), mat3x3f());
   if (P.ext.z == 0u) { return out; }
-  let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
-  for (var f = 0u; f < P.ext.y; f++) {
-    let o = extPose(f, 0.0);
-    if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
-    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
-      let w = extFaceWeights(q); let wk = w[k];
-      if (wk == 0.0) { continue; }
-      let ct = extContactPose(f, w.x * x0 + w.y * x1 + w.z * x2, o);
-      if (ct.w > 0.0) {
-        let nn = (w.w * wk * P.extK.x) * outer(ct.xyz, ct.xyz);
-        out[0] += w.x * nn; out[1] += w.y * nn; out[2] += w.z * nn;
-      }
-    }
+  for (var i = 0u; i < extFaceCount(face); i++) {
+    let w = extFaceWeights(extFaceTag(face, i) & 7u); let wk = w[k];
+    if (wk == 0.0) { continue; }
+    let ct = extFaceContact(face, i);
+    let nn = (w.w * wk * P.extK.x) * outer(ct.xyz, ct.xyz);
+    out[0] += w.x * nn; out[1] += w.y * nn; out[2] += w.z * nn;
   }
   return out;
 }
 // Whether any of vertex v's face points (weight w_v > 0) touches frame f at the live iterate.
 fn extFaceTouches(f: u32, v: u32) -> bool {
   for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
-    let entry = topo[P.topo0.y + j]; let t = tris(entry >> 2u); let k = entry & 3u;
-    let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z); let o = extPose(f, 0.0);
-    if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
-    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
-      let w = extFaceWeights(q);
-      if (w[k] > 0.0 && extContactPose(f, w.x * x0 + w.y * x1 + w.z * x2, o).w > 0.0) { return true; }
+    let entry = topo[P.topo0.y + j]; let face = entry >> 2u; let k = entry & 3u;
+    for (var i = 0u; i < extFaceCount(face); i++) {
+      let tag = extFaceTag(face, i);
+      if ((tag >> 3u) == f && extFaceWeights(tag & 7u)[k] > 0.0) { return true; }
     }
   }
   return false;
@@ -277,17 +389,27 @@ fn extBlock(f: u32, v: u32, x: vec3f) -> ExtBlock {
   if (extAttachFrame(v) == f + 1u) { let at = extAttach(v); b.a = vec4f(at.xyz - c, at.w); }
   let ct = extContactAt(f, x);
   if (ct.w > 0.0) { let n = ct.xyz; let nk = kc * n; b.l += outer(nk, n); b.t += outer(nk, cross(x - (rc - ct.w) * n - c, n)); }
-  let o = extPose(f, 0.0);
   for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
-    let entry = topo[P.topo0.y + j]; let t = tris(entry >> 2u); let k = entry & 3u;
-    let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
-    if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
-    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
-      let w = extFaceWeights(q); let wv = w[k];
+    let entry = topo[P.topo0.y + j]; let face = entry >> 2u; let k = entry & 3u;
+    let cnt = extFaceCount(face);
+    if (cnt == 0u) { continue; }
+    let t = tris(face); let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+    for (var i = 0u; i < cnt; i++) {
+      let tag = extFaceTag(face, i);
+      if ((tag >> 3u) != f) { continue; }
+      let w = extFaceWeights(tag & 7u); let wv = w[k];
       if (wv == 0.0) { continue; }
-      let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extContactPose(f, xp, o);
-      if (cp.w > 0.0) { let n = cp.xyz; let nk = (w.w * wv * kc) * n; b.l += outer(nk, n); b.t += outer(nk, cross(xp - (rc - cp.w) * n - c, n)); }
+      let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extFaceContact(face, i);
+      let n = cp.xyz; let nk = (w.w * wv * kc) * n; b.l += outer(nk, n); b.t += outer(nk, cross(xp - (rc - cp.w) * n - c, n));
     }
+  }
+  // Friction: -Mf (z_l - [R y]x z_a), Mf = mu lambda f1/|u| T.
+  for (var s = 0u; s < EXT_FRIC_SLOTS; s++) {
+    let fr = extFric(v, s);
+    if (fr.f == 0u) { break; }
+    if (fr.f != f + 1u) { continue; }
+    let o = extPose(f, 0.0); let Mf = (fr.ml * extF1OverY(length(extFricSlip(fr, x, o)))) * (IDENTITY - outer(fr.n, fr.n));
+    b.l += Mf; b.t -= Mf * extCross(extFricArm(fr, o));
   }
   return b;
 }
@@ -295,8 +417,8 @@ fn extBlockApply(b: ExtBlock, z: ExtTwist) -> vec3f { return b.a.w * (cross(b.a.
 fn extBlockT(b: ExtBlock, u: vec3f) -> ExtTwist { return ExtTwist(-b.a.w * u - b.l * u, -b.a.w * cross(b.a.xyz, u) - transpose(b.t) * u); }
 fn extCouple(f: u32, v: u32, x: vec3f, z: ExtTwist) -> vec3f { return extBlockApply(extBlock(f, v, x), z); }
 fn extCoupleT(f: u32, v: u32, x: vec3f, u: vec3f) -> ExtTwist { return extBlockT(extBlock(f, v, x), u); }
-// Whether vertex v couples to frame f (attached to it, or it or one of its face points touching its shape).
-fn extCouples(f: u32, v: u32, x: vec3f) -> bool { return extAttachFrame(v) == f + 1u || extContactAt(f, x).w > 0.0 || extFaceTouches(f, v); }
+// Whether vertex v couples to frame f (attached to it, it or one of its face points touching its shape, or holding friction against it).
+fn extCouples(f: u32, v: u32, x: vec3f) -> bool { return extAttachFrame(v) == f + 1u || extContactAt(f, x).w > 0.0 || extFaceTouches(f, v) || extFricHas(v, f); }
 // C_f^-1 z (extBodyPrep's inverse; zero for a kinematic frame).
 fn extInverse(f: u32, z: ExtTwist) -> ExtTwist {
   let b = P.ext.w + f * EXT_FR; let L = ${CLOTH_EXT_FRAME.inverseLinear}u; let X = ${CLOTH_EXT_FRAME.inverseCross}u; let A = ${CLOTH_EXT_FRAME.inverseAngular}u;
@@ -330,21 +452,22 @@ fn extSystem(v: u32, xv: vec3f) -> System {
     let c = extContactAt(f, xv);
     if (c.w > 0.0) { s.g -= kc * c.w * c.xyz; s.H += kc * outer(c.xyz, c.xyz); }
   }
-  // The face points of v's faces (at the live iterate pos, which xv is at every caller): their force's share w_v and
-  // the diagonal block mu w_v^2 kc n n^T (the face's other corners: extFaceBlocks).
+  // The face points of v's faces (their records at the live iterate pos, which xv is at every caller): their force's
+  // share w_v and the diagonal block mu w_v^2 kc n n^T (the face's other corners: extFaceBlocks).
   for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
-    let entry = topo[P.topo0.y + j]; let t = tris(entry >> 2u); let k = entry & 3u;
-    let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
-    for (var f = 0u; f < P.ext.y; f++) {
-      let o = extPose(f, 0.0);
-      if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
-      for (var q = 0u; q < EXT_FACE_POINTS; q++) {
-        let w = extFaceWeights(q); let wv = w[k];
-        if (wv == 0.0) { continue; }
-        let c = extContactPose(f, w.x * x0 + w.y * x1 + w.z * x2, o);
-        if (c.w > 0.0) { let sk = w.w * wv * kc; s.g -= sk * c.w * c.xyz; s.H += (sk * wv) * outer(c.xyz, c.xyz); }
-      }
+    let entry = topo[P.topo0.y + j]; let face = entry >> 2u; let k = entry & 3u;
+    for (var i = 0u; i < extFaceCount(face); i++) {
+      let w = extFaceWeights(extFaceTag(face, i) & 7u); let wv = w[k];
+      if (wv == 0.0) { continue; }
+      let c = extFaceContact(face, i); let sk = w.w * wv * kc;
+      s.g -= sk * c.w * c.xyz; s.H += (sk * wv) * outer(c.xyz, c.xyz);
     }
+  }
+  for (var k = 0u; k < EXT_FRIC_SLOTS; k++) {
+    let fr = extFric(v, k);
+    if (fr.f == 0u) { break; }
+    let u = extFricSlip(fr, xv, extPose(fr.f - 1u, 0.0)); let fy = fr.ml * extF1OverY(length(u));
+    s.g += fy * u; s.H += fy * (IDENTITY - outer(fr.n, fr.n));
   }
   let fl = state[extSeg(EXT_FLUID, v)];
   if (fl.w > 0.0) {
@@ -368,6 +491,11 @@ fn extEnergyAt(v: u32, xv: vec3f, alpha: f32) -> f32 {
   if (at.w > 0.0) { let r = xv - at.xyz; e += 0.5 * at.w * dot(r, r); }
   let kc = P.extK.x;
   for (var f = 0u; f < P.ext.y; f++) { let c = extContactPose(f, xv, extPose(f, alpha)); if (c.w > 0.0) { e += 0.5 * kc * c.w * c.w; } }
+  for (var k = 0u; k < EXT_FRIC_SLOTS; k++) {
+    let fr = extFric(v, k);
+    if (fr.f == 0u) { break; }
+    e += fr.ml * extF0(length(extFricSlip(fr, xv, extPose(fr.f - 1u, alpha))));
+  }
   let fl = state[extSeg(EXT_FLUID, v)];
   if (fl.w > 0.0) {
     let t = state[extSeg(EXT_TERM, v)]; let h = hEff();
@@ -397,6 +525,45 @@ fn extEnergy(v: u32, xv: vec3f) -> f32 { return extEnergyAt(v, xv, 0.0); }
   let p0 = extFrame(f, ${CLOTH_EXT_FRAME.start}u);
   if (!(p0.w > 0.0)) { return; }
   state[extSeg(EXT_ATT, v)] = vec4f(qInvRot(extFrame(f, ${CLOTH_EXT_FRAME.startOrientation}u), positions[v].xyz - p0.xyz), a.w);
+}
+
+// Every step's start (after the frame pass wrote x_t): each vertex's lagged friction against the frames with a friction
+// coefficient, at their start poses and the step-start positions: its normal force lambda (its own point's kc pen and
+// its faces' points' shares mu w_v kc pen), their lambda-weighted normal, mu lambda, and x_t in the body's coordinates
+// (the material point the slip is measured against). Slots fill in frame order; past CLOTH_EXT_FRICTION_SLOTS frames
+// the step fails explicitly (status bit).
+@compute @workgroup_size(${workgroup}) fn extFrictionLag(@builtin(global_invocation_id) id: vec3u) {
+  let v = id.x;
+  if (v >= P.n.x || P.ext.z == 0u) { return; }
+  let x = state[seg(S_XT, v)].xyz; let kc = P.extK.x; var n = 0u;
+  for (var f = 0u; f < P.ext.y; f++) {
+    let mu = extFrame(f, ${CLOTH_EXT_FRAME.cuts}u).z;
+    if (!(mu > 0.0) || !(extFrame(f, ${CLOTH_EXT_FRAME.shape}u).w > 0.0)) { continue; }
+    let o = ExtPose(extFrame(f, ${CLOTH_EXT_FRAME.start}u).xyz, extFrame(f, ${CLOTH_EXT_FRAME.startOrientation}u));
+    var lam = 0.0; var nl = vec3f(0.0);
+    let c = extContactPose(f, x, o);
+    if (c.w > 0.0) { lam += kc * c.w; nl += (kc * c.w) * c.xyz; }
+    for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
+      let entry = topo[P.topo0.y + j]; let face = entry >> 2u; let k = entry & 3u; let t = tris(face);
+      let a = state[seg(S_XT, t.x)].xyz; let b = state[seg(S_XT, t.y)].xyz; let cc = state[seg(S_XT, t.z)].xyz;
+      if (!extFaceNear(f, a, b, cc, o.p)) { continue; }
+      for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+        let w = extFaceWeights(q); let wv = w[k];
+        if (wv == 0.0) { continue; }
+        let cp = extContactPose(f, w.x * a + w.y * b + w.z * cc, o);
+        if (cp.w > 0.0) { let l = w.w * wv * kc * cp.w; lam += l; nl += l * cp.xyz; }
+      }
+    }
+    let ln = length(nl);
+    if (!(lam > 0.0) || !(ln > 0.0)) { continue; }
+    if (n < EXT_FRIC_SLOTS) {
+      state[extSeg(EXT_FRIC + 2u * n, v)] = vec4f(nl / ln, mu * lam);
+      state[extSeg(EXT_FRIC + 2u * n + 1u, v)] = vec4f(qInvRot(o.q, x - o.p), f32(f + 1u));
+    }
+    n++;
+  }
+  if (n > EXT_FRIC_SLOTS) { atomicOr(&status[0], ${CLOTH_STATUS_FRICTION_OVERFLOW}u); }
+  for (var s = n; s < EXT_FRIC_SLOTS; s++) { state[extSeg(EXT_FRIC + 2u * s + 1u, v)] = vec4f(0.0); }
 }
 
 // Step end, after the last Newton iteration: workgroups [0, frames) write their frame's reaction (a kinematic frame:
@@ -429,16 +596,27 @@ var<workgroup> extAng: array<vec3f, ${workgroup}>;
     let c = extContactAt(f, x);
     if (c.w > 0.0) { let F = -kc * c.w * c.xyz; let xs = x - (r - c.w) * c.xyz; lin += F; ang += cross(xs - pe, F); }
     // The faces v owns (its corner 0): their points' penalties.
-    let o = extPose(f, 0.0);
+    // (Their records at the final iterate: extFaceEval runs before this.)
     for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
       let entry = topo[P.topo0.y + j];
       if ((entry & 3u) != 0u) { continue; }
-      let t = tris(entry >> 2u); let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
-      if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
-      for (var q = 0u; q < EXT_FACE_POINTS; q++) {
-        let w = extFaceWeights(q); let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extContactPose(f, xp, o);
-        if (cp.w > 0.0) { let F = -w.w * kc * cp.w * cp.xyz; lin += F; ang += cross(xp - (r - cp.w) * cp.xyz - pe, F); }
+      let face = entry >> 2u; let cnt = extFaceCount(face);
+      if (cnt == 0u) { continue; }
+      let t = tris(face); let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+      for (var i = 0u; i < cnt; i++) {
+        let tag = extFaceTag(face, i);
+        if ((tag >> 3u) != f) { continue; }
+        let w = extFaceWeights(tag & 7u); let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extFaceContact(face, i);
+        let F = -w.w * kc * cp.w * cp.xyz; lin += F; ang += cross(xp - (r - cp.w) * cp.xyz - pe, F);
       }
+    }
+    // Friction: the body takes the cloth's friction gradient at its material point c + R y.
+    for (var s = 0u; s < EXT_FRIC_SLOTS; s++) {
+      let fr = extFric(v, s);
+      if (fr.f == 0u) { break; }
+      if (fr.f != f + 1u) { continue; }
+      let o = extPose(f, 0.0); let u = extFricSlip(fr, x, o); let F = (fr.ml * extF1OverY(length(u))) * u;
+      lin += F; ang += cross(extFricArm(fr, o), F);
     }
   }
   extLin[lane] = lin; extAng[lane] = ang;
@@ -502,20 +680,30 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
       Hpp += kc * outer(n, n); Hpt += kc * outer(n, rn); Htt += kc * outer(rn, rn);
     }
     // The faces v owns (its corner 0): each point's penalty mu (kc/2) pen^2 on the body.
-    let o = ExtPose(c.xyz, q);
     for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
       let entry = topo[P.topo0.y + j];
       if ((entry & 3u) != 0u) { continue; }
-      let t = tris(entry >> 2u); let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
-      if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
-      for (var p = 0u; p < EXT_FACE_POINTS; p++) {
-        let w = extFaceWeights(p); let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extContactPose(f, xp, o);
-        if (cp.w > 0.0) {
-          let n = cp.xyz; let r = xp - (rc - cp.w) * n - c.xyz; let rn = cross(r, n); let km = w.w * kc;
-          F -= km * cp.w * n; T -= km * cp.w * rn; mag += km * cp.w * (length(n) + length(rn) / L);
-          Hpp += km * outer(n, n); Hpt += km * outer(n, rn); Htt += km * outer(rn, rn);
-        }
+      let face = entry >> 2u; let cnt = extFaceCount(face);
+      if (cnt == 0u) { continue; }
+      let t = tris(face); let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+      for (var i = 0u; i < cnt; i++) {
+        let tag = extFaceTag(face, i);
+        if ((tag >> 3u) != f) { continue; }
+        let w = extFaceWeights(tag & 7u); let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extFaceContact(face, i);
+        let n = cp.xyz; let r = xp - (rc - cp.w) * n - c.xyz; let rn = cross(r, n); let km = w.w * kc;
+        F -= km * cp.w * n; T -= km * cp.w * rn; mag += km * cp.w * (length(n) + length(rn) / L);
+        Hpp += km * outer(n, n); Hpt += km * outer(n, rn); Htt += km * outer(rn, rn);
       }
+    }
+    // Friction mu lambda f0(|T (x - c - R y)|): force g at the arm r = R y, blocks J^T Mf J with J = [I, -[r]x].
+    for (var s = 0u; s < EXT_FRIC_SLOTS; s++) {
+      let fr = extFric(v, s);
+      if (fr.f == 0u) { break; }
+      if (fr.f != f + 1u) { continue; }
+      let o = ExtPose(c.xyz, q); let r = extFricArm(fr, o); let u = extFricSlip(fr, x, o); let fy = fr.ml * extF1OverY(length(u));
+      let g = fy * u; let Mf = fy * (IDENTITY - outer(fr.n, fr.n)); let X = extCross(r); let rg = cross(r, g);
+      F += g; T += rg; mag += length(g) + length(rg) / L;
+      Hpp += Mf; Hpt -= Mf * X; Htt += transpose(X) * Mf * X;
     }
   }
   extBodyRed[lane][0] = vec4f(F, T.x); extBodyRed[lane][1] = vec4f(T.yz, Hpp[0].x, Hpp[0].y);

@@ -32,7 +32,7 @@ export const CLOTH_STAGES: readonly { readonly id: ClothStageId; readonly label:
   { id: 'other', label: 'Other', tip: 'Kernels this table does not name.' },
 ];
 
-const SETUP = new Set(['grabBegin', 'restartScan', 'beginStep', 'frameElements', 'frame', 'nwBeginStep', 'frameBegin', 'stepBegin']);
+const SETUP = new Set(['grabBegin', 'restartScan', 'beginStep', 'frameElements', 'frame', 'nwBeginStep', 'frameBegin', 'stepBegin', 'extFrictionLag']);
 const ASSEMBLE = new Set(['nwFaces', 'nwGradient', 'nwLinCount', 'nwLinBuild']);
 const PCG = new Set(['pcgStep', 'pcgStepOverflow', 'pcgSolve']);
 const LINE_SEARCH = new Set(['nwProject', 'nwTrial', 'nwModel', 'nwChoose', 'nwAccept', 'nwApply', 'nwEdgeDuals']);

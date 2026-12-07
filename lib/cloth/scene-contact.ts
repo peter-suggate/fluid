@@ -23,6 +23,7 @@ import type { RigidBodyDescription, SceneDescription } from '../core/model';
 import { sampleRigidPoseTrack } from '../core/prescribed-rigid-motion';
 import { sceneCellSizes_m } from '../core/scene-lattice';
 import { applySolidBoxCuts } from '../core/solid-cuts';
+import { CLOTH_FRICTION_EPS_V_M_S } from './external-wgsl';
 import { solidWorldContentStamp } from '../core/solid-world';
 import { OGC_HULL_EDGES_PER_SAMPLE, OGC_HULL_FACETS_PER_SAMPLE, OgcContactDetector, type OgcBodyPose, type OgcContactConfig } from './contact/ogc-detector';
 import { buildOgcTopology, type OgcMeshTopology } from './contact/ogc-topology';
@@ -44,7 +45,7 @@ export const CLOTH_SCENE_CONTACT = {
   // squeezed the Bridson folds' loads into the log stage at 18-50 um of the 1 mm thickness).
   // IPC's friction regularization: below eps_v a sticking contact creeps at about eps_v-scale speeds. 1 mm/s (coordinator
   // ruling 2026-11-10): the 20 degree incline patch creeps 0.6 mm/s (4.8 mm/s at 1 cm/s), the 35 degree slide is unchanged.
-  epsV_m_s: 1e-3,
+  epsV_m_s: CLOTH_FRICTION_EPS_V_M_S,
   rqBase_m: 3e-3,
   rqMax_m: 0.04,
   envelopeScale: 2.5,
