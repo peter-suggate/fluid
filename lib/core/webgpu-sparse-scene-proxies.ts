@@ -1915,7 +1915,7 @@ fn swHash(q:vec3i)->u32{var h=0x811c9dc5u;
   h=(h^bitcast<u32>(q.z))*0x01000193u;h=h^(h>>16u);
   h=h*0x01000193u;h=h^(h>>16u);return h|1u;}
 fn swFloorDiv8(v:i32)->i32{return select(v/8,(v-7)/8,v<0);}
-fn swPageAt(q:vec3i)->u32{let hash=swHash(q);var slot=hash&SW_DIRECTORY_MASK;
+fn swPageAt(q:vec3i)->u32{if(swWorldEmpty){return INVALID_INDEX;}let hash=swHash(q);var slot=hash&SW_DIRECTORY_MASK;
   for(var probe=0u;probe<SW_DIRECTORY_CAPACITY;probe+=1u){
     let at=SW_BASE+SW_DIRECTORY_BASE+slot*${WEBGPU_SOLID_WORLD_ENTRY_WORDS}u;
     let state=atomicLoad(&maintenance[at]);if(state==0u){return INVALID_INDEX;}
@@ -1990,6 +1990,12 @@ var<workgroup> swTileRows:array<u32,64>;
 var<private> swTileLow:vec3i;
 var<private> swTileActive:bool;
 var<private> swWindowCached:bool;
+// The world holds no page, read from the header by a staging lane. With no
+// page every lookup answers INVALID_INDEX, so none probes the directory: a
+// scene whose ground is all imported (Canal Digger's hillside) otherwise hashes
+// its way to nothing at every sample of a fit. False until staging sets it,
+// so the kernels that never stage a tile keep the full lookup.
+var<private> swWorldEmpty:bool;
 // Every lane of the workgroup calls this, ahead of a workgroup barrier.
 // \`world\` is the tile's low corner and \`extent\` one of its cells.
 fn swTileLoad(world:vec3f,extent:vec3f,lane:u32,enabled:bool){
@@ -1999,7 +2005,8 @@ fn swTileLoad(world:vec3f,extent:vec3f,lane:u32,enabled:bool){
   let low=vec3i(floor((world-margin-origin)/cell-vec3f(0.5)))-vec3i(1);
   let high=vec3i(floor((world+4.0*extent+margin-origin)/cell-vec3f(0.5)))+vec3i(2);
   swTileLow=low;
-  swTileActive=enabled&&all(high-low<vec3i(8))&&atomicLoad(&maintenance[SW_BASE+7u])!=0u;
+  swWorldEmpty=atomicLoad(&maintenance[SW_BASE+7u])==0u;
+  swTileActive=enabled&&all(high-low<vec3i(8))&&!swWorldEmpty;
   if(swTileActive){
     // A lane holds one row along x, which crosses a page at most once.
     let row=low+vec3i(0,i32(lane%8u),i32(lane/8u));
@@ -2102,6 +2109,7 @@ fn swAuthoredNormal(world:vec3f)->vec3f{
 // the shared positive sentinel, so other sources keep their own exterior.${solidSurface ? `
 // Where the voxels are still the authored solid's, the field is that solid's.` : ""}
 fn swSmoothField(world:vec3f)->f32{
+  if(swWorldEmpty){return 1e20;}
   let cell=max(swCell(),vec3f(1e-8));
   let p=(world-swOrigin())/cell-vec3f(0.5);let base=vec3i(floor(p));let t=p-vec3f(base);let u=vec3f(1.0)-t;
   let weights=array<vec3f,4>(u*u*u/6.0,(3.0*t*t*t-6.0*t*t+4.0)/6.0,
@@ -2124,6 +2132,7 @@ fn swSmoothFieldLimit()->f32{let cell=swCell();return min(cell.x,min(cell.y,cell
 // step can read; this one spans them, so a tapered or curved voxel wall
 // shades as the wall instead of as its terraces. Zero where nothing is near.
 fn swSmoothNormal(world:vec3f)->vec3f{
+  if(swWorldEmpty){return vec3f(0.0);}
   let cell=max(swCell(),vec3f(1e-8));
   let p=(world-swOrigin())/cell-vec3f(0.5);let centre=vec3i(round(p));
   swWindowLoad(centre-vec3i(${reach}),centre+vec3i(${reach}));
