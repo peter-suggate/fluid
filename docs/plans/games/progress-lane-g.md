@@ -1551,6 +1551,49 @@ robot stands about 20 px apart on Dam at tick 600). Compare in-run, or only the 
 
 Tools: `tools/games/xt/gapctx.mts`, `tools/games/xt/frameseq.mts` (7c7d79e46).
 
+### Step levers priced: Dam and Canal 2 (coordinator's request, 2026-12-08; quiet, load 1.3-4.6, no other GPU process)
+
+All runs use `PHYS_TRACE=1`: the brick engine's own sampled steps, hardware timestamps per phase seam, about 85 samples
+per run over 600 ticks, PIPELINE=1. Libraries come from snapshots in `~/code/me/fluid-scratch/games/`. Logs are in
+`step/phys{1,2,3}-*`. Phase figures are quantised to 0.066 ms.
+
+Baseline split (`g-rb27` = HEAD's lib), in ms:
+
+| Phase | Dam | Canal 2 |
+|---|---|---|
+| pressure solve (3 PCG iterations typical, 8 slots encoded) | 3.15 | 2.29 |
+| level set (advect 0.79, union 0.39, analysis 1.05, publish 0.33 on Dam) | 2.56 | 1.77 |
+| head (census 0.92, residency, transfer, stamp) | 1.84 | 1.84 |
+| tail extend | 0.52 | 0.52 |
+| move, rebin, set, velocity, couple, project | 1.63 | 1.44 |
+| total | 9.70 | 7.86 |
+
+Pools and extent do not enter the step. Every step dispatch is indirect from the live lists, except:
+- the set kernels (min(256, cap.f / 64) workgroups);
+- pmgDown3/Up3 at C capacity, which is 20 here.
+
+Nothing scales with nx*ny*nz; only the presentation's block pass does, and that is the renderer's. Empty air above the
+reservoir costs nothing.
+
+| Lever | Dam | Canal 2 | Exact? |
+|---|---|---|---|
+| Pools at peak + 25% (f 354→263, particles 60767→10000; `g-pool`) | 0.00 (memory 70.6→51.8 MB) | not run (same rule) | exact |
+| Pressure slots 8→4 (`g-slot4`) | -0.39 | -0.39 | identical on these plans: max 4 iterations, 0 capped; a step needing 5+ would stop unconverged |
+| Pressure slots 8→3 (`g-slot3`) | -0.53 | -0.46 | no: 21 / 22 capped steps of 600 |
+| Tolerance 0.05→0.1 (`g-tol2`) | -0.26 | -0.07 | no: changes every step's pressure |
+
+**The closed slots cost about 0.1 ms each.** That comes from 8→4 (-0.39 for 4 slots) and 8→3. The cost is about 25
+dispatches per slot whose gates went to zero, plus the slot's direct one-workgroup launches. A typical step runs 2-3
+slots, so 5-6 closed slots cost 0.5-0.6 ms. Making a closed slot cheaper is exact (fewer launches per slot), but it is
+engine design, not priced here.
+
+**Live fluid sets the rest.** Dam peaks at about 200 F tiles and Canal 2 at about 160. Across the two scenes the
+non-pressure phases rise about 0.025 ms per F tile (6.55 against 5.57 ms; a two-point estimate). So a scene with less
+free-surface area (a smaller reservoir) saves in proportion, but that changes the game.
+
+**Exact engine levers:** there are no idle gaps inside the step. Part 2 is one Metal encoder, back to back in
+`xt/dam-pipe-h26`; Dam's GPU gaps are on the render side. Nothing else was found redundant at this level.
+
 ## Dam Keeper scripted throws (parked)
 
 `damThrow` in `plans.mts` walks Bub to a bag and throws it at the open leak. The physics is clean (0 errors, the bag

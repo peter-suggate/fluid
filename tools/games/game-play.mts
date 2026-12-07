@@ -39,6 +39,11 @@ const { PLANS } = await import(process.env.PLANS_MODULE ? pathToFileURL(resolve(
 // folded to its render-frame stages; the report adds per-stage medians over the sampled frames (passTrace).
 const { usePerformanceInstrumentationStore } = await import(R + "lib/core/stores/performance-instrumentation-store.ts");
 const passTraces: { tick: number; span: number; total: number; phases: Record<string, number> }[] = [];
+// PHYS_TRACE=1: the brick engine's sampled steps (hardware timestamps per phase seam, ~10 per second; a sampled step
+// splits its parts into one compute pass per phase, so it runs a little slower than a plain one). PHYSTRACE line.
+const physTraces: { total: number; phases: Record<string, number> }[] = [];
+let physTraceSeen: unknown;
+const pressureIterations = new Map<number, number>();
 
 const sceneId = process.env.SCENE ?? "canal-digger-1", planName = process.env.PLAN ?? "none";
 const ticks = Number(process.env.TICKS ?? 600), width = Number(process.env.W ?? 1200), height = Number(process.env.H ?? 720);
@@ -252,6 +257,7 @@ host = new SceneInteractionHost(scene, {
     const probeAll = probeAllEvery(tick) || tick % 60 === 59 || tick === ticks - 1;
     const result = fluidStepResult(await renderer.advanceInteractionFluid({ ...request, volumeProbes: [...(request.volumeProbes ?? []), ...(probeAll ? [all] : [])] }));
     stepDoneAt = performance.now(); stepMs = stepDoneAt - t; lastVolumes = { ...(result.volumes ?? {}) };
+    if (process.env.PHYS_TRACE) { const it = solver.info.pressureIterations ?? -1; pressureIterations.set(it, (pressureIterations.get(it) ?? 0) + 1); }
     const b = solver.info.brickEngine; if (b) { peak.f = Math.max(peak.f, b.peakF, b.liveF); peak.c = Math.max(peak.c, b.liveC); peak.particles = Math.max(peak.particles, b.particles); }
     return result;
   } },
@@ -429,7 +435,9 @@ for (tick = 0; tick < ticks; tick++) {
   }
   if (gateTicks.has(tick)) await gate(tick);
   if (process.env.DRYDELTA && gateTicks.has(tick + 1)) { const t = internals.svoDryScenePipeline?.lastPickingTarget; deltaBefore = t ? await readTexture(t, 8) : undefined; }
-  if (process.env.PASS_TRACE && tick === 30) usePerformanceInstrumentationStore.getState().setEnabled(true);
+  if ((process.env.PASS_TRACE || process.env.PHYS_TRACE) && tick === 30) usePerformanceInstrumentationStore.getState().setEnabled(true);
+  if (process.env.PHYS_TRACE) { const tr = solver.info.physicsTrace; if (tr && tr !== physTraceSeen) { physTraceSeen = tr; const phases: Record<string, number> = {};
+    for (const p of tr.phases) phases[p.label] = (phases[p.label] ?? 0) + p.duration_ms; physTraces.push({ total: tr.total_ms, phases }); } }
   if (process.env.DRY_DEBUG && tick % 120 === 60) { const d = (renderer as any).svoDryScenePipeline; if (!d) console.log("DRYKEYS", Object.keys(renderer as any).filter(k => /svo|dry/i.test(k)).join(",")); if (d) console.log("DRY", tick, JSON.stringify({ body: d.bodyRect, prev: d.previousBodyRect, redraw: d.primaryRedrawRect, elig: d.dryFrameReuseEligibility, surfaceMesh: d.experiments?.surfaceMesh, rasterRigid: d.rasterRigidActive, fixedKey: d.fixedRigidKey, primaryStats: d.staticPrimaryReuse?.statistics, mismatch: d.staticPrimaryReuse?.lastMismatch, dryStats: d.dryFrameReuse?.statistics, viewValid: d.visibilityViewValid, still: d.renderTuning?.rasterStillViewReuse, vlc: d.experiments?.voxelLightCache, size: [d.targetWidth, d.targetHeight], cone: d.lightingOptions?.coneTracingMode, gi: d.lightingOptions?.globalIlluminationEnabled, spec: d.lightingOptions?.voxelSpecularReflectionsEnabled, derived: d.source?.derivedLightingContent })); }
   { const tr = (renderer as any).latestPresentationTrace; if (process.env.PASS_TRACE && tr && tr.sampleId !== passTraces.at(-1)?.tick) passTraces.push({ tick: tr.sampleId, span: tr.span_ms ?? tr.total_ms, total: tr.total_ms,
       phases: Object.fromEntries(tr.phases.map((p: any) => [p.label, p.duration_ms])) }); }
@@ -457,6 +465,12 @@ const passTrace = passTraces.length ? (() => { const labels = [...new Set(passTr
   const m = (v: number[]) => +([...v].sort((x, y) => x - y)[v.length >> 1] ?? NaN).toFixed(3);
   return { samples: passTraces.length, span: m(passTraces.map(t => t.span)), total: m(passTraces.map(t => t.total)), phases: Object.fromEntries(labels.map(l => [l, m(passTraces.map(t => t.phases[l] ?? 0))])) }; })() : undefined;
 if (passTrace) console.log("PASSTRACE", JSON.stringify(passTrace));
+if (physTraces.length) { const labels = [...new Set(physTraces.flatMap(t => Object.keys(t.phases)))], tail = physTraces.slice(Math.min(5, physTraces.length - 1));
+  const m = (v: number[]) => +([...v].sort((x, y) => x - y)[v.length >> 1] ?? NaN).toFixed(3), mean = (v: number[]) => +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3);
+  console.log("PHYSTRACE", JSON.stringify({ samples: tail.length, total: { p50: m(tail.map(t => t.total)), mean: mean(tail.map(t => t.total)) },
+    phases: Object.fromEntries(labels.map(l => [l, { p50: m(tail.map(t => t.phases[l] ?? 0)), mean: mean(tail.map(t => t.phases[l] ?? 0)) }])) }));
+  const info = solver.info; console.log("DOMAIN", JSON.stringify({ lattice: [info.nx, info.ny, info.nz], h: info.cellSize_m, cap, peak, allocatedMB: +(info.allocatedBytes / 2 ** 20).toFixed(1),
+    pressureIterations: Object.fromEntries([...pressureIterations].sort((a, b) => a[0] - b[0])), cappedFrames: info.uniformPressureCappedFrames })); }
 if (split.length > 30) {
   const tail = split.slice(30), keys = Object.keys(tail[0]!) as (keyof typeof tail[0])[];
   const q = (k: keyof typeof tail[0], f: number) => { const v = tail.map(r => r[k]).sort((a, b) => a - b); return +v[Math.min(v.length - 1, Math.floor(f * v.length))]!.toFixed(2); };
