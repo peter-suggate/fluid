@@ -5,7 +5,7 @@ import { durationMicroseconds, timestampMicroseconds } from "../../xctrace-trace
 const dir = process.argv[2];
 const rows = (f: string) => readFileSync(`${dir}/${f}.ndjson`, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
 const enc = new Map<string, { label: string; process: string; cb: string }>(); const cbStep = new Map<string, boolean>();
-for (const r of rows("metal-application-encoders-list")) { const label = String(r["encoder-label"] ?? "").replace(/\.step\d+/g, ".stepN"); const cb = String(r["cmdbuffer-id"]);
+for (const r of rows("metal-application-encoders-list")) { const label = String(r["encoder-label"] ?? "").replace(/\.step\d+/g, ".stepN").replace(/Dawn_(Compute|Render)PassEncoder_?/g, ""); const cb = String(r["cmdbuffer-id"]);
   enc.set(String(r["encoder-id"]), { label, process: String(r.process ?? ""), cb }); if (/^nb-brick/.test(label)) cbStep.set(cb, true); }
 const tally = new Map<string, number>(); for (const e of enc.values()) if (!/Chrome|WindowServer|kernel/.test(e.process)) tally.set(e.process, (tally.get(e.process) ?? 0) + 1);
 const pid = [...tally].sort((a, b) => b[1] - a[1])[0][0];

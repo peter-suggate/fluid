@@ -1207,6 +1207,43 @@ figures in this file survive; the files behind them do not.
   `dam` plan's tank steering (`move [-turn, -ahead]`) no longer walks Bub to the leak. Every Dam timing since then,
   including the 20.3 ms above, is a round where no leak is patched and the village floods at tick 766. Fixing the
   steering changes what the Dam figures measure, so it waits for a decision.
+- **Reducer fixes found on the first captures.** Dawn now prefixes encoder labels with `Dawn_ComputePassEncoder_`.
+  `xt/split.mts` and `xt/reduce.mts` did not strip the prefix (the others did), so they found no frames.
+  `xt/reduce.mts` also looked for a `node` process, but a capture's process is `worker.sh`. Both now pick our process
+  the way the other reducers do.
+
+### Quiet Canal 2 recapture (g-head23 = 9281ee42a, serial play of 300 ticks, `canal2u`, load 5-6 at each start)
+
+Captures `xt/pp-l2-win-h23` (split off: `FRAME_SUBMIT_SEAMS=none`) and `xt/pp-l2-split-h23` (default). The per-pass
+table is `xt/pp-l2-h23.md`.
+
+| Measure (ms per frame) | window, split off | window + split |
+|---|---|---|
+| Wall (pp-join steady window, 146 frames) | 25.16 | 22.35 |
+| GPU busy, any channel | 15.02 | 14.54 |
+| Wall p50, all frames (split.mts) | 21.56 | 19.89 |
+| GPU busy p50 (split.mts) | 13.73 | 13.72 |
+| Gap (a): step's last command buffer to the render's first | 4.163 (encoding 2.846) | 1.467 (encoding 0.390) |
+| Step (part1 + part2) | 6.68 | 6.51 |
+| Isosurface (extract + polygonise) | 0.530 | 0.506 |
+
+- The split's gain is the encode gap, as on Dam. The GPU now starts the isosurface while the CPU still encodes the
+  rest of the frame, so 2.7 ms of gap (a) goes and GPU busy is unchanged. Exact, as recorded above.
+- The pre-window HEAD capture had gap (a) 4.229 (encoding 2.888), so the window arm matches the old structure.
+- The harness's own SPLIT agrees: period p50 22.90 split off, 19.95 split on.
+- This replaces the contended Canal 2 window/split captures noted earlier.
+
+### Isosurface price on a frozen state (`tools/games/iso.sh g-head23 dam l2`, serial, split off, 80 pairs each, load 3-5)
+
+| Scene | extraction: re-extract vs keep the mesh, render GPU p50 | thin sheets on vs off (both re-extract) |
+|---|---|---|
+| Dam (tick 450) | 10.488 vs 8.379: **2.11 ms** | 10.675 vs 10.526: 0.15 ms |
+| Canal 2 (tick 300) | 9.468 vs 8.864: **0.60 ms** | 9.247 vs 9.246: 0.00 ms |
+
+- Dam's 2.11 ms matches its xctrace isosurface figure (2.26 ms). Thin sheets cost almost nothing, so the lever on
+  Dam is the extraction itself, which re-runs every frame the water moves.
+- On Canal 2 the extraction is small. Its frame is bound by the step (6.5 ms GPU) plus dry lighting and mesh raster
+  (2.5 ms).
 
 ## Dam Keeper scripted throws (parked)
 

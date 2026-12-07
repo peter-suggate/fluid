@@ -6,9 +6,9 @@ import { durationMicroseconds, timestampMicroseconds } from "../../xctrace-trace
 const dir = process.argv[2]; const fraction = Number(process.env.FRACTION ?? .5);
 const rows = (f: string) => readFileSync(`${dir}/${f}.ndjson`, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l));
 const encoders = new Map<string, { label: string; process: string }>();
-for (const r of rows("metal-application-encoders-list")) encoders.set(String(r["encoder-id"]), { label: String(r["encoder-label"] ?? ""), process: String(r.process ?? "") });
-const ours = new Map<string, number>(); for (const e of encoders.values()) if (/node/.test(e.process)) ours.set(e.process, (ours.get(e.process) ?? 0) + 1);
-const pid = [...ours].sort((a, b) => b[1] - a[1])[0]?.[0]; if (!pid) throw new Error("no node encoders");
+for (const r of rows("metal-application-encoders-list")) encoders.set(String(r["encoder-id"]), { label: String(r["encoder-label"] ?? "").replace(/Dawn_(Compute|Render)PassEncoder_?/g, ""), process: String(r.process ?? "") });
+const ours = new Map<string, number>(); for (const e of encoders.values()) if (!/Chrome|WindowServer|kernel/.test(e.process)) ours.set(e.process, (ours.get(e.process) ?? 0) + 1);
+const pid = [...ours].sort((a, b) => b[1] - a[1])[0]?.[0]; if (!pid) throw new Error("no encoders of ours");
 const iv = rows("metal-gpu-intervals").map(r => ({ start: timestampMicroseconds(r.start as string), dur: durationMicroseconds(r.duration as string), enc: encoders.get(String(r["encoder-id"])), channel: String(r["channel-name"] ?? "") }))
   .filter(i => i.enc && i.enc.process === pid);
 iv.sort((a, b) => a.start - b.start);
