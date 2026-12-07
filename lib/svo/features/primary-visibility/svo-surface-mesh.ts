@@ -930,7 +930,7 @@ fn meshUnionGrow(box:MeshBrickBox){
 }
 // The brick a leaf slot's table entry was last extracted for, if any, and
 // whether that is the brick the slot addresses now.
-struct MeshHeld { held:bool, same:bool, box:MeshBrickBox }
+struct MeshHeld { held:bool, same:bool, box:MeshBrickBox, key:vec2u, depth:u32 }
 fn meshHeld(leaf:u32)->MeshHeld{
   let table=meshTableAt(leaf);
   let countWord=atomicLoad(&meshWork[table+1u]);
@@ -942,7 +942,7 @@ fn meshHeld(leaf:u32)->MeshHeld{
     let node=svoNodeLoad(svoLeafLoad(leaf).topology.x);
     same=keyX==node.address.x&&keyY==node.address.y&&tag==node.address.z+1u;
   }
-  return MeshHeld(held,same,meshAddressBox(keyX,keyY,tag-min(tag,1u)));
+  return MeshHeld(held,same,meshAddressBox(keyX,keyY,tag-min(tag,1u)),vec2u(keyX,keyY),tag-min(tag,1u));
 }
 fn meshAppendWork(leaf:u32){
   atomicStore(&meshWork[meshTableAt(leaf)+5u],0u);
@@ -959,7 +959,11 @@ fn meshClaim(leaf:u32,claim:u32){
 }
 // A brick whose voxels changed, or whose slot was freed or re-keyed: list it
 // and grow the mask over where it is and where its held quads are. A brick
-// still being repaired where it was is left to its journal entry.
+// still being repaired where it was is left to its journal entry. A slot that
+// no longer holds the brick it was extracted for also lists every brick that
+// touched that brick: their dual cells read it, and which of them owns a dual
+// cell depends on its size. Nothing else names them when the brick was
+// released with no brick in its place.
 fn meshClaimDirty(leaf:u32){
   let linked=meshLeafLinked(leaf);let current=meshLeafCurrent(leaf);
   let held=meshHeld(leaf);
@@ -967,7 +971,14 @@ fn meshClaimDirty(leaf:u32){
   if(linked&&!current&&!moved){return;}
   meshClaim(leaf,MESH_CLAIM_DIRTY);
   if(current){let box=meshMaskBox(meshLeafBox(leaf));meshUnionGrow(box);meshShadowGrow(box);}
-  if(moved){let box=meshMaskBox(held.box);meshUnionGrow(box);meshShadowGrow(box);}
+  if(moved){
+    let box=meshMaskBox(held.box);meshUnionGrow(box);meshShadowGrow(box);
+    let depth=min(held.depth,dry.mapping.maximumDepth);
+    let origin=vec3i(svoDecodeMorton(held.key.x,held.key.y,depth));
+    for(var k=0u;k<27u;k+=1u){
+      if(k!=13u){meshClaimBeside(origin,depth,vec3i(i32(k%3u),i32((k/3u)%3u),i32(k/9u))-vec3i(1),MESH_BESIDE_ALL);}
+    }
+  }
 }
 fn meshClaimTouching(leaf:u32){
   if(meshLeafCurrent(leaf)){meshClaim(leaf,MESH_CLAIM_TOUCHING);}
@@ -979,25 +990,30 @@ fn meshOctantTouches(octant:u32,direction:vec3i)->bool{
   let bits=vec3i(i32(octant&1u),i32((octant>>1u)&1u),i32((octant>>2u)&1u));
   return all((direction==vec3i(0))|(bits==select(vec3i(0),vec3i(1),direction<vec3i(0))));
 }
-// List every current brick that touches \`leaf\` across the face, edge or
+// Which bricks beside a brick a walk lists, by size against the brick: a
+// coarser one that holds the region beside it, one of its size, and finer ones.
+const MESH_BESIDE_ALL:u32=0u;
+const MESH_BESIDE_SAME:u32=1u;
+const MESH_BESIDE_FINER:u32=2u;
+// List the current bricks, no coarser than \`sizes\` admits, that touch the
+// brick at \`origin\` (in bricks of its \`depth\`) across the face, edge or
 // corner \`direction\` names. The region beside the brick is either inside a
-// brick at least as large, or empty, or subdivided, in which case only the
-// descendants along the shared boundary are walked.
-fn meshClaimNeighbours(leaf:u32,direction:vec3i){
-  let node=svoNodeLoad(svoLeafLoad(leaf).topology.x);
-  let depth=min(node.address.z,dry.mapping.maximumDepth);
-  let coordinate=vec3i(svoDecodeMorton(node.address.x,node.address.y,depth))+direction;
-  if(any(coordinate<vec3i(0))||any(coordinate>=vec3i(i32(1u<<depth)))){return;}
+// coarser brick, or empty, or a brick of its size, or subdivided, in which
+// case only the descendants along the shared boundary are walked. Returns
+// whether the region is inside a coarser brick, whether or not it was listed.
+fn meshClaimBeside(origin:vec3i,depth:u32,direction:vec3i,sizes:u32)->bool{
+  let coordinate=origin+direction;
+  if(any(coordinate<vec3i(0))||any(coordinate>=vec3i(i32(1u<<depth)))){return false;}
   let beside=vec3u(coordinate);
   var index=0u;
   for(var level=0u;level<depth;level+=1u){
-    if(index>=svoControlLoad(0u)){return;}
+    if(index>=svoControlLoad(0u)){return false;}
     let at=svoNodeLoad(index);
-    if(at.links.z!=SVO_INVALID){meshClaimTouching(at.links.z);return;}
+    if(at.links.z!=SVO_INVALID){if(sizes==MESH_BESIDE_ALL){meshClaimTouching(at.links.z);}return true;}
     let shifted=beside>>vec3u(depth-level-1u);
     let octant=(shifted.x&1u)|((shifted.y&1u)<<1u)|((shifted.z&1u)<<2u);
     let mask=at.address.w&255u;let bit=1u<<octant;
-    if((mask&bit)==0u){return;}
+    if((mask&bit)==0u){return false;}
     index=at.links.x+countOneBits(mask&(bit-1u));
   }
   var nodes:array<u32,16>;var next:array<u32,16>;
@@ -1006,17 +1022,47 @@ fn meshClaimNeighbours(leaf:u32,direction:vec3i){
     let current=nodes[top];
     if(current>=svoControlLoad(0u)){top-=1;continue;}
     let at=svoNodeLoad(current);
-    if(at.links.z!=SVO_INVALID){meshClaimTouching(at.links.z);top-=1;continue;}
+    // The walk's root is the region beside, the brick's size; below it, finer.
+    if(at.links.z!=SVO_INVALID){if(top>0||sizes<=MESH_BESIDE_SAME){meshClaimTouching(at.links.z);}top-=1;continue;}
     let mask=at.address.w&255u;
     var octant=next[top];
     while(octant<8u&&(!meshOctantTouches(octant,direction)||(mask&(1u<<octant))==0u)){octant+=1u;}
     if(octant>=8u){top-=1;continue;}
     // A subtree deeper than the walk's stack is a fault, never a silent miss.
-    if(top>=15){atomicOr(&meshState[${W.errorFlags}],2u);return;}
+    if(top>=15){atomicOr(&meshState[${W.errorFlags}],2u);return false;}
     next[top]=octant+1u;
     top+=1;nodes[top]=at.links.x+countOneBits(mask&((1u<<octant)-1u));next[top]=0u;
   }
   if(top>=0){atomicOr(&meshState[${W.errorFlags}],2u);}
+  return false;
+}
+fn meshClaimNeighbours(leaf:u32,direction:vec3i,sizes:u32)->bool{
+  let node=svoNodeLoad(svoLeafLoad(leaf).topology.x);
+  let depth=min(node.address.z,dry.mapping.maximumDepth);
+  return meshClaimBeside(vec3i(svoDecodeMorton(node.address.x,node.address.y,depth)),depth,direction,sizes);
+}
+// The bricks across \`side\` whose extraction a finalized current brick can
+// change. A new or re-keyed brick changes which cells own the dual cells
+// around it, and a quad face is owned by either side: every brick touching
+// it. Dual marching cubes over a brick whose voxels changed in place, in the
+// slot it was extracted from, is narrower. A cell owns the dual cell at its
+// minimum corner, so the brick's values reach the dual cells of every brick
+// towards +axis, and of finer ones on any side, whose maximum faces own dual
+// cells over a coarser brick beyond. A neighbour of its size that lies below
+// it along some axis reads it only through such a maximum face vertex, which
+// needs a coarser brick diagonally beyond that neighbour. That brick is beside
+// this one across a side with no negative axis: on each axis where the side
+// steps up, the neighbour is level with this brick or above it; where the side
+// is level, level with it or below it. A coarser neighbour below never reads
+// finer cells.
+fn meshClaimAround(leaf:u32,side:vec3i){
+  if(!meshDmcEnabled()||!meshHeld(leaf).same){meshClaimNeighbours(leaf,side,MESH_BESIDE_ALL);return;}
+  if(any(side<vec3i(0))){meshClaimNeighbours(leaf,side,MESH_BESIDE_FINER);return;}
+  if(!meshClaimNeighbours(leaf,side,MESH_BESIDE_ALL)){return;}
+  for(var k=0u;k<27u;k+=1u){
+    let below=vec3i(i32(k%3u),i32((k/3u)%3u),i32(k/9u))-vec3i(1);
+    if(any(below<vec3i(0))&&all(select(below<=vec3i(0),below>=vec3i(0),side==vec3i(1)))){meshClaimNeighbours(leaf,below,MESH_BESIDE_SAME);}
+  }
 }
 
 // Once per presentation: notice what the voxelizer has finalized, start or
@@ -1141,7 +1187,7 @@ fn surfaceMeshIngest(@builtin(global_invocation_id) id:vec3u){
     let direction=item%27u;
     if(direction==13u){meshClaimDirty(leaf);continue;}
     if(!meshLeafCurrent(leaf)){continue;}
-    meshClaimNeighbours(leaf,vec3i(i32(direction%3u),i32((direction/3u)%3u),i32(direction/9u))-vec3i(1));
+    meshClaimAround(leaf,vec3i(i32(direction%3u),i32((direction/3u)%3u),i32(direction/9u))-vec3i(1));
   }
 }
 // Once per presentation, after ingestion: the batch's brick span.

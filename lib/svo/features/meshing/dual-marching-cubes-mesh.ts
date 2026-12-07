@@ -62,6 +62,20 @@ var<private> dmcSigns:u32;
 var<private> dmcIdentity:u32;
 var<private> dmcSharp:u32;
 fn dmcReset(){dmcGradientCount=0u;dmcSigns=0u;dmcIdentity=0u;dmcSharp=0u;}
+var<private> dmcVoxels:array<u32,8>;
+// Stage an octant's leaf by its fitted value alone. Most dual cells lie wholly
+// on one side of the surface and emit nothing; only one that crosses it loads
+// the fitted points, materials and normals of its eight leaves.
+fn dmcStage(c:u32,voxel:u32,size:f32,origin:vec3f){
+  dmcVoxels[c]=voxel;dmcSizes[c]=size;dmcPositions[c]=origin;
+  if(bitcast<f32>(meshDcWord(voxel,1u))<0.){dmcSigns|=1u<<c;}
+}
+fn dmcLoadStaged()->bool{
+  if(dmcSigns==0u||dmcSigns==255u){return false;}
+  dmcReset();
+  for(var c=0u;c<8u;c+=1u){dmcLoad(c,dmcVoxels[c],dmcSizes[c],dmcPositions[c]);}
+  return true;
+}
 fn dmcLoad(c:u32,voxel:u32,size:f32,origin:vec3f){
   dmcPositions[c]=meshDcPoint(voxel,origin,size);dmcValues[c]=bitcast<f32>(meshDcWord(voxel,1u));dmcSizes[c]=size;
   let material=sceneIdentityAt(voxel);
@@ -217,15 +231,15 @@ fn meshDmcExtract(base:vec3u,scale:u32,depth:u32,local:u32,n:u32,payload:u32){
       var region=bricks[select(0u,1u,upper.x)|select(0u,2u,upper.y)|select(0u,4u,upper.z)];
       if(region.voxel!=SVO_INVALID&&region.size==s){
         let at=vec3u((q+vec3i(i32(n)))%vec3i(i32(n)));
-        dmcLoad(c,region.voxel+at.x+n*at.y+n*n*at.z,s,region.origin+vec3f(at)*s);continue;
+        dmcStage(c,region.voxel+at.x+n*at.y+n*n*at.z,s,region.origin+vec3f(at)*s);continue;
       }
       // A whole absent brick leaves nothing to look up.
       if(region.voxel==SVO_INVALID&&region.size>=span){valid=false;break;}
       region=meshRegionAt(vertex+(dmcCorner(c)-vec3f(.5))*s);
       if(region.voxel==SVO_INVALID||region.size<s){valid=false;break;}
-      largest=max(largest,region.size);dmcLoad(c,region.voxel,region.size,region.origin);
+      largest=max(largest,region.size);dmcStage(c,region.voxel,region.size,region.origin);
     }
-    if(valid){
+    if(valid&&dmcLoadStaged()){
       if(largest>s){dmcEmitMixed(vertex,scale,depth,largest);}else{dmcEmit(vertex-vec3f(s),scale,depth,false);}
     }
   }
@@ -245,13 +259,13 @@ fn meshDmcExtract(base:vec3u,scale:u32,depth:u32,local:u32,n:u32,payload:u32){
     for(var c=0u;c<8u;c+=1u){
       let q=vec3i(v)+vec3i(dmcCorner(c))-vec3i(1);
       if(all(q>=vec3i(0))&&all(q<vec3i(i32(n)))){
-        let at=vec3u(q);dmcLoad(c,payload+at.x+n*at.y+n*n*at.z,s,vec3f(base)+vec3f(at)*s);continue;
+        let at=vec3u(q);dmcStage(c,payload+at.x+n*at.y+n*n*at.z,s,vec3f(base)+vec3f(at)*s);continue;
       }
       let neighbour=meshRegionAt(corner+(dmcCorner(c)-vec3f(.5))*s);
       if(neighbour.voxel==SVO_INVALID||neighbour.size<s||(neighbour.size==s&&c>owner)){valid=false;break;}
-      largest=max(largest,neighbour.size);dmcLoad(c,neighbour.voxel,neighbour.size,neighbour.origin);
+      largest=max(largest,neighbour.size);dmcStage(c,neighbour.voxel,neighbour.size,neighbour.origin);
     }
-    if(!valid){continue;}
+    if(!valid||!dmcLoadStaged()){continue;}
     dmcEmitMixed(corner,scale,depth,largest);
   }
 }
