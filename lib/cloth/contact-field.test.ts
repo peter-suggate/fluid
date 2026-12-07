@@ -1,7 +1,7 @@
 /**
  * The cloth's contact field of a sampled-volume body (contact-field.ts), CPU Float64 (the GPU twin's readback:
  * tests/cloth-contact-field-gpu.test.ts):
- * - exactness on the duck, the pole and the galleon (at its default cell factor 2): the spline's analytic gradient and Hessian against central differences of its
+ * - exactness on the duck, the pole and the galleon (its baked field, at its own 10 mm cell): the spline's analytic gradient and Hessian against central differences of its
  *   value (and of its gradient), at points straddling cell faces too, and value, gradient and Hessian continuous across
  *   the faces (C2); the contact energy (kc/2) pen^2's analytic gradient -kc pen grad d against differences of the energy,
  *   and its exact Hessian kc (grad d grad d^T - pen Hess d) against differences of that gradient, with the size of the
@@ -28,15 +28,18 @@ import { RUBBER_DUCK } from '../games/duck-net/duck';
 import { NET_POLE } from '../games/duck-net/net';
 import { GALLEON } from '../games/broadside/ship';
 import { clothBodyShape, clothStepFrames } from './coupling';
+import { registerClothContactFieldBake } from './contact-field-bake';
 import {
   buildClothContactField, clothContactField, clothContactFieldCellFactor, CLOTH_CONTACT_FIELD_RMAX_M, packClothContactFields, sampleClothContactField, type ClothContactField,
 } from './contact-field';
 
 const KC = 2.136e4, R = 0.002; // the net's contact stiffness and radius
 loadDuckNetModels();
-let galleonGeometry: SampledBodyGeometry | undefined;
-const galleon = () => galleonGeometry ??= registerSampledBodyGeometry(new SampledBodyGeometry(GALLEON.spec,
+// The galleon and its baked field (contact-field-bake.ts: declared at its own 10 mm cell; the field is never built at load).
+const galleonGeometry = registerSampledBodyGeometry(new SampledBodyGeometry(GALLEON.spec,
   decodeMeshVolume(gunzipSync(readFileSync(new URL('../../public/assets/galleons/sailing-galleon.fvx.gz', import.meta.url))), false)));
+await registerClothContactFieldBake(galleonGeometry, gunzipSync(readFileSync(new URL('../../public/assets/galleons/sailing-galleon.cloth-field.bin.gz', import.meta.url))));
+const galleon = () => galleonGeometry;
 
 function rng(seed: number) {
   return () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -59,7 +62,7 @@ const full = (h: readonly number[]) => [[h[0]!, h[3]!, h[5]!], [h[3]!, h[1]!, h[
 const frob = (m: number[][]) => Math.hypot(...m.flat());
 const quantile = (xs: number[], q: number) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(q * (s.length - 1))]!; };
 
-// The galleon at its default cell factor (2: 20 mm, past the load budget; clothContactFieldCellFactor) as well.
+// The galleon at its default cell factor (1: its own 10 mm cell, from its bake) as well.
 for (const [name, geometry] of [['duck', () => sampledBodyGeometry(RUBBER_DUCK)], ['pole', () => sampledBodyGeometry(NET_POLE)], ['galleon', galleon]] as const) {
   test(`contact field (${name}): analytic gradient and Hessian match differences, across cell faces too, and are continuous there`, t => {
     const g = geometry(), f = clothContactField(g), h = f.cell_m, e = 1e-5 * h;
@@ -152,19 +155,19 @@ test('contact field: |grad d| is one in the contact band (the fluid grid read 0.
     t.diagnostic(`${name} (cell ${(1e3 * f.cell_m).toFixed(1)} mm, factor ${factor}, ${(f.coefficients.byteLength / 1e6).toFixed(2)} MB, ${(f.build.ms / 1e3).toFixed(2)} s): |grad d| over d in [0, r) p1/p10/p50/p90/p99 `
       + `new ${q(now)} (${resolved.length} of ${now.length} off a quarter cell of the medial axis: ${q(resolved)}) old ${q(old)}; |field - distance| at its zeros ${zeroErr.toFixed(3)} cells`);
     assert.ok(quantile(resolved, 0.1) > 0.9 && quantile(now, 0.5) > 0.97 && quantile(now, 0.5) < 1.03 && quantile(now, 0.9) < 1.06, `${name}: new |grad d| ${q(now)}, resolved ${q(resolved)}`);
-    // Over every band point: at the asset's own cell p10 > 0.9; the galleon's 20 mm cell (factor 2) rounds the kinks of
-    // the gaps and creases finer than it (0.88 over 3000 points; 0.97 at factor 1 at 3.5 s load).
-    assert.ok(quantile(now, 0.1) > (factor === 1 ? 0.9 : 0.8), `${name}: new |grad d| p10 over all band points ${q(now)}`);
+    // Over every band point, at the asset's own cell (the galleon's baked 10 mm included).
+    assert.equal(factor, 1, `${name}: the asset's own cell`);
+    assert.ok(quantile(now, 0.1) > 0.9, `${name}: new |grad d| p10 over all band points ${q(now)}`);
     assert.ok(quantile(old, 0.5) < 0.9, `${name}: the fluid grid's |grad d| is below one (${q(old)}): the reason for the field`);
     assert.ok(zeroErr < 0.5, `${name}: zero set ${zeroErr} cells off`);
   }
 });
 
-test('contact field: the load budget sets the cell factor: 1 for the duck and the pole, 2 for the galleon (under a second)', () => {
+test('contact field: the cell factor is the asset\'s own for the duck and the pole (load budget) and the galleon (its bake)', () => {
   assert.equal(clothContactFieldCellFactor(sampledBodyGeometry(RUBBER_DUCK)), 1);
   assert.equal(clothContactFieldCellFactor(sampledBodyGeometry(NET_POLE)), 1);
-  assert.equal(clothContactFieldCellFactor(galleon()), 2);
-  assert.equal(clothContactField(galleon()).cell_m, 2 * galleon().assetBricks.cell * GALLEON.spec.scale);
+  assert.equal(clothContactFieldCellFactor(galleon()), 1);
+  assert.equal(clothContactField(galleon()).cell_m, galleon().assetBricks.cell * GALLEON.spec.scale);
 });
 
 const identity = { x: 0, y: 0, z: 0, w: 1 }, zero = { x: 0, y: 0, z: 0 };

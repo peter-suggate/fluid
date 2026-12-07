@@ -53,6 +53,7 @@ import { usePerformanceInstrumentationStore } from '../core/stores/performance-i
 import { fluidStepResult, type FluidStepRequest, type FluidStepResult } from '../interaction/runtime/physics';
 import type { FluidExchange } from '../interaction/contracts';
 import { addClothReactions, clothCoupled, clothCouplingTerms, clothSampledSlots, clothStepFrames, type ClothCouplingTerms } from './coupling';
+import { ensureClothContactFieldBakes } from './contact-field-bake';
 import { ClothFluidSampler, clothFluidSource } from './fluid-sample';
 import type { ClothFrameReaction } from './gpu-solver';
 import { CLOTH_BATCH_SLOTS, ClothBatch, ClothBatchMismatchError, type ClothBatchSlot } from './batch';
@@ -447,8 +448,12 @@ export class ClothSystem {
     if (!data) throw new Error(`Cloth document '${document.id}' has an unsupported geometry kind`);
     const newton = execution.newton;
     const hooks = contact.stepHooks;
+    const sampledSlots = terms ? clothSampledSlots(this.scene, terms.bodies) : [];
     let solver: ClothGPUSolver;
     try {
+      // The contacted bodies' baked contact fields load before the document attaches (contact-field-bake.ts): until
+      // then the document waits (pending), never runs without its contact.
+      if (sampledSlots.length) await ensureClothContactFieldBakes(sampledSlots);
       solver = await ClothGPUSolver.create(this.device, model, {
         origin_m: origin, dt_s: CLOTH_SCENE_STEP_S, gravity_m_s2: gravity,
         lazyLineSearch: this.options.lazyLineSearch ?? (execution.lazyLineSearch ? 1 : undefined), integrator: settings.integrator ?? 'bdf2', newton, multigrid: this.options.multigrid ?? execution.multigrid, multigridAggregateSize: this.options.multigridAggregateSize, multigridFusedRows: this.options.multigridFusedRows,
@@ -461,7 +466,7 @@ export class ClothSystem {
         hooks: { afterFrame: hooks.afterFrame, filter: hooks.filter, afterNewtonStep: hooks.afterNewtonStep, beforeFinish: hooks.beforeFinish, stepEnd: hooks.stepEnd },
         ...(this.options.contactLinearizationAB ? { contactLinearizationAB: this.options.contactLinearizationAB } : {}),
         // The world's bodies meet the cloth at the scene contact's radius and stiffness.
-        ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r, sampledSlots: clothSampledSlots(this.scene, terms.bodies) } } : {}),
+        ...(terms ? { external: { kc_N_m: clothContactStiffness(document).kc_N_m, radius_m: r, sampledSlots } } : {}),
         ...(slot ? { batch: slot } : {}),
       });
       if (terms) solver.setExternalVertices(terms.vertices);

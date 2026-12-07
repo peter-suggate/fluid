@@ -1,0 +1,11 @@
+[
+  {
+    "asset": "sailing-galleon",
+    "scale": 0.1,
+    "shell_m": 0.15,
+    "rMax_m": 0.002,
+    "cellFactor": 1,
+    "url": "/assets/galleons/sailing-galleon.cloth-field.bin.gz",
+    "sha256": "e97ae62652ed3b85f7143982909da727fbcc5d0d12301284d87b37d2f16548f7"
+  }
+]

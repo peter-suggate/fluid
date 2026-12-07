@@ -14,7 +14,12 @@
  *   fluid's grid samples it: SampledBodyGeometry.distance, the same function, at the asset's own lattice.
  * - The fine cell is the asset's cell times the body's scale (times `cellFactor`): the lattice the asset's nodes
  *   already sit on, so nothing finer than the authored surface is invented. The factor is 1 (the asset's own
- *   resolution) unless the body is over the load budget (clothContactFieldCellFactor): the galleon builds at 2.
+ *   resolution) unless the body is over the load budget (clothContactFieldCellFactor) and has no baked field.
+ * - Baked fields (contact-field-bake.ts, declared in contact-field-bakes.json): a body too large to build at load
+ *   ships this build's output as a derived file beside its voxel bake (the galleon, at the asset's own 10 mm cell),
+ *   written by tools/cloth/bake-contact-field.mts and checked at load against the hash of everything the build reads
+ *   (ensureClothContactFieldBakes; a cloth document waits to attach until it has loaded). A declared field that has
+ *   not loaded, or a stale or unknown bake, fails explicitly: it is never built at load instead.
  * - The collision distance and its gradient come from one lookup (SampledBodyGeometry.distanceGradient, `distance`
  *   bit for bit), so the projections take its exact piecewise-trilinear gradient.
  * - Node values are Euclidean distances to that zero set, signed by the collision distance's own sign: nodes of the
@@ -42,6 +47,10 @@
  */
 import { SampledBodyGeometry, sampledBodySlots } from '../core/sampled-body';
 import type { Vec3 } from '../core/model';
+import bakeDeclarations from './contact-field-bakes.json';
+
+/** The build's version: bump it with any change to buildClothContactField's output, so every bake goes stale. */
+export const CLOTH_CONTACT_FIELD_BUILD_VERSION = 1;
 
 /** The largest cloth contact radius the fields serve (the net's 2 mm; the sails take 1 mm). */
 export const CLOTH_CONTACT_FIELD_RMAX_M = 0.002;
@@ -85,14 +94,31 @@ type V3 = [number, number, number];
 
 /**
  * The load budget: asset bricks (the authored surface's area, in 8-cell bricks) per field, at the field's cell. The
- * build's work is proportional to the surface's nodes (asset bricks / cellFactor^2): a body over the budget takes the
- * smallest cell factor that brings it under, so no field costs much more than about 0.8 s to build at load on the main
- * thread. The duck (282) and the pole (232) build at the asset's own cell; the galleon (9058, a 10 mm cell against the
- * fluid's 22 mm envelope grid) builds at 20 mm.
+ * build's work is proportional to the surface's nodes (asset bricks / cellFactor^2): a body over the budget without a
+ * bake takes the smallest cell factor that brings it under, so no field costs much more than about 0.8 s to build at
+ * load. The duck (282) and the pole (232) build at the asset's own cell; the galleon (9058) is baked at its own 10 mm
+ * cell (3.5 s to build; contact-field-bakes.json).
  */
 export const CLOTH_CONTACT_FIELD_ASSET_BRICKS = 2560;
-/** The default cell factor of a geometry's field: the smallest that keeps it within CLOTH_CONTACT_FIELD_ASSET_BRICKS. */
+/** A body's baked field (contact-field-bake.ts): the voxel asset at one scale and shell, its options and its file. */
+export interface ClothContactFieldBakeDeclaration {
+  readonly asset: string; readonly scale: number; readonly shell_m: number;
+  readonly rMax_m: number; readonly cellFactor: number;
+  /** The bake's URL (beside the asset's voxel bake) and the SHA-256 of its uncompressed bytes. */
+  readonly url: string; readonly sha256: string;
+}
+export const CLOTH_CONTACT_FIELD_BAKES: readonly ClothContactFieldBakeDeclaration[] = bakeDeclarations;
+/** The geometry's declared bake, if any (by asset, scale and shell: the spec the field is derived from). */
+export function clothContactFieldBake(geometry: SampledBodyGeometry): ClothContactFieldBakeDeclaration | undefined {
+  const s = geometry.spec;
+  return CLOTH_CONTACT_FIELD_BAKES.find(b => b.asset === s.asset && b.scale === s.scale && b.shell_m === s.shell_m);
+}
+
+/** The default cell factor of a geometry's field: its bake's, else the smallest that keeps it within
+ * CLOTH_CONTACT_FIELD_ASSET_BRICKS. */
 export function clothContactFieldCellFactor(geometry: SampledBodyGeometry): number {
+  const bake = clothContactFieldBake(geometry);
+  if (bake) return bake.cellFactor;
   let bricks = 0;
   for (const b of geometry.assetBricks.index) if (b >= 0) bricks++;
   return Math.max(1, Math.ceil(Math.sqrt(bricks / CLOTH_CONTACT_FIELD_ASSET_BRICKS)));
@@ -353,15 +379,43 @@ function describe(x: unknown): string {
 }
 
 const cache = new WeakMap<SampledBodyGeometry, Map<string, ClothContactField>>();
-/** The geometry's field (built once per geometry and options; geometry is immutable once registered). */
+const cacheKey = (geometry: SampledBodyGeometry, options: ClothContactFieldOptions) =>
+  JSON.stringify([options.rMax_m ?? CLOTH_CONTACT_FIELD_RMAX_M, options.cellFactor ?? clothContactFieldCellFactor(geometry)]);
+/** Whether `options` name the geometry's declared bake (its rMax and cell factor). */
+function bakedOptions(geometry: SampledBodyGeometry, options: ClothContactFieldOptions): ClothContactFieldBakeDeclaration | undefined {
+  const bake = clothContactFieldBake(geometry);
+  return bake && cacheKey(geometry, options) === JSON.stringify([bake.rMax_m, bake.cellFactor]) ? bake : undefined;
+}
+/**
+ * The geometry's field (built once per geometry and options; geometry is immutable once registered). A field the
+ * geometry's bake declares comes only from that bake (ensureClothContactFieldBakes): asked for before it has loaded,
+ * it fails rather than build for seconds at load.
+ */
 export function clothContactField(geometry: SampledBodyGeometry, options: ClothContactFieldOptions = {}): ClothContactField {
   if (!(geometry instanceof SampledBodyGeometry)) throw new Error(`Cloth contact field: unsupported body kind ${describe(geometry)}; only sampled-volume geometry derives one`);
-  const key = JSON.stringify([options.rMax_m ?? CLOTH_CONTACT_FIELD_RMAX_M, options.cellFactor ?? clothContactFieldCellFactor(geometry)]);
+  const key = cacheKey(geometry, options);
   let byKey = cache.get(geometry);
   if (!byKey) cache.set(geometry, byKey = new Map());
   let field = byKey.get(key);
-  if (!field) byKey.set(key, field = buildClothContactField(geometry, options));
+  if (!field) {
+    const bake = bakedOptions(geometry, options);
+    if (bake) throw new Error(`Cloth contact field ${geometry.spec.asset}: its baked field (${bake.url}) has not loaded (ensureClothContactFieldBakes)`);
+    byKey.set(key, field = buildClothContactField(geometry, options));
+  }
   return field;
+}
+/** Whether the geometry's field for `options` is ready without a build (cached, or its bake loaded). */
+export function clothContactFieldLoaded(geometry: SampledBodyGeometry, options: ClothContactFieldOptions = {}): boolean {
+  return !!cache.get(geometry)?.get(cacheKey(geometry, options));
+}
+/** Install a verified baked field as the geometry's field for its declared options (contact-field-bake.ts only). */
+export function installClothContactFieldBake(geometry: SampledBodyGeometry, field: ClothContactField): void {
+  const bake = clothContactFieldBake(geometry);
+  if (!bake) throw new Error(`Cloth contact field ${geometry.spec.asset}: no bake is declared for this body`);
+  const options = { rMax_m: bake.rMax_m, cellFactor: bake.cellFactor };
+  let byKey = cache.get(geometry);
+  if (!byKey) cache.set(geometry, byKey = new Map());
+  byKey.set(cacheKey(geometry, options), field);
 }
 
 /**
