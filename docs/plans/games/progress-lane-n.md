@@ -346,11 +346,39 @@ The recovery workspace is `~/code/me/fluid-lane-n/`, outside scratch.
   `node --import tsx tools/cloth/bake-contact-field.mts`.
 - Checks: unit 2905, 0 fail. GPU 25/25 (cloth-batch-gpu, cloth-contact-field-gpu, cloth-external, broadside).
 
+**OGC step margin (k t^2): re-implemented on HEAD, not landable, parked.**
+- It was rebuilt from the agent transcript in the ruled k t^2 form. The rule: a cloth pair out of range (d >= r)
+  within the step's reach B = sum |w_i| b_i (b_i from the round's cap and anchor) gets the model-only block
+  k t^2 n n^T, with t = (B - dr) / B. The energy, gradient, filter and bound are unchanged. It reaches every Hessian
+  consumer: the preconditioner diagonal, Hv and its cache, the compiled linearization and the multigrid diagonal.
+  The trial projection's H_vv metric keeps the energy's block.
+- Its unit case passes: two sheets, one pair entering contact on tick 3. With the margin, tick 3's first line search
+  accepts alpha 0.5. With it compiled out, the first alpha is 1/128 (the last trial).
+- **It fails the gate set.** The 16^2 rotating-sphere ladder fails in both metrics. The cloth reaches 0.11 mm
+  (tick 43) and 0.14 mm (tick 45, H_vv) into the true sphere. On HEAD it stays 0.18 / 0.22 mm clear. The same tree
+  with the margin compiled out (`false &&`) gives HEAD's exact figures. So the margin's changed Newton path causes
+  it, not codegen. The filter certifies against the samples and hull, not the analytic surface, and the true-surface
+  clearance on HEAD is already only about 0.2 mm, against r = 1 mm.
+- Every other gate result is the same as before: 142 pass, 20 todo, plus the pre-existing ladder 2 failure.
+- **It buys nothing at the game's caps.** The net runs 4 Newton iterations a step. Stalls per 1000 steps
+  (`tools/cloth/stall-count.sh`, 1000 steps):
+
+  | Build | Runs | Stalls per 1000 steps |
+  | --- | ---: | --- |
+  | Margin on | 2 | 2 and 2 |
+  | Margin compiled out | 2 | 4 and 1 |
+  | Record-only build (what landed) | 1 | 6 |
+
+  That is run-to-run noise. The margin was diagnosed at 30 iterations a step, where it mattered.
+- Parked: the full patch is `~/code/me/fluid-lane-n/ogc-margin-kt2.patch` (561 lines, with the unit test). What
+  landed is the per-step line-search record and the stall counter (9a984bac7).
+
 **Repo tools added:**
 - `tools/gpu/memory-census.ts`
 - `tools/cloth/gate-set.sh`
 - `tools/cloth/held-conflict-sweep.mts`
 - `tools/cloth/bake-contact-field.mts`
+- `tools/cloth/stall-count.sh` (9a984bac7)
 
 ## Broadside GPU memory with the sails (2026-12-07)
 
