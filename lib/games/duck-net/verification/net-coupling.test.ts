@@ -39,10 +39,18 @@ const NET_X = 0.15, CARRY_Y = 0.65, DIP_Y = 0.31, L = 0.45, W = 0.5, SPREAD = 0.
  * From NET_X - 0.5 it reached only the trough's hem by then, and the lifting hem flung it out past a pole.
  */
 const DUCK_X = Number(process.env.DUCK_NET_PROBE_DUCK_X ?? NET_X - 0.35);
+/**
+ * The played carry (the carry gate, and DUCK_NET_PROBE_CARRY=dz for diagnosis): the net is played instead of
+ * autopiloted, as the game's player does: possessed, aimed with the pointer and dipped with the dip action from 0.5 s
+ * to `lift_s`, held lifted for 0.8 s, then carried dz across its poles (along z, toward one bank). The autopilot's own
+ * carry runs along x, out of the trough's open ends. DUCK_NET_PROBE_LIFT=s sets `lift_s` (default 2, the autopilot's).
+ */
+type Carry = { dz: number; lift_s: number };
+const ENV_CARRY: Carry | undefined = process.env.DUCK_NET_PROBE_CARRY ? { dz: Number(process.env.DUCK_NET_PROBE_CARRY), lift_s: Number(process.env.DUCK_NET_PROBE_LIFT ?? 2) } : undefined;
 /** The rubber duck's mass: duck.duck's density (160 kg/m^3) over the model's enclosed volume (about 25 g). */
 const duckMass_kg = () => { loadDuckNetModels(); return sampledBodyGeometry(RUBBER_DUCK).massProperties(160).mass_kg; };
 
-export function createNetProbeScene(withNet = true): SceneDescription {
+export function createNetProbeScene(withNet = true, played = false): SceneDescription {
   const scene = createEmptyScene({ sceneId: 'duck-net-probe', extents_m: { x: 1.6, y: 0.8, z: 0.8 }, finestCellSize_m: 0.05 });
   scene.scenery = undefined; scene.systems = { ...scene.systems, fluid: true };
   scene.container.fillFraction = 0.5; scene.fluid.initialCondition = 'tank-fill'; scene.fluid.surfaceTension_N_m = 0;
@@ -56,7 +64,7 @@ export function createNetProbeScene(withNet = true): SceneDescription {
       gameEntity(poleKind, 'pole-left', { x: NET_X, y: CARRY_Y, z: -W / 2 }, { length: L }),
       gameEntity(poleKind, 'pole-right', { x: NET_X, y: CARRY_Y, z: W / 2 }, { length: L }),
       gameEntity(netKind, 'net', { x: NET_X, y: CARRY_Y + 0.1, z: 0 }, { spread: SPREAD, waterY: 0.4, carryY: CARRY_Y, dipY: DIP_Y,
-        autopilot: true, autopilotPeriod: 4, catchX: NET_X, catchZ: 0, homeX: NET_X - 0.25, homeZ: 0 }));
+        autopilot: !played, autopilotPeriod: 4, catchX: NET_X, catchZ: 0, homeX: NET_X - 0.25, homeZ: 0 }));
     scene.cloth = [netClothDocument({ centre_m: [NET_X, CARRY_Y, 0], length_m: L, width_m: W, columns: 14, rows: 12, left: 'interactive:pole-left', right: 'interactive:pole-right' })];
   }
   scene.interaction = { schemaVersion: 1, connections: [], entities };
@@ -68,7 +76,7 @@ test('the probe scenes validate', () => {
 });
 
 
-async function run(withNet: boolean) {
+async function run(withNet: boolean, carry: Carry | undefined = ENV_CARRY, steps = STEPS) {
   loadDuckNetModels();
   const { withUniformDevice } = await import('../../../../tests/helpers/uniform-geometric');
   const { getMethod } = await import('../../../core/method-registry');
@@ -78,7 +86,7 @@ async function run(withNet: boolean) {
   const { composeSceneCloth } = await import('../../../cloth/system');
   const { fluidExecutionDeviceFeatures } = await import('../../../core/gpu-startup');
   await import('../../../methods/index');
-  const method = getMethod('uniform-narrow-band-flip'), scene = createNetProbeScene(withNet), derived = interactionScene(scene);
+  const method = getMethod('uniform-narrow-band-flip'), scene = createNetProbeScene(withNet, !!carry), derived = interactionScene(scene);
   const values = resolveMethodValues(method, 'balanced', { ...method.appDefaults, engine: 'brick', timeStep: 'scene', rigidCoupling: 'on' });
   const out = { frame_ms: [] as number[], duck: [] as { x: number; y: number; z: number }[], duckPose: undefined as { p: { x: number; y: number; z: number }; q: { w: number; x: number; y: number; z: number } } | undefined, poles: [] as { x: number; y: number; z: number }[][],
     duckFluid_N_s: [] as number[], dipped: undefined as { net: Float64Array; fluid: Float32Array } | undefined, net: undefined as Float64Array | undefined, failure: undefined as string | undefined };
@@ -93,6 +101,7 @@ async function run(withNet: boolean) {
     // DUCK_NET_PROBE_REACT=a-b: from step a to b, the duck's state and the impulses on it each step, the fluid's and
     // the cloth's apart (the composed exchange less the fluid's own).
     const [reactA, reactB] = (process.env.DUCK_NET_PROBE_REACT ?? '').split('-').map(Number);
+    const [traceA, traceB] = process.env.DUCK_NET_PROBE_TRACE ? process.env.DUCK_NET_PROBE_TRACE.split('-').map(Number) : [];
     type Step = Awaited<ReturnType<NonNullable<typeof base.advanceExternalRigidStep>>>;
     let fluidOut: Step | undefined, allOut: Step | undefined;
     if (withNet) {
@@ -104,7 +113,17 @@ async function run(withNet: boolean) {
     const read = async () => { await solver.readClothPose!(); return Float64Array.from(solver.clothSurfaces!.find(s => s.documentId === 'net')!.positions_m); };
     try {
       await host.ready;
-      for (let k = 0; k < STEPS; k++) {
+      let seq = 0, dipping = false;
+      const send = (command: unknown) => { const v = host.getView(); return host.dispatch({ id: `probe:${++seq}`, generation: v.generation, documentRevision: v.documentRevision, command } as never); };
+      for (let k = 0; k < steps; k++) {
+        if (withNet && carry) {
+          // The played net: the pointer's aim on the water, the dip held over 0.5 to 2 s.
+          const net = scene.interaction!.entities.find(e => e.id === 'net')!, behaviorId = net.behaviors![0]!.id, s = k / 60;
+          if (k === 0) await send({ kind: 'possess', entityId: 'net' });
+          const z = s >= carry.lift_s + 0.8 ? carry.dz : 0, y = 0.4, dip = s >= 0.5 && s < carry.lift_s;
+          await send({ kind: 'pointer', pointer: { origin_m: { x: NET_X, y: y + 1, z }, direction: { x: 0, y: -1, z: 0 }, hit: { point_m: { x: NET_X, y, z }, normal: { x: 0, y: 1, z: 0 }, distance_m: 1 } } });
+          if (dip !== dipping) { dipping = dip; await send({ kind: 'action', action: { entityId: 'net', behaviorId, actionId: 'dip', value: dip, edge: dip ? 'pressed' : 'released', sequence: ++seq } }); }
+        }
         const t = performance.now();
         await host.advance(1 / 60);
         out.frame_ms.push(performance.now() - t);
@@ -132,6 +151,38 @@ async function run(withNet: boolean) {
             stalls.steps++; stalls.iterations += r[1]!;
             if (r[0]! > 0) { stalls.stalled += r[0]!; stalls.stalledSteps++; stalls.at.push(k); }
           }
+        }
+        // DUCK_NET_PROBE_TRACE=a-b: from step a to b, the duck against the cloth (diagnosis): its pose and speed, the
+        // poles' height, the cloth's least signed distance to the duck's surface (its model's, in its own axes) and how
+        // many vertices are inside it, the cloth's lowest point within the duck's footprint, and the water's impulse.
+        if (withNet && traceA !== undefined && k >= traceA && k <= (traceB ?? traceA)) {
+          const x = await read(), b = bodies.find(o => o.entityId === 'duck-1')!, p = b.transform.position_m, q = b.transform.orientation;
+          const model = sampledBodyGeometry(RUBBER_DUCK);
+          let least = Infinity, inside = 0, under = Infinity, near = 0;
+          for (let v = 0; v < x.length / 3; v++) {
+            const d = [x[3 * v]! - p.x, x[3 * v + 1]! - p.y, x[3 * v + 2]! - p.z];
+            const u = [-q.x, -q.y, -q.z], c1 = [u[1]! * d[2]! - u[2]! * d[1]!, u[2]! * d[0]! - u[0]! * d[2]!, u[0]! * d[1]! - u[1]! * d[0]!];
+            const c2 = [u[1]! * c1[2]! - u[2]! * c1[1]!, u[2]! * c1[0]! - u[0]! * c1[2]!, u[0]! * c1[1]! - u[1]! * c1[0]!];
+            const l = d.map((di, i) => di + 2 * q.w * c1[i]! + 2 * c2[i]!);
+            const sd = model.fluidDistance({ x: l[0]!, y: l[1]!, z: l[2]! });
+            least = Math.min(least, sd); if (sd < 0) inside++; if (sd < 0.01) near++;
+            if (Math.hypot(d[0]!, d[2]!) < 0.04) under = Math.min(under, x[3 * v + 1]!);
+          }
+          // The faces against the duck: the least signed distance over each triangle's points on a 6 x 6 barycentric
+          // lattice (body contact is a penalty on the vertices alone; a face between them can still cut the duck).
+          const tri = (scene.cloth![0]!.geometry as { data: { triangles: ArrayLike<number> } }).data.triangles;
+          let faceLeast = Infinity;
+          const sdAt = (w: number[]) => {
+            const d = [0, 1, 2].map(i => w[0]! * x[3 * tri[faceIndex * 3]! + i]! + w[1]! * x[3 * tri[faceIndex * 3 + 1]! + i]! + w[2]! * x[3 * tri[faceIndex * 3 + 2]! + i]! - [p.x, p.y, p.z][i]!);
+            const u = [-q.x, -q.y, -q.z], c1 = [u[1]! * d[2]! - u[2]! * d[1]!, u[2]! * d[0]! - u[0]! * d[2]!, u[0]! * d[1]! - u[1]! * d[0]!];
+            const c2 = [u[1]! * c1[2]! - u[2]! * c1[1]!, u[2]! * c1[0]! - u[0]! * c1[2]!, u[0]! * c1[1]! - u[1]! * c1[0]!];
+            return model.fluidDistance({ x: d[0]! + 2 * q.w * c1[0]! + 2 * c2[0]!, y: d[1]! + 2 * q.w * c1[1]! + 2 * c2[1]!, z: d[2]! + 2 * q.w * c1[2]! + 2 * c2[2]! });
+          };
+          let faceIndex = 0;
+          for (; faceIndex < tri.length / 3; faceIndex++) for (let i = 0; i <= 6; i++) for (let j = 0; i + j <= 6; j++) faceLeast = Math.min(faceLeast, sdAt([i / 6, j / 6, 1 - (i + j) / 6]));
+          const v = b.linearVelocity_m_s, ps = [bodies.find(o => o.entityId === 'pole-left')!, bodies.find(o => o.entityId === 'pole-right')!].map(o => o.transform.position_m);
+          console.log('trace', k, JSON.stringify({ p: [p.x, p.y, p.z].map(c => +c.toFixed(3)), v: +Math.hypot(v.x, v.y, v.z).toFixed(3), poles: ps.map(o => [+o.x.toFixed(3), +o.y.toFixed(3), +o.z.toFixed(3)]),
+            least: +least.toFixed(4), faceLeast: +faceLeast.toFixed(4), inside, near, under: +under.toFixed(3), bottom: +(p.y + model.bounds.min.y).toFixed(3), fluid: +(out.duckFluid_N_s.at(-1) ?? 0).toFixed(5) }));
         }
         if (solver.info.simulationFailure) { out.failure = solver.info.simulationFailure.message; break; }
         const sample = timing ? solver.info.clothPerformance : undefined;
@@ -162,7 +213,7 @@ const median = (a: number[]) => { const s = [...a].sort((x, y) => x - y); return
 
 test('the net billows in the current, scoops a floating duck out of the water, and its poles carry it', GPU, async () => {
   // DUCK_NET_PROBE_ONLY=net: the netted run alone (diagnosis; the lift check then compares the duck with itself).
-  const netted = await run(true), plain = process.env.DUCK_NET_PROBE_ONLY === "net" ? netted : await run(false);
+  const netted = await run(true), plain = process.env.DUCK_NET_PROBE_ONLY === "net" ? netted : await run(false, undefined);
   assert.equal(netted.failure, undefined);
   const d = netted.dipped!, N = d.net.length / 3;
   let wet = 0, wetX = 0, speed = 0;
@@ -205,4 +256,36 @@ test('the net billows in the current, scoops a floating duck out of the water, a
     const depth = -duckModel.fluidDistance({ x: l[0]!, y: l[1]!, z: l[2]! });
     assert.ok(depth < 0.005, `vertex ${v} outside the duck (inside by ${depth.toFixed(4)} m)`);
   }
+});
+
+/**
+ * The carry gate: a duck caught mid-trough stays in the net when the player carries it sideways at play speed. The net
+ * is held dipped to 2.5 s, so the current brings the duck to the trough's middle before the lift (lifted at 2 s it lies
+ * 4 cm inside the upstream open end, and frictionless contact lets it slide out along the trough when carried), then
+ * carried 0.2 m toward a bank, as the game's player carries a catch to the basket. Regression for the vertex-only body
+ * contact, where the trough's faces cut into the duck between vertices and the sideways carry pushed it through the
+ * netting in about three steps (external-wgsl.ts, the face points).
+ */
+// TODO until the duck's body contact has friction: frictionless, the catch keeps the current's drift along the trough
+// (about 0.2 m/s) and slides 0.5 m out of its open end during the carry (it no longer passes through the netting).
+test('a duck caught mid-trough stays in the net when carried sideways at play speed', { ...GPU, todo: 'body contact is frictionless: the catch slides out of the trough\'s open end (lane N, 2026-12-07)' }, async () => {
+  const carry = { dz: 0.2, lift_s: 2.5 }, steps = Math.round((carry.lift_s + 0.8 + 1.8) * 60);
+  const out = await run(true, carry, steps);
+  assert.equal(out.failure, undefined);
+  const lifted = Math.round((carry.lift_s + 0.8) * 60), centre = (k: number) => {
+    const [a, b] = out.poles[k]!; return { x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2, z: (a!.z + b!.z) / 2 };
+  };
+  const atLift = centre(lifted), end = centre(steps - 1), duckLift = out.duck[lifted]!, duck = out.duck.at(-1)!;
+  const poleSpeed = Math.max(...out.poles.slice(lifted).map((_, i, a) => i ? Math.hypot(centre(lifted + i).x - centre(lifted + i - 1).x, centre(lifted + i).z - centre(lifted + i - 1).z) * 60 : 0));
+  console.log('carry', JSON.stringify({ duckLift, atLift, duck, end, poleSpeed: +poleSpeed.toFixed(3) }));
+  // The catch lies mid-trough and the poles carried it the full distance, at play speed.
+  assert.ok(out.duck[lifted]!.y > 0.45, `the duck is caught at the carry (y ${duckLift.y.toFixed(3)})`);
+  assert.ok(Math.abs(duckLift.x - atLift.x) < L / 4, `the catch lies mid-trough (${(duckLift.x - atLift.x).toFixed(3)} m from the middle)`);
+  assert.ok(end.z - atLift.z > 0.9 * carry.dz, `the poles carried it (${(end.z - atLift.z).toFixed(3)} m)`);
+  assert.ok(poleSpeed > 1, `at play speed (the poles up to ${poleSpeed.toFixed(2)} m/s)`);
+  // And it is still in the net: between the poles, out of the water.
+  const [a, b] = out.poles.at(-1)!, span = Math.abs(b!.z - a!.z);
+  assert.ok(Math.abs(duck.z - end.z) < span / 2 && Math.abs(duck.x - end.x) < L / 2, `the duck ends between the poles (duck ${duck.x.toFixed(3)}, ${duck.z.toFixed(3)}; poles' centre ${end.x.toFixed(3)}, ${end.z.toFixed(3)})`);
+  const weight_N_s = duckMass_kg() * 9.80665 / 60, wetLast = Math.max(...out.duckFluid_N_s.slice(-15));
+  assert.ok(wetLast < 0.05 * weight_N_s, `the carried duck is out of the water (fluid impulse up to ${wetLast.toFixed(5)} N s a step, weight ${weight_N_s.toFixed(5)})`);
 });

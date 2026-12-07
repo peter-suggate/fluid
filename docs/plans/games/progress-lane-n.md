@@ -701,6 +701,55 @@ Split (xctrace `n-duck3-391e`, 300 ticks, period p50 33.82, GPU busy a frame p50
   - Next: a close probe of lift and carry (duck depth against the cloth, contact pairs, any penetration).
 - 0 ducks landed so far.
 
+**Carry loss: a contact defect, fixed in the solver (2026-12-07).**
+- Probe: `net-coupling.test.ts` with the net played as the game plays it (`DUCK_NET_PROBE_CARRY=dz`, possessed,
+  pointer, dip action), traced with `DUCK_NET_PROBE_TRACE=a-b`. The trace's `faceLeast` is new: the least signed
+  distance over each triangle's 6 x 6 barycentric lattice, not only the vertices.
+- Cause: body contact (the external terms: ducks, poles' shapes) was a penalty on the cloth's vertices alone. The
+  probe net's cells are 3.8 x 4.1 cm (5.6 cm diagonal) around a duck whose bottom radius is about 3.25 cm, so
+  the faces cut 1-2 cm into the duck between vertices while every vertex sat outside it. Carried sideways, the
+  netting crossed the duck in about three steps (`faceLeast` -0.02 to +0.033 m) and dropped it back in the water.
+- Fix (`external-wgsl.ts`, `gpu-newton-wgsl.ts`, `gpu-solver.ts`): each face adds seven contact points (two on each
+  edge at thirds, and the centroid; edge points weighted 1/2, shared by the two faces). The vertex point and its faces'
+  points each carry kc / 9 (`CLOTH_EXT_POINTS_PER_VERTEX`), so the areal stiffness is the document's. Corner 0 owns a
+  face's energy, its body sums (Schur blocks) and its reaction; every corner gathers its share of g and H. The trial
+  energy (`nwTrial`) and the assembly's off-diagonal blocks include the face points, and contact onset counts them.
+  - At the full kc on every point the rest penetration fell toward 0.06 um. The sheet-on-box onset then flickered
+    every other step (BDF2 restart each time) and two external tests failed (the box carried 0.206 of 0.177 N). The
+    flicker is already at HEAD (reaction 1.004 / 1.04 alternating). It grows as the rest penetration nears f32 ulps.
+- Result: the trace's `faceLeast` stays at -1.8 mm or more, and the duck rides the carry.
+- Regression (`cloth-external.test.ts`): a 2 cm ball pushed between the vertices of a 6 cm cell sheet.
+  - HEAD: passes through, faces 16.7 mm inside the ball.
+  - Fixed: lifts the sheet, faces at most 1.24 mm inside.
+- What's left is frictionless contact, not penetration:
+  - A duck caught mid-trough keeps the current's drift along the trough, about 0.2 m/s. On frictionless netting it
+    slides out of an open end during the carry: 0.5 m in 1.8 s with dz 0.2 m.
+  - The played-carry gate, "a duck caught mid-trough stays in the net when carried sideways at play speed" (lift at
+    2.5 s, carry 0.2 m), is a TODO until the body contact has friction. Scene solids already have IPC lagged friction.
+  - Asked the coordinator: friction in the body contact (recommended) or closed trough ends.
+- The billows dryness failure is a different cause: the autopilot's carry runs along x, out of the trough's open ends.
+- A Level 3 hunt round with the fix (n-hunt4) caught nothing: the scoop pushed each duck ahead, as in the pre-fix
+  round n-hunt3. So it didn't test the carry. The scoop's catch varies from round to round (n-hunt2 caught).
+
+**The chunk rebalance is moot.**
+- In an interactive scene the cloth step is one command buffer: the coupling step calls `encodeFrame(..., chunked
+  false)`. In the n-duck3-391e capture it encodes 11.5-13.5 ms into the frame and starts on the GPU at 17.3, behind
+  the render's command buffers.
+- The 1.65 ms of idle sits in front of the render frame's command buffers, not between cloth chunks (`frameseq.mts`,
+  `gapctx.mts`):
+  - after the water isosurface extract, the next command buffer (an empty blit) is encoded 0.4-0.7 ms after the GPU
+    goes idle;
+  - then the render's first buffer.
+- That's the host loop's CPU latency from the end of the step to the render (lane G / the host). Nothing in the cloth
+  encode can fill it.
+- Cost of the face points: the net probe's cloth span went from 10.36 to 12.91 ms (+2.6 ms; assemble +0.79, PCG
+  +0.79, other +0.59). These are single runs in timing mode with pass timestamps, which distort, and an unchanged
+  stage moved 0.5 ms between runs.
+  - Most of the probe's sampled steps have no duck contact, so this is the larger kernels' fixed overhead.
+  - Two exact reductions moved nothing measurable, so they're not landed: a face cull by the shape's distance at the
+    centroid, and a 15-float coupling block in pcgSolve's register cache.
+  - Next: an undistorted per-kernel trace (xctrace) of the probe, then the played round's frame against 33 ms.
+
 **Open items, not fixed now unless they show up in play:**
 - HEAD's sphere clearance:
   - in the rotating-sphere ladder the cloth's least true distance to the analytic sphere is about 0.2 mm

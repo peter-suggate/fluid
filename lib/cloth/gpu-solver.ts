@@ -33,7 +33,7 @@ import {
   CLOTH_BINDING, CLOTH_DISPATCH_STRIDE, CLOTH_SCRIPT_KIND, CLOTH_SEGMENT_ALIGN, CLOTH_SLOT, CLOTH_STATE, CLOTH_STATE_SEGMENTS, CLOTH_STATUS,
   CLOTH_STATUS_RING_BASE, CLOTH_STATUS_RING_SLOTS, CLOTH_STATUS_WORD, CLOTH_STATUS_SLOT_WORDS, CLOTH_STATUS_WORDS, CLOTH_WORKGROUP, clothSolverWGSL,
 } from './gpu-solver-wgsl';
-import { CLOTH_EXT, CLOTH_EXT_CUT_RECORDS, CLOTH_EXT_CUTS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
+import { CLOTH_EXT, CLOTH_EXT_CUT_RECORDS, CLOTH_EXT_CUTS, CLOTH_EXT_FRAME, CLOTH_EXT_FRAME_RECORDS, CLOTH_EXT_FRAMES, CLOTH_EXT_POINTS_PER_VERTEX, CLOTH_EXT_SEGMENTS, CLOTH_EXT_SHAPE } from './external-wgsl';
 import { packSolidBoxCuts, type SolidBoxCut } from '../core/solid-cuts';
 import { packClothContactFields } from './contact-field';
 import { CLOTH_BATCH_SLOTS, type ClothBatch, type ClothBatchSlot, clothBatchCombineWGSL } from './batch';
@@ -138,7 +138,8 @@ const BATCH_STATUS = { grab: 8, normals: 9, anchors: 10, own: 12 } as const;
 
 /** The external terms' constants (ClothGPUSolverOptions.external). */
 export interface ClothExternalOptions {
-  /** The frame contact's penalty stiffness (N/m) and radius (m): the document's own (clothContactStiffness, clothContactRadius). */
+  /** The frame contact's penalty stiffness (N/m, a vertex's area: its contact points share it) and radius (m): the
+   * document's own (clothContactStiffness, clothContactRadius). */
   readonly kc_N_m: number;
   readonly radius_m: number;
   /** Sampled-volume geometry slots (lib/core/sampled-body.ts) the frames may contact: their cloth contact fields
@@ -538,7 +539,8 @@ export function packClothGPUTables(model: ClothSolverModel, origin: ClothVector,
     if (!(x.kc_N_m > 0 && Number.isFinite(x.kc_N_m) && x.radius_m > 0 && Number.isFinite(x.radius_m))) throw new Error('Cloth external terms need a positive finite contact stiffness and radius');
     // The frame count is the live table's (ClothGPUSolver.setExternalFrames); none until frames are set.
     params.set([externalRecord, 0, 1, frameRecord], PARAM_EXT);
-    paramsF.set([x.kc_N_m, x.radius_m, options.dt_s, 0], PARAM_EXTK);
+    // The penalty a contact point (vertex or face point): the areal stiffness the document authors (external-wgsl.ts).
+    paramsF.set([x.kc_N_m / CLOTH_EXT_POINTS_PER_VERTEX, x.radius_m, options.dt_s, 0], PARAM_EXTK);
   }
   // nw: segments, face records, assembled blocks and bending entries, line-search partials, PCG partials and scalars, control.
   const newtonFaces = clothNewtonSegmentCount(!!options.contact) * stride, newtonBlocks = align(newtonFaces + 3 * T, CLOTH_SEGMENT_ALIGN);

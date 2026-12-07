@@ -15,7 +15,13 @@ import { clothContactFieldWGSL } from './contact-field-wgsl';
  *   collision surface the fluid's grid samples, contact-field.ts) less its solid box cuts is under the cloth's contact
  *   radius r, valid through penetration (no barrier: the frame is another solver's body, so no filter bounds the cloth
  *   against it), with Gauss-Newton Hessian kc n n^T, n = grad d (a sampled body's: the field's raw gradient, so force
- *   and energy agree in the line search; the omitted curvature term -kc pen grad^2 d is bounded by kc r |grad^2 d|);
+ *   and energy agree in the line search; the omitted curvature term -kc pen grad^2 d is bounded by kc r |grad^2 d|).
+ *   The same penalty holds each triangle's face points (extFaceWeights: its barycentric lattice of step 1/3 less the
+ *   corners, the edge points at half weight since the edge's other face holds the other half), at x_p = sum w_i x_i:
+ *   their gradient reaches the corners by w_i, their Gauss-Newton blocks are kc mu w_i w_j n n^T (the diagonal here,
+ *   the rest through nwAssembleRow's face slots, extFaceBlocks), and the corner-0 vertex owns a face's energy, body
+ *   sums and reaction. On the vertices alone a body rounder than the mesh sat between them, the faces inside it (Duck
+ *   Net's 3 cm duck bottom on the net's 4 cm cells: 2 cm), and a sideways carry pushed it through the sheet in 3 steps;
  * - drag: netting's quadratic drag on the relative velocity w = v - u (Loland), normal and tangential to the sheet,
  *   f = -c_n |w_n| w_n - c_t |w_t| w_t with c = rho_w C A_v / 2 x the wet fraction, from the convex dissipation
  *   potential h~ (c_n |w_n|^3 + c_t |w_t|^3) / 3 in x (v = (x - x^) / h~, the step's own velocity; the normal frozen at
@@ -48,6 +54,15 @@ import { clothContactFieldWGSL } from './contact-field-wgsl';
  * In a batch all of this rides in the document's own state slot. The fields are written once at create, sized
  * then and never grown; a cut changes only its cut records.
  */
+
+/**
+ * Contact points a vertex's area holds: the vertex and its share of its faces' points (extFaceWeights; two faces a
+ * vertex, four point-equivalents a face: the 1/3-subdivided mesh's nine vertices to one). Each point's penalty is the
+ * authored stiffness over this (Params.extK.x = kc / 9), so the contact's areal stiffness is the document's: a sheet
+ * rests on a flat body at the vertex-only penetration (at the full kc a point, 9 points' stiffness pressed the rest to
+ * 0.06 um, a few f32 ulps of the position, and the contact flickered on and off each step, restarting BDF2).
+ */
+export const CLOTH_EXT_POINTS_PER_VERTEX = 9;
 
 /** Per-vertex segments of the external region (vec4 records, the solver's segment stride each). */
 export const CLOTH_EXT = {
@@ -173,6 +188,73 @@ fn extContactPose(f: u32, x: vec3f, o: ExtPose) -> vec4f {
   return vec4f(qRot(o.q, sd.xyz), pen);
 }
 fn extContactAt(f: u32, x: vec3f) -> vec4f { return extContactPose(f, x, extPose(f, 0.0)); }
+// A face's contact points (the corners contact as vertices): the barycentric lattice of step 1/3 less its corners,
+// two points an edge (weight (w_0, w_1, w_2), mu 1/2: the edge's other face holds the other half; a boundary edge's
+// points hold half) and the centroid (mu 1). Point spacing a third of the edges': a sphere of radius R presses at most
+// (e/3)^2 / (8 R) between them (0.14 mm for the net's 5.6 cm diagonals on the duck's 3 cm bottom), against e^2 / (8 R).
+const EXT_FACE_POINTS = 7u;
+fn extFaceWeights(k: u32) -> vec4f {
+  if (k == 6u) { return vec4f(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 1.0); }
+  let e = k / 2u; let s = f32(k % 2u); var w = vec3f(0.0);
+  w[e] = (2.0 - s) / 3.0; w[(e + 1u) % 3u] = (1.0 + s) / 3.0;
+  return vec4f(w, 0.5);
+}
+// Whether frame f's shape at pose o can reach the face at a, b, c within the contact radius (bounding spheres).
+fn extFaceNear(f: u32, a: vec3f, b: vec3f, c: vec3f, o: ExtPose) -> bool {
+  let reach = extFrame(f, ${CLOTH_EXT_FRAME.shape}u).w;
+  if (!(reach > 0.0)) { return false; }
+  let m = (a + b + c) * (1.0 / 3.0); let rf = sqrt(max(dot(a - m, a - m), max(dot(b - m, b - m), dot(c - m, c - m))));
+  let d = m - o.p; let l = reach + P.extK.y + rf;
+  return dot(d, d) < l * l;
+}
+// A face's contact energy, sum mu (kc/2) pen^2 over its points and every frame, at corners a, b, c and the frames at
+// their end poses moved by alpha dp (the line search's trial).
+fn extFaceEnergyAt(a: vec3f, b: vec3f, c: vec3f, alpha: f32) -> f32 {
+  var e = 0.0;
+  for (var f = 0u; f < P.ext.y; f++) {
+    let o = extPose(f, alpha);
+    if (!extFaceNear(f, a, b, c, o)) { continue; }
+    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+      let w = extFaceWeights(q); let ct = extContactPose(f, w.x * a + w.y * b + w.z * c, o);
+      if (ct.w > 0.0) { e += 0.5 * w.w * P.extK.x * ct.w * ct.w; }
+    }
+  }
+  return e;
+}
+// Vertex v (corner k of face t) against the face's other corners: the Gauss-Newton blocks sum mu w_k w_c kc n n^T of
+// the face's points over every frame, at the live iterate (column c: corner c; nwAssembleRow adds c != k).
+fn extFaceBlocks(t: vec4u, k: u32) -> array<mat3x3f, 3> {
+  var out = array<mat3x3f, 3>(mat3x3f(), mat3x3f(), mat3x3f());
+  if (P.ext.z == 0u) { return out; }
+  let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+  for (var f = 0u; f < P.ext.y; f++) {
+    let o = extPose(f, 0.0);
+    if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
+    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+      let w = extFaceWeights(q); let wk = w[k];
+      if (wk == 0.0) { continue; }
+      let ct = extContactPose(f, w.x * x0 + w.y * x1 + w.z * x2, o);
+      if (ct.w > 0.0) {
+        let nn = (w.w * wk * P.extK.x) * outer(ct.xyz, ct.xyz);
+        out[0] += w.x * nn; out[1] += w.y * nn; out[2] += w.z * nn;
+      }
+    }
+  }
+  return out;
+}
+// Whether any of vertex v's face points (weight w_v > 0) touches frame f at the live iterate.
+fn extFaceTouches(f: u32, v: u32) -> bool {
+  for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
+    let entry = topo[P.topo0.y + j]; let t = tris(entry >> 2u); let k = entry & 3u;
+    let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z); let o = extPose(f, 0.0);
+    if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
+    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+      let w = extFaceWeights(q);
+      if (w[k] > 0.0 && extContactPose(f, w.x * x0 + w.y * x1 + w.z * x2, o).w > 0.0) { return true; }
+    }
+  }
+  return false;
+}
 // Vertex v's attachment frame slot + 1 (0: not attached).
 fn extAttachFrame(v: u32) -> u32 { return select(0u, u32(state[extSeg(EXT_TERM, v)].x), state[extSeg(EXT_ATT, v)].w > 0.0); }
 // Vertex v's attachment: its target in its frame's end pose moved by alpha dp (xyz) and spring stiffness (w; 0: not attached).
@@ -184,27 +266,37 @@ fn extAttachAt(v: u32, alpha: f32) -> vec4f {
 }
 fn extAttach(v: u32) -> vec4f { return extAttachAt(v, 0.0); }
 // The coupling block B_vf (the joint Hessian's cloth-body block of vertex v and frame f, at the end pose): applied to
-// a body twist z, contact -kc n (n.z_l + (r x n).z_a) about the contact point and attachment k (-z_l + r x z_a) about
-// the target (extBlockApply, extCouple); B_vf^T u is extBlockT (extCoupleT). In parts: the attachment's arm from the
-// frame's centre and stiffness (a; w 0: none), the contact normal and stiffness (n; w 0: none) and the contact point's
-// arm crossed with n (r). Fixed over a solve (the iterate and the end poses hold), so pcgSolve caches it per row.
-struct ExtBlock { a: vec4f, n: vec4f, r: vec3f }
+// a body twist z, each contact point's -s n (n.z_l + (r x n).z_a) about the point (s: kc at the vertex, mu w_v kc at
+// a face point of v's) and attachment k (-z_l + r x z_a) about the target (extBlockApply, extCouple); B_vf^T u is
+// extBlockT (extCoupleT). In parts: the attachment's arm from the frame's centre and stiffness (a; w 0: none), and
+// the contacts' sums l = sum s n n^T and t = sum s n (r x n)^T. Fixed over a solve (the iterate and the end poses
+// hold), so pcgSolve caches it per row.
+struct ExtBlock { a: vec4f, l: mat3x3f, t: mat3x3f }
 fn extBlock(f: u32, v: u32, x: vec3f) -> ExtBlock {
-  var b = ExtBlock(vec4f(0.0), vec4f(0.0), vec3f(0.0)); let c = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz;
+  var b = ExtBlock(vec4f(0.0), mat3x3f(), mat3x3f()); let c = extFrame(f, ${CLOTH_EXT_FRAME.end}u).xyz; let kc = P.extK.x; let rc = P.extK.y;
   if (extAttachFrame(v) == f + 1u) { let at = extAttach(v); b.a = vec4f(at.xyz - c, at.w); }
   let ct = extContactAt(f, x);
-  if (ct.w > 0.0) { let n = ct.xyz; b.n = vec4f(n, P.extK.x); b.r = cross(x - (P.extK.y - ct.w) * n - c, n); }
+  if (ct.w > 0.0) { let n = ct.xyz; let nk = kc * n; b.l += outer(nk, n); b.t += outer(nk, cross(x - (rc - ct.w) * n - c, n)); }
+  let o = extPose(f, 0.0);
+  for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
+    let entry = topo[P.topo0.y + j]; let t = tris(entry >> 2u); let k = entry & 3u;
+    let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+    if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
+    for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+      let w = extFaceWeights(q); let wv = w[k];
+      if (wv == 0.0) { continue; }
+      let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extContactPose(f, xp, o);
+      if (cp.w > 0.0) { let n = cp.xyz; let nk = (w.w * wv * kc) * n; b.l += outer(nk, n); b.t += outer(nk, cross(xp - (rc - cp.w) * n - c, n)); }
+    }
+  }
   return b;
 }
-fn extBlockApply(b: ExtBlock, z: ExtTwist) -> vec3f { return b.a.w * (cross(b.a.xyz, z.a) - z.l) - b.n.w * (dot(b.n.xyz, z.l) + dot(b.r, z.a)) * b.n.xyz; }
-fn extBlockT(b: ExtBlock, u: vec3f) -> ExtTwist {
-  let s = b.n.w * dot(b.n.xyz, u);
-  return ExtTwist(-b.a.w * u - s * b.n.xyz, -b.a.w * cross(b.a.xyz, u) - s * b.r);
-}
+fn extBlockApply(b: ExtBlock, z: ExtTwist) -> vec3f { return b.a.w * (cross(b.a.xyz, z.a) - z.l) - b.l * z.l - b.t * z.a; }
+fn extBlockT(b: ExtBlock, u: vec3f) -> ExtTwist { return ExtTwist(-b.a.w * u - b.l * u, -b.a.w * cross(b.a.xyz, u) - transpose(b.t) * u); }
 fn extCouple(f: u32, v: u32, x: vec3f, z: ExtTwist) -> vec3f { return extBlockApply(extBlock(f, v, x), z); }
 fn extCoupleT(f: u32, v: u32, x: vec3f, u: vec3f) -> ExtTwist { return extBlockT(extBlock(f, v, x), u); }
-// Whether vertex v couples to frame f (attached to it, or touching its shape).
-fn extCouples(f: u32, v: u32, x: vec3f) -> bool { return extAttachFrame(v) == f + 1u || extContactAt(f, x).w > 0.0; }
+// Whether vertex v couples to frame f (attached to it, or it or one of its face points touching its shape).
+fn extCouples(f: u32, v: u32, x: vec3f) -> bool { return extAttachFrame(v) == f + 1u || extContactAt(f, x).w > 0.0 || extFaceTouches(f, v); }
 // C_f^-1 z (extBodyPrep's inverse; zero for a kinematic frame).
 fn extInverse(f: u32, z: ExtTwist) -> ExtTwist {
   let b = P.ext.w + f * EXT_FR; let L = ${CLOTH_EXT_FRAME.inverseLinear}u; let X = ${CLOTH_EXT_FRAME.inverseCross}u; let A = ${CLOTH_EXT_FRAME.inverseAngular}u;
@@ -237,6 +329,22 @@ fn extSystem(v: u32, xv: vec3f) -> System {
   for (var f = 0u; f < P.ext.y; f++) {
     let c = extContactAt(f, xv);
     if (c.w > 0.0) { s.g -= kc * c.w * c.xyz; s.H += kc * outer(c.xyz, c.xyz); }
+  }
+  // The face points of v's faces (at the live iterate pos, which xv is at every caller): their force's share w_v and
+  // the diagonal block mu w_v^2 kc n n^T (the face's other corners: extFaceBlocks).
+  for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
+    let entry = topo[P.topo0.y + j]; let t = tris(entry >> 2u); let k = entry & 3u;
+    let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+    for (var f = 0u; f < P.ext.y; f++) {
+      let o = extPose(f, 0.0);
+      if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
+      for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+        let w = extFaceWeights(q); let wv = w[k];
+        if (wv == 0.0) { continue; }
+        let c = extContactPose(f, w.x * x0 + w.y * x1 + w.z * x2, o);
+        if (c.w > 0.0) { let sk = w.w * wv * kc; s.g -= sk * c.w * c.xyz; s.H += (sk * wv) * outer(c.xyz, c.xyz); }
+      }
+    }
   }
   let fl = state[extSeg(EXT_FLUID, v)];
   if (fl.w > 0.0) {
@@ -303,7 +411,7 @@ var<workgroup> extAng: array<vec3f, ${workgroup}>;
     let v = (wg.x - P.ext.y) * ${workgroup}u + lane;
     if (v < P.n.x) {
       let x = pos(v); var touching = false;
-      for (var f = 0u; f < P.ext.y; f++) { if (extContactAt(f, x).w > 0.0) { touching = true; } }
+      for (var f = 0u; f < P.ext.y; f++) { if (extContactAt(f, x).w > 0.0 || extFaceTouches(f, v)) { touching = true; } }
       let was = state[extSeg(EXT_CONTACT, v)].x > 0.0;
       if (touching && !was) { atomicOr(&status[${onsetWords.onset}u], 1u); atomicOr(&status[${onsetWords.restart}u], 1u); }
       state[extSeg(EXT_CONTACT, v)] = vec4f(select(0.0, 1.0, touching), 0.0, 0.0, 0.0);
@@ -320,6 +428,18 @@ var<workgroup> extAng: array<vec3f, ${workgroup}>;
     }
     let c = extContactAt(f, x);
     if (c.w > 0.0) { let F = -kc * c.w * c.xyz; let xs = x - (r - c.w) * c.xyz; lin += F; ang += cross(xs - pe, F); }
+    // The faces v owns (its corner 0): their points' penalties.
+    let o = extPose(f, 0.0);
+    for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
+      let entry = topo[P.topo0.y + j];
+      if ((entry & 3u) != 0u) { continue; }
+      let t = tris(entry >> 2u); let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+      if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
+      for (var q = 0u; q < EXT_FACE_POINTS; q++) {
+        let w = extFaceWeights(q); let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extContactPose(f, xp, o);
+        if (cp.w > 0.0) { let F = -w.w * kc * cp.w * cp.xyz; lin += F; ang += cross(xp - (r - cp.w) * cp.xyz - pe, F); }
+      }
+    }
   }
   extLin[lane] = lin; extAng[lane] = ang;
   workgroupBarrier();
@@ -380,6 +500,22 @@ fn extCross(r: vec3f) -> mat3x3f { return mat3x3f(vec3f(0.0, r.z, -r.y), vec3f(-
       let n = ct.xyz; let r = x - (rc - ct.w) * n - c.xyz; let rn = cross(r, n);
       F -= kc * ct.w * n; T -= kc * ct.w * rn; mag += kc * ct.w * (length(n) + length(rn) / L);
       Hpp += kc * outer(n, n); Hpt += kc * outer(n, rn); Htt += kc * outer(rn, rn);
+    }
+    // The faces v owns (its corner 0): each point's penalty mu (kc/2) pen^2 on the body.
+    let o = ExtPose(c.xyz, q);
+    for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
+      let entry = topo[P.topo0.y + j];
+      if ((entry & 3u) != 0u) { continue; }
+      let t = tris(entry >> 2u); let x0 = pos(t.x); let x1 = pos(t.y); let x2 = pos(t.z);
+      if (!extFaceNear(f, x0, x1, x2, o)) { continue; }
+      for (var p = 0u; p < EXT_FACE_POINTS; p++) {
+        let w = extFaceWeights(p); let xp = w.x * x0 + w.y * x1 + w.z * x2; let cp = extContactPose(f, xp, o);
+        if (cp.w > 0.0) {
+          let n = cp.xyz; let r = xp - (rc - cp.w) * n - c.xyz; let rn = cross(r, n); let km = w.w * kc;
+          F -= km * cp.w * n; T -= km * cp.w * rn; mag += km * cp.w * (length(n) + length(rn) / L);
+          Hpp += km * outer(n, n); Hpt += km * outer(n, rn); Htt += km * outer(rn, rn);
+        }
+      }
     }
   }
   extBodyRed[lane][0] = vec4f(F, T.x); extBodyRed[lane][1] = vec4f(T.yz, Hpp[0].x, Hpp[0].y);

@@ -116,7 +116,7 @@ const EXT_PCG_CACHE_DECL = (() => {
   let out = `var extCached = 0u; var extBits = extM.x;`;
   for (let k = 0; k < EXT_PCG_CACHE; k++) out += `
   let extF${k} = select(0xffffffffu, firstTrailingBit(extBits), extBits != 0u); extCached |= extBits & (~extBits + 1u); extBits &= extBits - 1u;
-  var extB${k} = ExtBlock(vec4f(0.0), vec4f(0.0), vec3f(0.0));
+  var extB${k} = ExtBlock(vec4f(0.0), mat3x3f(), mat3x3f());
   if (extF${k} != 0xffffffffu && own && !nwPinned(v)) { extB${k} = extBlock(extF${k}, v, pos(v)); }`;
   return out;
 })();
@@ -625,7 +625,8 @@ fn nwPrecondition(M0: vec4f, M1: vec4f, r: vec3f) -> vec3f {
 fn nwAssembleRow(v: u32, Hb: ptr<function, array<mat3x3f, PCG_MAXK1>>, Bw: ptr<function, array<f32, PCG_MAXK2>>) {
   let h = hEff(); let m = vertexRest(v).x;
   (*Hb)[0] = (m / (h * h) + grabSpring(v, pos(v)).w) * IDENTITY + stencilDiagonal(v);${external ? `
-  // The external terms' block (attachments, frame contact, drag): per vertex, so on the diagonal alone.
+  // The external terms' diagonal block (attachments, frame and face-point contact, drag; the face points' blocks off
+  // the diagonal are added per face below).
   (*Hb)[0] += extSystem(v, pos(v)).H;` : ''}
   let damped = P.state1.z != 0u;
   for (var j = topo[P.topo0.x + v]; j < topo[P.topo0.x + v + 1u]; j++) {
@@ -639,7 +640,9 @@ fn nwAssembleRow(v: u32, Hb: ptr<function, array<mat3x3f, PCG_MAXK1>>, Bw: ptr<f
     let wd = damped && fr.y > 0.0;
     var T0 = vec4f(0.0); var T1 = vec4f(0.0); var sc = 0.0;
     if (wd) { T0 = state[P.state1.x + 2u * f]; T1 = state[P.state1.x + 2u * f + 1u]; sc = fr.y * fr.x / h; }
-    let gk0 = ak * T0.xyz; let gk1 = bk * T1.xyz; let gk2 = ak * T1.xyz + bk * T0.xyz;
+    let gk0 = ak * T0.xyz; let gk1 = bk * T1.xyz; let gk2 = ak * T1.xyz + bk * T0.xyz;${external ? `
+    // The external face points' blocks with the face's other corners (the diagonal one is extSystem's).
+    let eb = extFaceBlocks(t, k);` : ''}
     for (var c = 0u; c < 3u; c++) {
       let al = a[c]; let bl = b[c];
       let rl0 = al * f0; let rl1 = bl * f1; let rl2 = al * f1 + bl * f0;
@@ -649,7 +652,8 @@ fn nwAssembleRow(v: u32, Hb: ptr<function, array<mat3x3f, PCG_MAXK1>>, Bw: ptr<f
         let gl0 = al * T0.xyz; let gl1 = bl * T1.xyz; let gl2 = al * T1.xyz + bl * T0.xyz;
         B += sc * (T0.w * outer(gk0, gl0) + c0.z * (outer(gk0, gl1) + outer(gk1, gl0)) + T1.w * outer(gk1, gl1) + c0.w * outer(gk2, gl2));
       }
-      let sl = (slots >> (8u * c)) & 255u;
+      let sl = (slots >> (8u * c)) & 255u;${external ? `
+      if (c != k) { B += eb[c]; }` : ''}
       (*Hb)[sl] += B;
     }
   }
@@ -1025,7 +1029,9 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
       }
       // A face none of whose vertices the arc cuts moves by alpha (a.d, b.d): gathered once.
       let Q0 = nwD4(t.x); let Q1 = nwD4(t.y); let Q2 = nwD4(t.z);
-      let linear = Q0.w == 0.0 && Q1.w == 0.0 && Q2.w == 0.0;
+      let linear = Q0.w == 0.0 && Q1.w == 0.0 && Q2.w == 0.0;${external ? `
+      // The external face points' contact energy (this vertex owns the face), the frames at their trial poses.
+      let ef0 = extFaceEnergyAt(x0, x1, x2, 0.0);` : ''}
       let G0 = a.x * Q0.xyz + a.y * Q1.xyz + a.z * Q2.xyz; let G1 = b.x * Q0.xyz + b.y * Q1.xyz + b.z * Q2.xyz;
       var alpha = 1.0;
       for (var k = 0u; k < ${CLOTH_NEWTON_TRIALS}u; k++) {
@@ -1047,7 +1053,13 @@ fn nwAdd(k: u32, e: vec2f) { nwE[k / 4u][k % 4u] += e.x; nwF[k / 4u][k % 4u] += 
           let dsigma = vec3f(T0.w * dr.x + c0.z * dr.y, c0.z * dr.x + T1.w * dr.y, c0.w * dr.z);
           let lin = sc * dot(dr, sigma); let quad = 0.5 * sc * dot(dr, dsigma);
           out += vec2f(lin + quad, abs(lin) + quad + sc * dot(abs(dsigma), roundRate));
-        }
+        }${external ? `
+        {
+          var D0 = alpha * Q0.xyz; var D1 = alpha * Q1.xyz; var D2 = alpha * Q2.xyz;
+          if (!linear) { D0 = nwMove(t.x, k, alpha); D1 = nwMove(t.y, k, alpha); D2 = nwMove(t.z, k, alpha); }
+          let ef = extFaceEnergyAt(x0 + D0, x1 + D1, x2 + D2, alpha);
+          out += vec2f(ef - ef0, abs(ef0) + abs(ef));
+        }` : ''}
         nwAdd(k, out);
         alpha *= 0.5;
       }

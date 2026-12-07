@@ -182,6 +182,56 @@ test('normal drag carries a free sheet with the stream as s0 / (1 + s0 (c/m) t),
 });
 
 /** The light box's drop: the harness steps the box as Box3D does from the cloth's reactions for 150 steps. */
+/** The distance from p to the triangle abc (Ericson, Real-Time Collision Detection 5.1.5). */
+function pointTriangle(p: number[], a: number[], b: number[], c: number[]) {
+  const sub = (u: number[], v: number[]) => u.map((x, i) => x - v[i]!), dot = (u: number[], v: number[]) => u[0]! * v[0]! + u[1]! * v[1]! + u[2]! * v[2]!;
+  const at = (q: number[]) => Math.hypot(...sub(p, q)), lerp = (u: number[], v: number[], t: number) => u.map((x, i) => x + t * (v[i]! - x));
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return at(a);
+  const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return at(b);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(lerp(a, b, d1 / (d1 - d3)));
+  const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return at(c);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(lerp(a, c, d2 / (d2 - d6)));
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return at(lerp(b, c, (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+  const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
+  return at(a.map((x, i) => x + ab[i]! * v + ac[i]! * w));
+}
+
+test('a ball smaller than the sheet\'s cells, pushed into it between vertices, lifts it: no face enters the ball (body contact on faces, not vertices alone)', { skip: !gpu }, async () => {
+  // Duck Net's failure: a 6 cm net cell around a 3 cm duck. Under vertex-only contact the faces cut 1-2 cm into the
+  // duck and the player's sideways carry pushed it through the netting in about three steps.
+  await withDevice(async device => {
+    const n = 6, data = clothGridData({ columns: n, rows: n, width_m: 0.3, height_m: 0.3, origin_m: [-0.15, 0.15, -0.15] });
+    const { solver } = await solverFor(device, data, [0, 0, 0], [0, 0.15, 0]);
+    const corners = [0, n - 1, n * (n - 1), n * n - 1];
+    solver.setExternalVertices(Array.from({ length: n * n }, (_, v) => corners.includes(v) ? { frame: corners.indexOf(v), weight: 1 } : undefined));
+    const cornerFrames = corners.map(v => frameAt([data.restPositions_m[3 * v]!, data.restPositions_m[3 * v + 1]!, data.restPositions_m[3 * v + 2]!], [0, 0, 0], { kind: 'none' }));
+    // The ball (radius 2 cm) under the middle cell, 4.2 cm from its nearest vertex: rising 0.5 m/s for 0.1 s, then held.
+    const R = 0.02, c = [0.004, 0.15 - 0.03, 0.006], tri = data.triangles;
+    let least = Infinity, crossed = false;
+    for (let s = 0; s < 40; s++) {
+      const v: ClothVector = [0, s < 6 ? 0.5 : 0, 0];
+      await step(device, solver, [...cornerFrames, frameAt([c[0]!, c[1]!, c[2]!], v, { kind: 'sphere', radius_m: R }, true)]);
+      c[1] = c[1]! + v[1] * DT;
+      const x = (await solver.readState()).positions_m, P = (i: number) => [x[3 * i]!, x[3 * i + 1]!, x[3 * i + 2]!];
+      for (let f = 0; f < tri.length / 3; f++) least = Math.min(least, pointTriangle(c, P(tri[3 * f]!), P(tri[3 * f + 1]!), P(tri[3 * f + 2]!)) - R);
+      // The sheet's middle (the mean of the middle cell's vertices) stays above the ball's centre.
+      const mid = [2 * n + 2, 2 * n + 3, 3 * n + 2, 3 * n + 3].reduce((a, i) => a + x[3 * i + 1]! / 4, 0);
+      if (mid < c[1]!) crossed = true;
+    }
+    console.log('ball', JSON.stringify({ least_mm: +(1000 * least).toFixed(2), crossed }));
+    assert.ok(!crossed, 'the ball stays under the sheet');
+    assert.ok(least > -2e-3, `no face enters the ball past the penalty's overlap (least distance ${(1000 * least).toFixed(2)} mm)`);
+    assert.equal((await solver.readStatus()).status, 0);
+    solver.destroy();
+  });
+});
+
 async function lightBoxDrop(device: GPUDevice, sampled = false) {
   const n = 14, data = clothGridData({ columns: n, rows: n, width_m: 0.3, height_m: 0.3, origin_m: [-0.15, 0.15, -0.15] });
   const m = 0.06, half: ClothVector = [0.04, 0.03, 0.04], I: ClothVector = [m * (half[1] ** 2 + half[2] ** 2) / 3, m * (half[0] ** 2 + half[2] ** 2) / 3, m * (half[0] ** 2 + half[1] ** 2) / 3];
