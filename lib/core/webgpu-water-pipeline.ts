@@ -37,6 +37,8 @@ import {
   WATER_SCENE_OPTICS_FLOATS,
   WATER_SCENE_OPTICS_RECEIVER_FLOAT_OFFSET,
   waterSceneOpticsShaderLibrary,
+  WATER_SKY_PATH_PER_DEPTH,
+  WATER_SKY_TRANSMITTANCE,
   type WaterOpticsAuthoring,
   type WaterEnvironmentRadiance,
   type DisplayGradeAuthoring,
@@ -2939,6 +2941,27 @@ fn waterEnvironmentRadiance(direction:vec3f)->vec3f{
   let accent=waterScene.environmentAccentPower.xyz*.13*pow(1.0-abs(direction.y),mix(waterScene.environmentAccentPower.w,1.0,r2));
   return svoEnvironmentCloudRadiance(sky+accent,direction,waterRoughness(),waterScene.surface.y,lower,upper,waterScene.environmentKeyRadiance.xyz,waterScene.environmentKeyDirection.xyz)*waterScene.environmentUpperScale.w;
 }
+// The body's in-scattering (webgpu-lighting.ts waterScatterFluence, waterLitInScatter): where the scene's scatter is an
+// albedo, the medium scatters the sun refracted through the surface and the sky through the Snell window, each
+// extinguished by the scatterer's depth below the surface on its way in, so the in-scattered light follows the set's
+// light (shade, dusk, night) and deep water seen from above is darker than a sheet seen edge on. The unlit radiance
+// (a document's legacy scatter) adds back the same light everywhere.
+const WATER_SKY_TRANSMITTANCE:f32=${WATER_SKY_TRANSMITTANCE};
+const WATER_SKY_PATH_PER_DEPTH:f32=${WATER_SKY_PATH_PER_DEPTH};
+fn waterSunFluence()->vec4f{
+  let eta=waterIndexOfRefraction();let c=normalize(waterKeyDirection()).y;if(c<=0.0){return vec4f(0.0,0.0,0.0,1.0);}
+  let cr=sqrt(1.0-(1.0-c*c)/(eta*eta));
+  return vec4f(waterKeyColor()*(1.0-dielectricInterfaceReflectance(c,1.0/eta))*c/cr,1.0/cr);
+}
+fn waterSkyFluence()->vec3f{let eta=waterIndexOfRefraction();return waterEnvironmentRadiance(vec3f(0.0,1.0,0.0))*eta*eta*WATER_SKY_TRANSMITTANCE*6.28318531*(1.0-sqrt(1.0-1.0/(eta*eta)));}
+fn waterInScatter(distance:f32,direction:vec3f)->vec3f{
+  let sigma=waterAbsorption();let L=max(distance,0.0);
+  if(!waterScatterLit()){return waterScatter()*(vec3f(1.0)-exp(-sigma*L));}
+  let descent=max(-direction.y,0.0);let sun=waterSunFluence();let ks=1.0+sun.w*descent;let kk=1.0+WATER_SKY_PATH_PER_DEPTH*descent;
+  return waterScatter()*(sun.xyz*(vec3f(1.0)-exp(-sigma*ks*L))/ks+waterSkyFluence()*(vec3f(1.0)-exp(-sigma*kk*L))/kk)/12.5663706;
+}
+// Light through distance (m) of the body along direction: the incident light's Beer-Lambert share plus the body's own.
+fn waterBodyTransmission(incident:vec3f,distance:f32,direction:vec3f)->vec3f{return incident*unifiedBeerLambert(waterAbsorption(),distance)+waterInScatter(distance,direction);}
 @group(0) @binding(23) var reflectionDepthBounds:texture_2d<f32>;
 fn waterReflectionDepthDimensions()->vec2u{return textureDimensions(sceneTexture);}
 fn waterReflectionDepthBounds(tile:vec2i)->vec2f{return textureLoad(reflectionDepthBounds,tile,0).xy;}
@@ -2990,6 +3013,18 @@ fn internalReflectionHit(origin:vec3f,direction:vec3f,cell:f32)->vec4f{
   for(var i=0;i<5;i+=1){let mid=.5*(lo+hi);let p=origin+direction*mid;let behind=length(p-ro)-waterReflectionDepth(project(p));if(behind>=0.0){hi=mid;overshoot=behind;}else{lo=mid;}}
   return vec4f(project(origin+direction*hi),hi,select(0.0,1.0,overshoot<=bracket));
 }
+// The light a refracted ray brings out of the water comes from where that ray meets the dry scene: its receiver,
+// found by the same march as an internal reflection's. A fixed throw along the ray (0.55 m past the exit, the
+// receiver before 2026-12-08) took the background from wherever that point projected, so a thin fall a few
+// centimetres in front of a wall refracted a patch from half a metre away, and every wobble of its normals threw
+// that patch across the screen (the Canal falls' shards). A ray that meets no receiver within the march (it leaves
+// the screen, or passes behind a silhouette) keeps the throw, which refractedBackground resolves to the environment
+// off screen.
+fn refractedReceiverUV(origin:vec3f,outgoing:vec3f,thickness:f32,cell:f32)->vec2f{
+  let hit=internalReflectionHit(origin,outgoing,cell);
+  if(hit.w>.5){return hit.xy;}
+  return project(origin+outgoing*(.55+.45*thickness));
+}
 // The receiver's dry radiance, with its caustic, absorbed over the added leg.
 // A ray that meets no visible receiver leaves the water along that direction
 // and takes the distant environment. The march is spent where the reflection
@@ -3004,7 +3039,7 @@ fn internalWaterReflection(origin:vec3f,direction:vec3f,cell:f32,reflectance:f32
   let hit=internalReflectionHit(origin,direction,cell);
   if(hit.w<.5){return environment;}
   let dry=safeSample(sceneTexture,hit.xy).rgb*causticModulation(hit.xy);
-  return mix(environment,unifiedAbsorbingTransmission(dry,waterAbsorption(),waterScatter(),hit.z),traced);
+  return mix(environment,waterBodyTransmission(dry,hit.z,direction),traced);
 }
 fn compositeRearWater(textureUV:vec2f,dryColor:vec3f)->vec3f{
   let ro=u.cameraPosition.xyz;let forward=normalize(u.cameraTarget.xyz-ro);let rd=cameraRay(textureUV);
@@ -3036,13 +3071,13 @@ fn compositeRearWater(textureUV:vec2f,dryColor:vec3f)->vec3f{
   else{if(dot(exitN,inside)<0.0){exitN=-exitN;}
   let internalReflection=reflect(inside,-exitN);let exitReflectance=dielectricInterfaceReflectance(dot(inside,exitN),waterIndexOfRefraction());
   outgoing=refract(inside,-exitN,waterIndexOfRefraction());if(length(outgoing)<1e-5){outgoing=internalReflection;}
-  if(exitReflectance<1.0){let backgroundUV=project(back.xyz+outgoing*(.55+.45*thickness));transmitted=refractedBackground(backgroundUV,outgoing);}
+  if(exitReflectance<1.0){let backgroundUV=refractedReceiverUV(back.xyz,outgoing,thickness,cellSize);transmitted=refractedBackground(backgroundUV,outgoing);}
   // Partition at this exit, then absorb the path already travelled through
   // water. A binary TIR tint after entrance Fresnel broke both continuity and
   // the energy partition at the critical angle.
   if(exitReflectance>0.0){transmitted=mix(transmitted,internalWaterReflection(back.xyz,internalReflection,cellSize,exitReflectance),exitReflectance);}}
   if(useWorldTransmission){thickness=worldTransmission.a;transmitted=worldTransmission.rgb;}
-  let refracted=unifiedAbsorbingTransmission(transmitted,waterAbsorption(),waterScatter(),thickness);
+  let refracted=waterBodyTransmission(transmitted,thickness,inside);
   let reflectedDir=reflect(rd,n);let reflected=filteredWaterReflection(rearReflections,rearFrontPosition,rearFrontNormal,textureUV,front.xyz,n,reflectedDir,cellSize);
   let cosine=clamp(dot(-rd,n),0.0,1.0);let fresnel=unifiedDielectricFresnel(cosine,waterFresnelF0());var water=mix(refracted,reflected,fresnel);
   water+=waterKeyColor()*unifiedWaterSpecular(n,-rd,waterKeyDirection(),waterRoughness(),waterFresnelF0());
@@ -3068,7 +3103,15 @@ fn finish(color:vec3f,ndc:vec2f)->vec4f{if(linearHdrOutput>.5){return vec4f(colo
 @group(0) @binding(28) var aerationDepth:texture_2d<f32>;
 const WATER_AERATION_ALBEDO:f32=0.8;
 const WATER_AERATION_COVER:f32=0.8;
-fn aerated(color:vec3f,ndc:vec2f)->vec3f{let depth=textureSampleLevel(aerationDepth,linearSampler,vec2f(.5+.5*ndc.x,.5-.5*ndc.y),0).a;if(!(depth>0.0)){return color;}let lit=WATER_AERATION_ALBEDO*(waterKeyColor()*max(waterKeyDirection().y,0.0)/3.14159265+waterEnvironmentRadiance(vec3f(0,1,0)));return mix(color,lit,WATER_AERATION_COVER*(1.0-exp(-depth)));}
+fn aerationCover(ndc:vec2f)->f32{let depth=textureSampleLevel(aerationDepth,linearSampler,vec2f(.5+.5*ndc.x,.5-.5*ndc.y),0).a;if(!(depth>0.0)){return 0.0;}return WATER_AERATION_COVER*(1.0-exp(-depth));}
+fn aerationRadiance()->vec3f{return WATER_AERATION_ALBEDO*(waterKeyColor()*max(waterKeyDirection().y,0.0)/3.14159265+waterEnvironmentRadiance(vec3f(0,1,0)));}
+// Spray over the dry scene: the bubble cloud in front of whatever the pixel shows.
+fn aerated(color:vec3f,ndc:vec2f)->vec3f{let cover=aerationCover(ndc);if(!(cover>0.0)){return color;}return mix(color,aerationRadiance(),cover);}
+// The body's air (opt-in, aerationInBody, 2026-12-08): where the pixel shows water, the bubbles are in the water, so
+// they scatter inside the body's transmission, under the surface's Fresnel reflection and highlight, which stay on top
+// as they do over a plunge pool's foam. Off, the cloud is laid over the finished pixel, reflection and highlight
+// included, as before.
+fn aeratedBody(transmitted:vec3f,cover:f32)->vec3f{if(!(cover>0.0)){return transmitted;}return mix(transmitted,aerationRadiance(),cover);}
 fn finishAerated(color:vec3f,ndc:vec2f)->vec4f{return finish(aerated(color,ndc),ndc);}
 @fragment fn dryCompositeMain(input:VOut)->@location(0) vec4f{
   return finishAerated(textureLoad(sceneTexture,vec2i(input.position.xy),0).rgb,input.uv*2.0-1.0);
@@ -3129,15 +3172,18 @@ fn finishAerated(color:vec3f,ndc:vec2f)->vec4f{return finish(aerated(color,ndc),
   let innerStep=max(.0005,cellSize*.08);let innerOrigin=front.xyz+inside*innerStep;let rigidExit=nearestRigidBefore(innerOrigin,inside,select(1e20,thickness-innerStep,meshExitValid));var opaqueSolidExit=false;
   if(rigidExit.t<1e19&&(!meshExitValid||rigidExit.t+innerStep<thickness)){opaqueSolidExit=true;exitPoint=innerOrigin+inside*rigidExit.t;thickness=length(exitPoint-front.xyz);}
   else if(!meshExitValid){
-    // The refracted ray can pass behind the near coping. Use only the
-    // visible camera interval for attenuation; no off-ray exit normal or
-    // edge-clamped background colour can be inferred from this observation.
+    // The refracted ray can pass behind the near coping, or leave a thin
+    // feature where no back face was rasterised. Use only the visible camera
+    // interval for attenuation, and leave through a back face parallel to the
+    // front (a slab: the ray leaves along the camera ray, shifted by the
+    // sheet), so the pixel takes the same refract-out path as its neighbours
+    // rather than the unrefracted dry pixel (before 2026-12-08).
     let cameraBack=textureLoad(backPosition,pixelCoord,0);
     let visibleDry=resolvedDrySceneDepth(scene.a);
     var endDepth=frontDepth+cellSize;
     if(cameraBack.a>=.5){endDepth=length(cameraBack.xyz/cameraBack.a-ro);}
     thickness=max(.002,min(endDepth,visibleDry)-frontDepth);
-    exitPoint=front.xyz+inside*thickness;exitN=inside;
+    exitPoint=front.xyz+inside*thickness;exitN=-n;
   }
   var outgoing=inside;var internalReflection=inside;var exitReflectance=0.0;var backgroundUV=project(exitPoint);var transmittedScene=vec3f(0.0);
   // A liquid/basin back face (backSolidNormalGap) is not refracted out: the
@@ -3153,12 +3199,10 @@ fn finishAerated(color:vec3f,ndc:vec2f)->vec4f{return finish(aerated(color,ndc),
   }else if(verifiedWaterSolidContact(contactGap,cellSize,contactHit.w>.5)){
     if(contactHit.w>.5){backgroundUV=contactHit.xy;thickness=contactHit.z;}else{backgroundUV=textureUV;thickness=clamp(resolvedDrySceneDepth(scene.a)-frontDepth,1e-4,contactReach);}
     transmittedScene=safeSample(sceneTexture,backgroundUV).rgb*causticModulation(backgroundUV);
-  }else if(!opaqueSolidExit&&!meshExitValid){
-    transmittedScene=scene.rgb*causticModulation(textureUV);
   }else{
-  if(!opaqueSolidExit&&meshExitValid){if(dot(exitN,inside)<0.0){exitN=-exitN;}
+  if(!opaqueSolidExit){if(dot(exitN,inside)<0.0){exitN=-exitN;}
   internalReflection=reflect(inside,-exitN);exitReflectance=dielectricInterfaceReflectance(dot(inside,exitN),waterIndexOfRefraction());
-  outgoing=refract(inside,-exitN,waterIndexOfRefraction());if(length(outgoing)<1e-5){outgoing=internalReflection;}backgroundUV=project(exitPoint+outgoing*(.55+.45*thickness));}
+  outgoing=refract(inside,-exitN,waterIndexOfRefraction());if(length(outgoing)<1e-5){outgoing=internalReflection;}backgroundUV=refractedReceiverUV(exitPoint,outgoing,thickness,cellSize);}
   // The modulation goes on the *dry* term rather than on what comes back:
   // where a rear water interval exists it shades its own receiver and applies
   // its own caustic, and multiplying that result again would count the floor's
@@ -3172,7 +3216,8 @@ fn finishAerated(color:vec3f,ndc:vec2f)->vec4f{return finish(aerated(color,ndc),
   let worldAt=clamp(vec2i(textureUV*vec2f(textureDimensions(frontReflections))),vec2i(0),vec2i(textureDimensions(frontReflections))-1);
   let worldTransmission=textureLoad(frontReflections,worldAt,1,0);
   if(waterWorldTransmissionEligible(meshExitValid,opaqueSolidExit,worldTransmission.a,thickness)){thickness=worldTransmission.a;transmittedScene=worldTransmission.rgb;}
-  let refracted=unifiedAbsorbingTransmission(transmittedScene,waterAbsorption(),waterScatter(),thickness);let reflectedDir=reflect(rd,n);
+  let air=select(0.0,aerationCover(ndc),waterAerationInBody());
+  let refracted=aeratedBody(waterBodyTransmission(transmittedScene,thickness,inside),air);let reflectedDir=reflect(rd,n);
   let reflected=filteredWaterReflection(frontReflections,frontPosition,frontNormal,textureUV,front.xyz,n,reflectedDir,cellSize);
   let cosine=clamp(dot(-rd,n),0.0,1.0);let fresnel=unifiedDielectricFresnel(cosine,waterFresnelF0());var water=mix(refracted,reflected,fresnel);
   water+=waterKeyColor()*unifiedWaterSpecular(n,-rd,waterKeyDirection(),waterRoughness(),waterFresnelF0());
@@ -3183,7 +3228,8 @@ fn finishAerated(color:vec3f,ndc:vec2f)->vec4f{return finish(aerated(color,ndc),
   // mass so rho->0 is optically continuous with the dry pane instead of a
   // high-contrast painted ribbon. A half-cell film retains the ordinary water
   // answer and naturally merges into bulk rendering.
-  if(thinBoundaryFilm){water=mix(transmittedScene,water,smoothstep(.015,.25,filmDensity));}
+  if(thinBoundaryFilm){water=mix(aeratedBody(transmittedScene,air),water,smoothstep(.015,.25,filmDensity));}
+  if(waterAerationInBody()){return finish(water,ndc);}
   return finishAerated(water,ndc);
 }
 `;

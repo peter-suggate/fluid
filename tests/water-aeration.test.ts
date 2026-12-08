@@ -11,16 +11,26 @@ const line = (pattern: RegExp) => {
 };
 const finish = line(/fn finish\(color:vec3f,ndc:vec2f\)->vec4f\{[^\n]+\}/);
 const aerated = line(/fn aerated\(color:vec3f,ndc:vec2f\)->vec3f\{[^\n]+\}/);
+const aerationCover = line(/fn aerationCover\(ndc:vec2f\)->f32\{[^\n]+\}/);
+const aerationRadiance = line(/fn aerationRadiance\(\)->vec3f\{[^\n]+\}/);
 const finishAerated = line(/fn finishAerated\(color:vec3f,ndc:vec2f\)->vec4f\{[^\n]+\}/);
 const albedo = line(/const WATER_AERATION_ALBEDO:f32=[^;]+;/), cover = line(/const WATER_AERATION_COVER:f32=[^;]+;/);
 
-test("every shaded composite return lights aeration; the wireframe view does not", () => {
+test("every shaded composite return lights aeration; the wireframe view does not; a water pixel's air is in its body where the look opts in", () => {
   const main = compositeShader.slice(compositeShader.indexOf("@fragment fn fragmentMain("));
   const dry = compositeShader.slice(compositeShader.indexOf("@fragment fn dryCompositeMain("), compositeShader.indexOf("@fragment fn fragmentMain("));
-  assert.equal((main.match(/return finish\(/g) ?? []).length, 1, "only the wireframe background returns unaerated");
+  assert.equal((main.match(/return finish\(/g) ?? []).length, 2, "the wireframe background, and the water pixel aerated in its body (opt-in)");
   assert.match(main, /if\(wireframeOnly>\.5\)\{return finish\(scene\.rgb,ndc\);\}/);
-  assert.equal((main.match(/return finishAerated\(/g) ?? []).length, 5);
+  assert.equal((main.match(/return finishAerated\(/g) ?? []).length, 5, "the dry returns (spray over the dry scene), and the water pixel of a look that keeps the overlay");
   assert.match(dry, /return finishAerated\(/);
+  // The water pixel of a look that opts in (aerationInBody): the bubbles scatter inside the transmitted light, then the
+  // surface's Fresnel reflection and highlight go on top; the pixel is finished without a second, overlaid cloud. A
+  // look that does not opt in has no cover in its body (aeratedBody(x, 0) returns x) and keeps the overlay, as before.
+  assert.ok(main.includes("let air=select(0.0,aerationCover(ndc),waterAerationInBody());\n  let refracted=aeratedBody(waterBodyTransmission(transmittedScene,thickness,inside),air);"));
+  assert.ok(main.indexOf("aeratedBody(waterBodyTransmission(") < main.indexOf("var water=mix(refracted,reflected,fresnel);"));
+  assert.ok(main.indexOf("var water=mix(refracted,reflected,fresnel);") < main.indexOf("water+=waterKeyColor()*unifiedWaterSpecular("));
+  assert.ok(main.includes("if(thinBoundaryFilm){water=mix(aeratedBody(transmittedScene,air),water,smoothstep(.015,.25,filmDensity));}\n  if(waterAerationInBody()){return finish(water,ndc);}\n  return finishAerated(water,ndc);\n}"));
+  assert.match(compositeShader, /fn aeratedBody\(transmitted:vec3f,cover:f32\)->vec3f\{if\(!\(cover>0\.0\)\)\{return transmitted;\}/);
 });
 
 // The production vertex: uv has y one at the top, as VOut's does.
@@ -73,6 +83,8 @@ test("GPU: the aerated composite is bit-identical where the whitewater depth is 
     @group(0) @binding(1) var linearSampler:sampler;
     ${albedo}${cover}
     ${finish}
+    ${aerationCover}
+    ${aerationRadiance}
     ${aerated}
     ${finishAerated}
     // An HDR answer that differs in every pixel and channel.

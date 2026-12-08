@@ -550,8 +550,24 @@ fn skFine(j:u32,T:vec3i,v:vec3i)->f32{
   let m=clamp(v-16*T+vec3i(1),vec3i(0),vec3i(SK_V-1));
   return wgF[u32(m.x+SK_V*(m.y+SK_V*m.z))];
 }
-fn skGrad(j:u32,T:vec3i,v:vec3i)->vec3f{
-  return vec3f(skFine(j,T,v+vec3i(1,0,0))-skFine(j,T,v-vec3i(1,0,0)),skFine(j,T,v+vec3i(0,1,0))-skFine(j,T,v-vec3i(0,1,0)),skFine(j,T,v+vec3i(0,0,1))-skFine(j,T,v-vec3i(0,0,1)));
+// The field's gradient across an edge, at its crossing: each transverse axis's central difference at the two endpoints,
+// smoothed by a 3 × 3 binomial (1 2 1 by 1 2 1, over 16) across that axis (along the edge and along the other transverse
+// axis), then mixed to the crossing. The records' surface is bumpy at h / 4 (a sparse stream's records jitter by its
+// width), and central differences alone shaded each bump as a facet. The component along the edge is the edge's own
+// difference (skVertex), so it is not computed here. The two endpoints share their reads: 32 a crossing (the 8
+// transverse neighbours' columns of 4 along the edge), where each endpoint's full smoothed gradient would take 54. The
+// stencil reaches one vertex an axis, the field's apron, so a face vertex's normal is the same from both tiles.
+fn skEdgeNormal(j:u32,T:vec3i,pa:vec3i,A:vec3i,t:f32)->vec3f{
+  let ax=abs(A);let B=vec3i(ax.z,ax.x,ax.y);let C=vec3i(ax.y,ax.z,ax.x);
+  var b0=0.0;var b1=0.0;var c0=0.0;var c1=0.0;
+  for(var u=-1;u<=1;u++){for(var w=-1;w<=1;w++){
+    if(u==0&&w==0){continue;}
+    let q=pa+u*B+w*C;let fm=skFine(j,T,q-A);let f0=skFine(j,T,q);let f1=skFine(j,T,q+A);let f2=skFine(j,T,q+2*A);
+    let sa=fm+2.0*f0+f1;let sb=f0+2.0*f1+f2;
+    if(u!=0){let k=f32(u*(2-abs(w)));b0+=k*sa;b1+=k*sb;}
+    if(w!=0){let k=f32(w*(2-abs(u)));c0+=k*sa;c1+=k*sb;}
+  }}
+  return (mix(b0,b1,t)*vec3f(B)+mix(c0,c1,t)*vec3f(C))/16.0;
 }
 const SK_CORNER=array<vec3i,8>(vec3i(0,0,0),vec3i(1,0,0),vec3i(1,1,0),vec3i(0,1,0),vec3i(0,0,1),vec3i(1,0,1),vec3i(1,1,1),vec3i(0,1,1));
 // Cube c (global) is the tile's: inside the fine cells, or one past them on a capped face, and its clamped cell's tile is T.
@@ -571,8 +587,7 @@ fn skVertex(j:u32,T:vec3i,c:vec3i,edge:u32,value:ptr<function,array<f32,8>>)->Su
   // The gradient's component along the edge is the edge's own difference (exact, its sign the crossing's; the case's
   // values, fa − fb = F (φb − φa)); the others the endpoints' central differences, mixed (a sheet under two fine cells
   // thick confounds those alone).
-  let d=vec3f(pb-pa);var nn=mix(skGrad(j,T,pa),skGrad(j,T,pb),t);
-  nn+=d*(2.0*(fa-fb)/f32(SK_F)-dot(nn,d));
+  let d=vec3f(pb-pa);var nn=skEdgeNormal(j,T,pa,pb-pa,t)+d*(2.0*(fa-fb)/f32(SK_F));
   if(dot(nn,nn)<1e-20){nn=vec3f(0.0,1.0,0.0);}
   return SurfaceVertex(vec4f(SK_ORIGIN+mix(vec3f(pa),vec3f(pb),t)*SK_FH,1.0),vec4f(normalize(nn),0.0));
 }

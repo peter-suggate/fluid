@@ -357,7 +357,7 @@ test("the mesh's winding and normals: the table's, outward, through a sheet thin
   // t = 1.1, 2026-11-30), where a sheet under two fine cells thick turns the central differences inward.
   assert.ok(code.includes("vertices[at]=va;vertices[at+1u]=vb;vertices[at+2u]=vc;"), "the table's winding");
   assert.ok(!code.includes("let geometric=cross("), "no vote by the normals");
-  assert.ok(code.includes("let d=vec3f(pb-pa);var nn=mix(skGrad(j,T,pa),skGrad(j,T,pb),t);") && code.includes("nn+=d*(2.0*(fa-fb)/f32(SK_F)-dot(nn,d));"), "the edge's own difference");
+  assert.ok(code.includes("let d=vec3f(pb-pa);var nn=skEdgeNormal(j,T,pa,pb-pa,t)+d*(2.0*(fa-fb)/f32(SK_F));"), "the edge's own difference");
   const table = (name: string) => [...marchingCubesLookupWGSL.split(`${name}=array<u32,256>(`)[1]!.split(")")[0]!.matchAll(/0x([0-9a-f]+)u/g)].map(m => parseInt(m[1]!, 16));
   const LO = table("MC_TRI_LO"), HI = table("MC_TRI_HI"), EA = [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3], EB = [1, 2, 3, 0, 5, 6, 7, 4, 4, 5, 6, 7];
   const CORNER: V3[] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
@@ -404,6 +404,63 @@ test("the mesh's winding and normals: the table's, outward, through a sheet thin
   }
   assert.equal(faces, 8, "two faces a cube, two sides of the sheet");
   assert.ok(centralInward > 0, "the central differences alone fail the thin sheet (the test bites)");
+  // Smoothed across the axis (the kernel's skEdgeNormal, 2026-12-08: a 3 × 3 binomial of each transverse axis's central
+  // differences on the endpoint's plane across it, mixed to the crossing): the sparse stream's normals (five records an h within 0.6 h of its axis, the field
+  // test's) vary less from crossing to crossing than the central differences', which shaded each record's bump as a
+  // facet. Wider footprints smooth more (a 5³ box of differences two vertices apart: 2.8° against 7.7°) but reach past
+  // the field's one-vertex apron, so a face vertex's normal would differ between its two tiles.
+  assert.ok(code.includes("let q=pa+u*B+w*C;let fm=skFine(j,T,q-A);let f0=skFine(j,T,q);let f1=skFine(j,T,q+A);let f2=skFine(j,T,q+2*A);") && code.includes("return (mix(b0,b1,t)*vec3f(B)+mix(c0,c1,t)*vec3f(C))/16.0;"), "the smoothed gradient, the endpoints' reads shared");
+  const sparse: V3[] = [];
+  for (let k = 0; k < 64; k++) { const r = 0.9 * jitter(5 * k + 7) ** 2, a = 2 * Math.PI * jitter(5 * k + 8); sparse.push([8.5 + r * Math.cos(a), (k + jitter(5 * k + 9)) / 4, 8.5 + r * Math.sin(a)]); }
+  const F = skinField(sparse, () => 0.5, [1, 0, 1], [3, 4, 3]);
+  const D = (v: V3, a: V3) => F(v3([v[0] + a[0], v[1] + a[1], v[2] + a[2]])) - F(v3([v[0] - a[0], v[1] - a[1], v[2] - a[2]]));
+  const AX: V3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const centralG = (v: V3) => v3(AX.map(a => D(v, a)));
+  const smoothG = (v: V3) => v3(AX.map((a, k) => { const [b, c] = AX.filter((_, q) => q !== k) as [V3, V3]; let s = 0;
+    for (const u of [-1, 0, 1]) for (const w of [-1, 0, 1]) s += (2 - Math.abs(u)) * (2 - Math.abs(w)) * D(v3([v[0] + u * b[0] + w * c[0], v[1] + u * b[1] + w * c[1], v[2] + u * b[2] + w * c[2]]), a);
+    return s / 16; }));
+  // Roughness: the mean angle between the normals at crossings on neighbouring parallel edges (the same edge one
+  // fine cell up, along the stream).
+  const err = { central: 0, smoothed: 0, n: 0 };
+  const normalAt = (g: (v: V3) => V3, pa: V3, d: V3) => {
+    const pb = v3(pa.map((c, q) => c + d[q]!)), fa = F(pa), fb = F(pb);
+    if ((fa < 0) === (fb < 0)) return undefined;
+    const t = fa / (fa - fb), ga = g(pa), gb = g(pb), m = v3(ga.map((c, q) => c + t * (gb[q]! - c)));
+    const nn = v3(m.map((c, q) => c + d[q]! * (2 * (fb - fa) - dot(m, d)))), l = Math.hypot(...nn);
+    return v3(nn.map(c => c / l));
+  };
+  // The kernel's form (a CPU mirror of skEdgeNormal: 32 reads a crossing, the two endpoints sharing their columns along
+  // the edge, the edge's own difference along it) is the endpoints' full smoothed gradients mixed, to rounding.
+  const edgeNormal = (pa: V3, d: V3) => {
+    const pb = v3(pa.map((c, q) => c + d[q]!)), fa = F(pa), fb = F(pb), t = fa / (fa - fb);
+    const ax = v3(d.map(Math.abs)), B: V3 = [ax[2], ax[0], ax[1]], C: V3 = [ax[1], ax[2], ax[0]];
+    let b0 = 0, b1 = 0, c0 = 0, c1 = 0;
+    for (const u of [-1, 0, 1]) for (const w of [-1, 0, 1]) {
+      if (u === 0 && w === 0) continue;
+      const at = (s: number) => F(v3(pa.map((c, q) => c + u * B[q]! + w * C[q]! + s * d[q]!)));
+      const [fm, f0, f1, f2] = [at(-1), at(0), at(1), at(2)], sa = fm + 2 * f0 + f1, sb = f0 + 2 * f1 + f2;
+      if (u) { const k = u * (2 - Math.abs(w)); b0 += k * sa; b1 += k * sb; }
+      if (w) { const k = w * (2 - Math.abs(u)); c0 += k * sa; c1 += k * sb; }
+    }
+    const bt = (b0 + t * (b1 - b0)) / 16, ct = (c0 + t * (c1 - c0)) / 16;
+    const nn = v3([0, 1, 2].map(q => bt * B[q]! + ct * C[q]! + d[q]! * 2 * (fb - fa))), l = Math.hypot(...nn);
+    return v3(nn.map(c => c / l));
+  };
+  let mirrorErr = 0;
+  for (let j = 20; j < 44; j++) for (let k = 24; k < 44; k++) for (let i = 24; i < 44; i++) for (const d of [AX[0]!, AX[2]!]) {
+    const a0 = normalAt(centralG, [i, j, k], d), a1 = normalAt(centralG, [i, j + 1, k], d);
+    if (!a0 || !a1) continue;
+    const full = normalAt(smoothG, [i, j, k], d)!, shared = edgeNormal([i, j, k], d);
+    // An edge the table walks backwards (pb − pa negative, MC edges 2, 3, 6, 7) gives the same normal.
+    const reversed = edgeNormal(v3([i + d[0], j + d[1], k + d[2]]), v3(d.map(c => -c)));
+    mirrorErr = Math.max(mirrorErr, Math.hypot(...sub(full, shared)), Math.hypot(...sub(reversed, shared)));
+    const b0 = normalAt(smoothG, [i, j, k], d)!, b1 = normalAt(smoothG, [i, j + 1, k], d)!;
+    const ang = (x: number) => Math.acos(Math.max(-1, Math.min(1, x))); err.central += ang(dot(a0, a1)); err.smoothed += ang(dot(b0, b1)); err.n++;
+  }
+  const deg = (r: number) => +(r / err.n * 180 / Math.PI).toFixed(1);
+  console.log("SKIN_NORMALS", JSON.stringify({ crossings: err.n, centralDeg: deg(err.central), smoothedDeg: deg(err.smoothed) }));
+  assert.ok(mirrorErr < 1e-9, `the shared-read form is the full form: ${mirrorErr}`);
+  assert.ok(err.n > 100 && err.smoothed < 0.9 * err.central, `the smoothed normals' roughness: ${deg(err.smoothed)}° against ${deg(err.central)}°`);
 });
 
 test("the scene: validation, refusal, re-seeding, the scenes that draw it", () => {

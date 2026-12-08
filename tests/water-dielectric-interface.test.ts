@@ -22,7 +22,7 @@ test("dielectric exit reflectance is analytic, continuous at critical angle, and
   // (a black studio sky drew every total internal reflection black), the environment only where it meets none.
   assert.doesNotMatch(compositeShader,/waterEnvironmentRadiance\(internalReflection\)/,"the internally reflected ray is not shaded by the sky");
   assert.equal((compositeShader.match(/internalWaterReflection\((back\.xyz|exitPoint),internalReflection,cellSize,exitReflectance\)/g)??[]).length,2,"both intervals march the internal reflection");
-  assert.match(compositeShader,/fn internalWaterReflection\([^)]*\)->vec3f\{[\s\S]*?internalReflectionHit\([\s\S]*?unifiedAbsorbingTransmission\(dry,waterAbsorption\(\),waterScatter\(\),hit\.z\)/,"the receiver absorbed over the reflected leg");
+  assert.match(compositeShader,/fn internalWaterReflection\([^)]*\)->vec3f\{[\s\S]*?internalReflectionHit\([\s\S]*?waterBodyTransmission\(dry,hit\.z,direction\)/,"the receiver absorbed over the reflected leg");
 });
 
 test("GPU exact Fresnel matches CPU at water exit, TIR, reciprocal entrance and index-matched boundaries",{skip:!process.env.WEBGPU_NODE_MODULE},async()=>{

@@ -885,6 +885,9 @@ export function validateScene(scene: SceneDescription): string[] {
         errors.push(`Water ${label} must contain three non-negative finite channels`);
       }
     }
+    if (optics.scatterAlbedo !== undefined && (optics.scatterAlbedo.length !== 3 || !optics.scatterAlbedo.every((channel) => Number.isFinite(channel) && channel >= 0 && channel < 1))) {
+      errors.push("Water scatter albedo must contain three finite channels in [0, 1)");
+    }
     // A refractive index under one inverts the interface and there is nothing
     // to refract at exactly one; the composite would then shade air as water.
     if (optics.indexOfRefraction !== undefined && !(optics.indexOfRefraction > 1 && optics.indexOfRefraction <= 2)) {

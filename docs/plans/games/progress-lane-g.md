@@ -2159,3 +2159,178 @@ frame's mesh.
   (skin1 and skin3: about 3.3), so +0.8 ms is an upper bound, not a clean price.
 - The awning streams and pools look the same as skin1. The film down the bowl's outer wall at t300 is in skin3 as well,
   so it is the overflow's state, not the claim. The canopy's rain splashes draw nothing new.
+
+## Water body optics: the four defects fixed (lane G, 2026-12-08)
+
+The glassy falls had four renderer causes: the body's colour had no light in it, a pixel with no exit found went
+through unrefracted, the skin's normals were faceted at h / 4, and the plunge's air was laid over the reflection. Each
+fix below has its probe regression outside the games and Canal captures before and after. Per the coordinator's rule,
+the two that change a look's colour (lit in-scattering, in-body aeration) are new optics fields a look opts into; a
+look that does not author them renders exactly as before. Codex owns the per-game values (Request below).
+
+**What changes for the other three games** (Broadside, Duck Net, Dam Keeper: they author neither opt-in field and do
+not draw the particle skin): only changes 1 and 3, the refracted receiver and the slab exit for a missing back face.
+Their water colour, aeration and highlight are unchanged. Captures (HEAD 8bc20016e = g-head31 against the commit's
+optics files = g-opt5/g-opt6, one quiet run each): Dam Keeper `dam-keeper/dam-before` against `dam-after` (t450),
+Broadside `optics-price/bs-head31` against `bs-opt6` (t300), Duck Net 3 `optics-price/duck-head31` against `duck-opt6`
+(t300). All look the same; the only visible difference is the refraction under Broadside's jetty, which now comes from
+the receiver. Side-by-side crops in `fluid-scratch/games/optics-price/crops/` (`dam-450.png`, `bs-300.png`,
+`duck-300.png`).
+
+### The fixes
+
+**What was wrong.** At the Canal falls, the skin stream (snapshot g-skin4) refracted the wall behind it as jagged,
+stair-stepped shards. I mapped which branch of the composite each pixel takes, using debug colours in snapshot
+g-opt0 (diagnostic only):
+- the falls take the ordinary refract-out branch;
+- the channels take the contact branch;
+- a few silhouette pixels take the unrefracted fallback.
+
+So the shards came from the refract-out branch. That branch took the background from a point a fixed
+0.55 m + 0.45·thickness along the outgoing ray. A fall a few centimetres in front of a wall refracted a patch from half
+a metre away, and every small tilt of its normals threw that patch across the screen.
+
+**Change 1: the refracted background comes from its receiver** (`refractedReceiverUV`, webgpu-water-pipeline.ts).
+- The outgoing ray is marched to where it meets the dry scene's depth. This is the same march an internal reflection
+  already uses (`internalReflectionHit`): geometric steps from one cell, then bisection, accepted when the overshoot is
+  within the bracket.
+- A ray that meets no receiver (it leaves the screen, or passes behind a silhouette) keeps the old throw, which
+  `refractedBackground` resolves to the environment off screen.
+- Both the front water interval and the rear interval (`compositeRearWater`) use it.
+- Regression `lib/core/water-refraction-receiver.test.ts`: a CPU mirror of the march, on a pinhole camera looking at a
+  wall, with a 1 cm fall 4 cm in front of it whose faces wobble by up to 12°:
+  - the march lands within 0.03 px of the exact receiver;
+  - the wall's image moves 1.9 px on average with the wobble; the fixed throw moved it 15.2 px;
+  - string checks confirm both intervals use the receiver.
+
+**Change 2: smoothed skin normals** (`skEdgeNormal`, brick-detail-skin.wgsl.ts; only scenes that draw the particle
+skin, `fluid.particleSkin`: Canal and the awning probe).
+- Each transverse axis's central difference is now averaged across that axis with a 3 × 3 binomial (1 2 1 by 1 2 1,
+  over 16), at both endpoints of the crossing's edge, and mixed to the crossing. The component along the edge stays the
+  edge's own difference.
+- The first form (a full smoothed gradient at each endpoint, 54 reads each) cost the awning +10.6 ms a step (47.8 →
+  58.5 ms, HEAD and snapshot back to back) and Canal L1 +3.3 ms a tick (11.65 → 14.9 ms). The committed form shares
+  the endpoints' reads, 32 a crossing against 108, and drops the along-edge sums the edge difference replaced anyway;
+  a CPU mirror equals the full form to 1e-9, both edge directions.
+- The stencil reaches one vertex per axis, which is the field's apron. So a face vertex gets the same normal from both
+  tiles, and no new workgroup memory is needed.
+- A wider stencil cannot fit: the apron is one vertex, and the 32 KB workgroup limit rules out a wider one.
+- Regression (brick-detail-skin.test.ts, "winding and normals"): on the sparse stream field, I measured the mean angle
+  between the normals at adjacent edge crossings (265 crossings). It drops from 7.7° with central differences to 6.6°.
+- The skin's remaining roughness is its geometry: the records are sparse across a thin stream. That is the reseeding
+  task, next.
+
+**Change 3: one transmission path** (`fragmentMain`, webgpu-water-pipeline.ts).
+- Before: a front interval whose mesh exit was not found (silhouettes, thin sheets whose back face fell outside the
+  depth bracket) returned the dry pixel straight through, unrefracted and unabsorbed. That is the glassy cut-out look
+  along a thin stream's edges.
+- Now such a pixel leaves through a slab back face parallel to the front (`exitPoint=front+inside·thickness`,
+  `exitN=-n`) and takes the same refract-out branch as every other pixel: receiver, Beer–Lambert, in-scattering. Through
+  a slab the outgoing ray is parallel to the camera ray, so the background is the dry pixel shifted by the sheet, as it
+  physically is.
+- One fail-safe stays: in the contact branch, when the march to an opaque solid's exit fails, the background UV is the
+  pixel's own. It is rare (the march is bracketed by the solid's depth) and documented in place.
+- Regression (`water-refraction-receiver.test.ts`, "one transmission path"): string checks that the fallback is gone
+  and the missing exit refracts out; a slab's outgoing direction equals the camera ray to 1e-6.
+
+**Change 4: lit in-scattering for the body's colour** (`waterInScatter`, webgpu-water-pipeline.ts;
+`waterScatterFluence`/`waterLitInScatter`, webgpu-lighting.ts).
+- Before: the body's colour was `scatter·(1−e^{−σL})`, a fixed radiance with no light in it. Shade, dusk and night
+  water glowed the same teal as noon water, and a sheet's colour did not depend on how it was lit.
+- Now `scatter` may be authored as a single-scattering albedo (`scatterAlbedo`). The in-scattered radiance is isotropic
+  single scattering of the light that enters the body under a flat surface:
+  - sun: `key·T(c)·c/c_r`, T the dielectric transmittance at the sun's elevation c, c_r the refracted cosine;
+  - sky: `n²·0.934·2π(1−cosθc)·sky(up)` (the sky dome compressed into Snell's window);
+  - light to a scatterer at depth is extinguished along its own path, `κ = g·descent` (g = 1/c_r for the sun, 1.2 for
+    the diffuse sky), so radiance = `ω·Σ F·(1−e^{−σ(1+κ)L})/(4π(1+κ))`.
+- Deep water seen from above is now about half as bright as edge-on (the light reaching depth is used up), shade is
+  darker than sun, and the glow scales with the light.
+- **Opt-in (the coordinator's rule: reviewed looks must not shift while a Request waits).** The existing `scatter`
+  keeps its meaning, an unlit radiance. The lit model runs only where a document authors the new `scatterAlbedo`; every
+  other document, with or without `scatter`, takes the unlit path exactly as before (lane 7's z flag is 0).
+  `waterScatterAlbedoFor(scatter, fluence)` converts a look's `scatter` to the albedo that matches it for a horizontal
+  view into deep water under the look's own sun and sky; `WATER_SCATTER_ALBEDO_DEFAULT` [0.058, 0.2393, 0.2899] is
+  that conversion of `WATER_OPTICS.scatter` under the default environment.
+- Measured on a still pool (CPU model, `WATER_LIT_STILL_POOL`): a converted look over a 0.3 m pool is 0.93 (red) /
+  0.98 / 0.99 of the unlit look at any view elevation; a 3 m pool is 0.6 / 0.86 / 0.9. So the conversion is close
+  where the water is shallow and darker where it is deep or shaded, which is the point of the model, and why each
+  game adopts it after review rather than automatically.
+- Regression `lib/core/water-lit-scattering.test.ts` (CPU model + the WGSL lifted onto the GPU, 5 cases within 1e-4):
+  - calibration: default returns `WATER_OPTICS.scatter` within 2e-4; shade [0.0078,0.0402,0.036] < sun
+    [0.012,0.055,0.049]; a quarter of the light gives a quarter; night gives 0;
+  - depth: deep water from above is 1/2.25–1/2.05 of edge-on; monotone in thickness; a 1 cm sheet under 2 % of the deep
+    glow; converged by 6 m;
+  - the composite's three legs (front, rear, internal reflection) all use `waterBodyTransmission`.
+
+**Change 5: aeration whitens the body, under the reflection** (`aeratedBody`; opt-in `aerationInBody`).
+- Before: bubble cover was an overlay on the finished pixel, over the Fresnel reflection and the specular, so plunge
+  foam flattened the highlight and the sky's reflection.
+- Now, for water pixels, the cover from the aeration pass (the body's air, as the physics deposits it) scatters inside
+  the transmitted term: `mix(transmitted, aerationRadiance, cover)`, before the Fresnel mix and the specular. Spray
+  pixels with no water behind them keep the overlay. Known approximation: spray in front of a water surface is also put
+  under that pixel's reflection.
+- Opt-in: a look that does not author `aerationInBody` gets no cover in the body (`aeratedBody(x, 0)` returns x) and its
+  water pixel ends in `finishAerated`, the overlay, exactly as before (lane 7's w flag is 0).
+- Regression `tests/water-aeration.test.ts`: lifts the cover and radiance functions; order checks that
+  `aeratedBody(waterBodyTransmission(` precedes the Fresnel mix, which precedes the specular.
+
+### Captures (Canal L1 and the awning probe; one quiet run each)
+
+Snapshots: before g-skin4 (8bc20016e's skin), mid g-opt3 (receiver and the first normals), after g-opt4 (all four
+fixes, with Canal's and the awning's looks given `scatterAlbedo` and in-body aeration in the snapshot only). Directories
+under `fluid-scratch/games/canal-digger/`: `skin4-l1`, `opt3-l1`, `opt4-l1`, `skin4-aw`, `opt4-aw`. Crops in
+`optics-price/crops/`.
+- L1 won, score 90, in all three.
+- Falls (`o4-fall1000.png`, `o4-fall1300.png`): before, the stream is a brown, glassy cut-out with shards. After, it
+  reads as water: pale, refracting the wall where it stands, white where the plunge carries air, and the pool below
+  takes the body's teal from its depth.
+- Side (`o4-side1000.png`, zoom `o4-side1000z.png`): the shards' jagged displacement is gone. Pale-blue and dark-teal
+  patches remain inside the upper stream in both mid and after, most likely internal reflections at the skin's crumpled
+  back faces (not yet confirmed by a branch map). That is geometry (sparse records across a thin stream), the reseeding task.
+- Play camera (`o4-play1300.png`): the falls and channels are a little whiter and less see-through; the colour of the
+  wide water is the same.
+- Awning (`o4-aw-notch.png`, `o4-aw-canopy.png`): the streams whiten where they strike the bowls; the bowls and the
+  canopy are unchanged.
+- Fresnel and specular at the play camera: unchanged in method. With aeration under them, by construction the highlight
+  stays on top of the foam rather than being covered by it; the captures do not resolve a highlight on the plunge.
+
+### Cost
+
+Back to back, quiet (load under 6, 5-minute load under 8):
+
+| Scene | HEAD (g-head31) | After | Note |
+|---|---|---|---|
+| Broadside, period p50 / mean | 39.01 / 40.64 ms | 39.37 / 39.84 ms | receiver + slab only: within noise |
+| Duck Net 3, period p50 / mean | 40.25 / 41.82 ms | 40.14 / 40.45 ms | receiver + slab only: within noise |
+| Dam Keeper, period p50 | 16.28 ms | 16.31 ms | receiver + slab only |
+| Awning, step p50 | 47.81 ms | 48.99 ms | + shared-read skin normals (+1.2 ms) |
+| Canal L1, wall per tick | 11.65 ms (skin4) | 11.38 ms | none visible |
+
+The attribution of the first normals' +10.6 ms (awning): all fixes 58.45 ms; the same without the receiver march
+58.81 ms. So the march costs nothing measurable, and the whole cost was the normals' 108 reads a crossing.
+
+### Request to Codex (scenes): adopt the lit body colour and in-body aeration per game
+
+Each game's look.ts can opt in with `water.optics.scatterAlbedo` (lit body colour) and `water.optics.aerationInBody:
+true` (the plunge's air under the reflection). Values converted from each look's current `scatter` by
+`waterScatterAlbedoFor` under the look's own sun and sky, so a horizontal view into deep water keeps today's colour:
+
+| Game | `scatter` today | `scatterAlbedo` |
+|---|---|---|
+| Canal Digger | [.009, .17, .14] | [.0247, .5088, .4388] |
+| Duck Net | [.012, .185, .15] | [.0304, .5141, .4781] |
+| Dam Keeper | [.012, .19, .145] | [.0358, .6403, .5537] |
+| Broadside | [.0025, .155, .077] | [.0074, .3969, .1512] |
+
+What to expect: shallow water (0.3 m) keeps its colour within a few percent (red 0.93, green 0.98, blue 0.99 of
+today's); deep water (3 m) seen from above is darker (0.6 / 0.86 / 0.9); shaded water is darker than sunlit water, as
+it should be. A thin sheet's glow depends on the light it is in. Canal's captures with both fields are the "after"
+above (snapshot g-opt4). Keep `scatter` alongside or drop it; `scatterAlbedo` wins where both are set. Non-game scenes
+that author `scatter` (water-in-motion, the hero garden, the stair cube, scenes.ts) also stay unlit until converted.
+
+### Remaining
+
+- The pale and teal patches inside the Canal stream (most likely internal reflections at the skin's crumpled faces):
+  geometry, next under reseeding.
+- Spray in front of a water surface is put under that pixel's reflection when the look opts into in-body aeration.
+- The contact branch's fail-safe (its own pixel when the march to an opaque solid's exit fails) remains, documented.

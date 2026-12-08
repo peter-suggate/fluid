@@ -1,4 +1,5 @@
 import { agxToneMap, agxWGSL } from "./agx";
+import { dielectricInterfaceReflectance } from "./water-dielectric-interface";
 /** Linear RGB tuple used by the CPU side of the shared GPU material contract. */
 export type LinearRgb = readonly [red: number, green: number, blue: number];
 
@@ -51,6 +52,14 @@ export const WATER_OPTICS = Object.freeze({
 });
 
 /**
+ * The single-scattering albedo (`WaterOpticsAuthoring.scatterAlbedo`) that matches the default unlit
+ * `WATER_OPTICS.scatter` (`waterScatterAlbedoFor`): under the default environment preset's sun and sky, a horizontal
+ * view into deep water returns `WATER_OPTICS.scatter`; in a darker set it returns less, at night nothing. Not applied
+ * unless a document authors it.
+ */
+export const WATER_SCATTER_ALBEDO_DEFAULT: LinearRgb = [0.058, 0.2393, 0.2899];
+
+/**
  * What a scene may say about the water it is filled with.
  *
  * Every field is optional and falls back to `WATER_OPTICS`, so a document that
@@ -66,8 +75,26 @@ export const WATER_OPTICS = Object.freeze({
 export interface WaterOpticsAuthoring {
   /** Beer-Lambert extinction per metre, per channel. */
   readonly absorption_mInv?: LinearRgb;
-  /** Radiance the medium adds back as the beam is extinguished. */
+  /**
+   * Unlit: the radiance the medium adds back as the beam is extinguished, the same in sun, shade or night. Kept for
+   * the documents that author it; `scatterAlbedo` wins where both are given.
+   */
   readonly scatter?: LinearRgb;
+  /**
+   * Lit: the single-scattering albedo per channel, in [0, 1). The medium scatters the scene's sun (refracted through
+   * the surface) and sky isotropically, and the light reaching a scatterer is extinguished by its depth below the
+   * surface, so deep water viewed from above is darker than a sheet seen edge on (`waterScatterFluence`,
+   * `waterLitInScatter`). Opt-in: a document that does not author it keeps the unlit `scatter` (authored, or
+   * `WATER_OPTICS.scatter`) and renders as before. `waterScatterAlbedoFor` converts a look's unlit `scatter` to the
+   * albedo that matches it for a horizontal view into deep water under the look's own sun and sky.
+   */
+  readonly scatterAlbedo?: LinearRgb;
+  /**
+   * Opt-in: where a pixel shows water, the body's air (the aeration pass) scatters inside the transmitted light, under
+   * the surface's Fresnel reflection and highlight. Off (the default), the bubble cover is laid over the finished
+   * pixel, reflection and highlight included, as before 2026-12-08.
+   */
+  readonly aerationInBody?: boolean;
   readonly indexOfRefraction?: number;
   readonly fresnelF0?: number;
   /** Perceptual roughness for the surface highlight and reflection footprint, independent of mesh pitch. */
@@ -83,7 +110,12 @@ export interface WaterOpticsAuthoring {
 
 export interface ResolvedWaterOptics {
   readonly absorption_mInv: [number, number, number];
+  /** The unlit radiance, or (scatterLit) the single-scattering albedo. */
   readonly scatter: [number, number, number];
+  /** Whether `scatter` is an albedo the scene's light is scattered by (true) or an unlit radiance. */
+  readonly scatterLit: boolean;
+  /** Whether the bubble cover scatters inside the body's transmission (true) or over the finished pixel. */
+  readonly aerationInBody: boolean;
   readonly indexOfRefraction: number;
   readonly fresnelF0: number;
   readonly roughness: number;
@@ -115,10 +147,74 @@ function opticalScalar(value: number | undefined, fallback: number, minimum: num
  * absorption typed into an inspector should leave the water looking like water
  * rather than take the frame down.
  */
+/** The mean transmittance of a uniform sky through a flat air-water interface (Fresnel, n 1.333; diffuse reflectance
+ * 0.066). */
+export const WATER_SKY_TRANSMITTANCE = 0.934;
+/** The refracted sky light's path per unit depth below the surface (1 / its mean cosine inside the Snell window). */
+export const WATER_SKY_PATH_PER_DEPTH = 1.2;
+
+/**
+ * The fluence (W m⁻² sr⁰, as linear RGB) just under a flat water surface, from the sun and the sky. The sun's normal
+ * irradiance `key` at elevation cosine c enters with Fresnel transmittance T(c) and refracts to cosine c_r, so its
+ * beam's fluence is key T c / c_r. A uniform sky of radiance `sky` enters the Snell window (half angle θ_c,
+ * sin θ_c = 1/n) with its radiance raised by n², so its fluence is n² T̄ 2π (1 − cos θ_c) sky.
+ * Mirrors `waterScatterFluence` in the water composite.
+ */
+export function waterScatterFluence(keyDirection: LinearRgb, key: LinearRgb, sky: LinearRgb, ior: number): { sun: [number, number, number]; sky: [number, number, number]; sunPathPerDepth: number } {
+  const c = keyDirection[1] / Math.hypot(...keyDirection);
+  let sun: [number, number, number] = [0, 0, 0];let sunPath = 1;
+  if (c > 0) {
+    const cr = Math.sqrt(1 - (1 - c * c) / (ior * ior));
+    const t = 1 - dielectricInterfaceReflectance(c, 1 / ior);
+    sun = key.map(k => k * t * c / cr) as [number, number, number];sunPath = 1 / cr;
+  }
+  const window = 2 * Math.PI * (1 - Math.sqrt(1 - 1 / (ior * ior)));
+  return { sun, sky: sky.map(L => L * ior * ior * WATER_SKY_TRANSMITTANCE * window) as [number, number, number], sunPathPerDepth: sunPath };
+}
+
+/**
+ * The lit medium's in-scattered radiance along a path of `length` m whose direction descends `descent` (the path's
+ * downward direction cosine, nought for a path along the surface or rising): isotropic single scattering of albedo ω
+ * and extinction σ, the light reaching a scatterer at depth d extinguished as e^(−σ g d) (g its path per depth):
+ *   ∫₀ᴸ σ e^(−σ s) ω F e^(−σ g descent s) / 4π ds = ω F (1 − e^(−σ (1 + κ) L)) / (4π (1 + κ)),  κ = g · descent,
+ * summed over the sun and the sky. For κ = 0 it is the unlit model's form with scatter = ω F / 4π.
+ * Mirrors `waterLitInScatter` in the water composite.
+ */
+export function waterLitInScatter(albedo: LinearRgb, extinction: LinearRgb, fluence: ReturnType<typeof waterScatterFluence>, length: number, descent: number): [number, number, number] {
+  const d = Math.max(descent, 0);
+  return albedo.map((w, i) => {
+    let sum = 0;
+    for (const [F, g] of [[fluence.sun[i]!, fluence.sunPathPerDepth], [fluence.sky[i]!, WATER_SKY_PATH_PER_DEPTH]] as const) {
+      const k = 1 + g * d;sum += F * (1 - Math.exp(-Math.max(extinction[i]!, 0) * k * Math.max(length, 0))) / k;
+    }
+    return w * sum / (4 * Math.PI);
+  }) as [number, number, number];
+}
+
+/**
+ * The albedo that makes the lit model return an unlit look's `scatter` for a horizontal view into deep water
+ * (descent 0, L → ∞: ω (F_sun + F_sky) / 4π = scatter) under the given fluence. Seen from above, the converted look
+ * is darker than the unlit one (the light reaching depth is used up); the match is exact edge on. Channels are
+ * clamped below one; undefined where there is no light to scatter.
+ */
+export function waterScatterAlbedoFor(scatter: LinearRgb, fluence: ReturnType<typeof waterScatterFluence>): [number, number, number] | undefined {
+  const albedo = scatter.map((s, i) => 4 * Math.PI * s / (fluence.sun[i]! + fluence.sky[i]!));
+  if (!albedo.every(Number.isFinite)) return undefined;
+  return albedo.map(a => Math.min(Math.max(a, 0), 0.999)) as [number, number, number];
+}
+
+function albedoChannels(value: LinearRgb | undefined): [number, number, number] | undefined {
+  if (!value || value.length !== 3 || !value.every(channel => Number.isFinite(channel) && channel >= 0 && channel < 1)) return undefined;
+  return [...value] as [number, number, number];
+}
+
 export function resolveWaterOptics(authored?: WaterOpticsAuthoring): ResolvedWaterOptics {
+  const albedo = albedoChannels(authored?.scatterAlbedo);
   return {
     absorption_mInv: opticalChannels(authored?.absorption_mInv, WATER_OPTICS.absorption),
-    scatter: opticalChannels(authored?.scatter, WATER_OPTICS.scatter),
+    scatter: albedo ?? opticalChannels(authored?.scatter, WATER_OPTICS.scatter),
+    scatterLit: albedo !== undefined,
+    aerationInBody: authored?.aerationInBody === true,
     // Below one there is no interface to refract at, and above two the
     // composite's exit refraction total-internal-reflects on nearly every ray.
     indexOfRefraction: opticalScalar(authored?.indexOfRefraction, WATER_OPTICS.indexOfRefraction, 1, 2),
@@ -169,7 +265,7 @@ export function resolveWaterKeyLight(directional?: {
  *
  * Lanes 0-3 are the scene's medium and key; lanes 4-5 describe the caustic
  * receiver, which the renderer resamples from `scene.terrain`; lane 6 is the
- * final display grade; lane 7 carries surface roughness; lanes 8–10 carry the
+ * final display grade; lane 7 carries surface roughness, the cloud cover, whether the scatter is lit (an albedo) and whether the aeration is in the body; lanes 8–10 carry the
  * resolved environment palette. They live in one
  * buffer because all are per-scene facts consumed by the same compositor.
  */
@@ -216,7 +312,7 @@ export function packWaterSceneOptics(
     // gains as authored. Widening the block would have moved every lane offset
     // in two shaders for one float.
     grade.exposure, SCENE_TONE_CURVE_CODES[grade.toneCurve], grade.whiteBalance[0], grade.whiteBalance[2],
-    optics.roughness, environment?.skyCapture ? -1 - (environment.cloudCoverage ?? 0) : environment?.cloudCoverage ?? 0, 0, 0,
+    optics.roughness, environment?.skyCapture ? -1 - (environment.cloudCoverage ?? 0) : environment?.cloudCoverage ?? 0, optics.scatterLit ? 1 : 0, optics.aerationInBody ? 1 : 0,
     ...(environment?.lowerRadianceLinear ?? [0, 0, 0]), environment ? 1 : 0,
     ...(environment?.upperRadianceLinear ?? [0, 0, 0]), environment?.specularScale ?? 1,
     ...(environment?.accentRadianceLinear ?? [0, 0, 0]), environment?.accentPower ?? 3,
@@ -260,6 +356,8 @@ fn waterAbsorption() -> vec3f { return max(waterScene.absorptionIor.xyz, vec3f(0
 fn waterIndexOfRefraction() -> f32 { return max(waterScene.absorptionIor.w, 1.0); }
 fn waterScatter() -> vec3f { return max(waterScene.scatterFresnel.xyz, vec3f(0.0)); }
 fn waterFresnelF0() -> f32 { return clamp(waterScene.scatterFresnel.w, 0.0, 1.0); }
+fn waterScatterLit() -> bool { return waterScene.surface.z > 0.5; }
+fn waterAerationInBody() -> bool { return waterScene.surface.w > 0.5; }
 fn waterRoughness() -> f32 { return clamp(waterScene.surface.x, ${WATER_ROUGHNESS_MIN}, 1.0); }
 fn waterKeyAuthored() -> bool { return waterScene.keyDirectionAuthored.w > 0.5; }
 fn waterAuthoredKeyDirection() -> vec3f { return normalize(waterScene.keyDirectionAuthored.xyz); }
