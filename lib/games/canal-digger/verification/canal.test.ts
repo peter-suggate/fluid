@@ -45,8 +45,10 @@ test('every Canal Digger level is a valid brick-engine scene whose plan the app 
 test('terrain operations land on whole cells from the container corner', () => {
   const scene = createCanalDiggerScene(1);
   const [basin] = canalTerrainPatches(scene, [{ op: 'clear', min: [-1.75, 0.65, -0.15], max: [-1.45, 0.9, 0.15] }]);
-  assert.deepEqual(basin, { operation: 'clear', minimum: [5, 13, 17], maximumExclusive: [11, 18, 23] });
+  // 2.5 cm cells (CANAL_CELL_M) from the corner at (-2, 0, -1).
+  assert.deepEqual(basin, { operation: 'clear', minimum: [10, 26, 34], maximumExclusive: [22, 36, 46] });
   assert.throws(() => canalTerrainPatches(scene, [{ op: 'fill', min: [0, 0, 0], max: [0, 1, 1] }]), /empty/);
+  assert.throws(() => canalTerrainPatches(scene, [{ op: 'clear', min: [-1.74, 0.65, -0.15], max: [-1.45, 0.9, 0.15] }]), /lattice|cell/, 'a corner off the cell lattice');
 });
 
 test('a stroke stays in the dig area, a dig above bedrock, a wall clear of bodies', () => {

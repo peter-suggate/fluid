@@ -54,23 +54,34 @@ const ROUNDS: Record<CanalLevel, { title: string; intro: string; durationS: numb
     intro: "Float the little boat from the spring pond to the dock at the far edge. Dig a canal wide and deep enough for it; the water leaving through the dock's sluice carries it along." },
 };
 /** Brick pools, authored from each level's measured peaks plus 25% (no runtime growth). The default rule sizes particles
- * for the liquid at build (1024 here), not for a spring that runs the whole round. Peaks (GPU, 2026-12-05) are the larger
- * of an unplayed round (the spring spills where it can) and the scripted win: L1 f 207, c 14, k 127, 12343 particles;
- * L2 f 267, c 16, 24377; L3 (spring r 0.08) f 271, c 14, 17104. No round used a BULK16 record (b 0); b keeps 4 so a deep pool latches nothing. K is not a
- * peak: a live edit must fit every brick the voxels cut (brickStaticCutBricks; every brick holding terrain counts, so
- * digs never raise it), 415 on each level, plus the engine's BRICK_STATIC_EDIT_K (64) for built walls. */
+ * for the liquid at build (1024 here), not for a spring that runs the whole round. Peaks (GPU, 2026-12-08, h 2.5 cm,
+ * lane G `h25p-*`) are the larger of an unplayed round (the whole round: the spring spills where it can) and the
+ * scripted win (canal1, canal2u, canal3d): L1 f 603 (win), c 54 (win), 38810 particles (unplayed); L2 f 933, c 59,
+ * 68240 (unplayed); L3 f 1006, c 59, 108356 (unplayed). No round used a BULK16 record (b 0); b keeps 4. K is not a peak: a
+ * live edit must fit every brick the voxels cut (brickStaticCutBricks; every brick holding terrain counts, so digs
+ * never raise it), 1218 / 1217 / 1214 at 2.5 cm, plus the engine's BRICK_STATIC_EDIT_K (64) for built walls. */
 const CANAL_POOLS: Record<CanalLevel, NonNullable<SceneDescription["fluid"]["brickPools"]>> = {
-  1: { f: 259, c: 18, b: 4, k: 479, particles: 15429 },
-  2: { f: 334, c: 20, b: 4, k: 479, particles: 30472 },
-  3: { f: 339, c: 20, b: 4, k: 479, particles: 31290 },
+  1: { f: 754, c: 68, b: 4, k: 1282, particles: 48513 },
+  2: { f: 1167, c: 74, b: 4, k: 1281, particles: 85300 },
+  3: { f: 1258, c: 74, b: 4, k: 1278, particles: 135445 },
 };
+/** The fluid's finest cell, and the grid the Blender source snaps the levels to (source.cell_m, checked at build). At
+ * 5 cm a falling nappe (about 2 cm thick after a 0.35 m drop at about 0.6 L/s) is under half a cell and the level set
+ * cannot hold it, so the falls drew nothing between lip and pool. At 2.5 cm they draw as continuous streams (lane G
+ * captures, 2026-12-08). The user puts Canal's water quality ahead of its frame rate. */
+export const CANAL_CELL_M = 0.025;
+if (source.cell_m !== CANAL_CELL_M) throw new Error(`Canal Digger's levels are authored on ${source.cell_m} m, not the fluid's ${CANAL_CELL_M} m`);
 const ceil8 = (n: number) => Math.ceil(n / 8) * 8;
 export const CANAL_CONTROLS = "Drag: Dig | Shift+Drag/Right drag: Build wall";
 
 /** Terrain operations in the scene's voxel frame (cells from the container's -x, floor, -z corner). */
 export function canalTerrainPatches(scene: SceneDescription, ops: readonly TerrainOp[]): SolidWorldVoxelPatch[] {
   const h = scene.voxelDomain.finestCellSize_m, origin = [-scene.container.width_m / 2, 0, -scene.container.depth_m / 2];
-  const cell = (t: Triple) => t.map((value, i) => Math.round((value - origin[i]!) / h)) as unknown as SolidWorldCoordinate;
+  const cell = (t: Triple) => t.map((value, i) => {
+    const c = (value - origin[i]!) / h;
+    if (Math.abs(c - Math.round(c)) > 1e-6) throw new Error(`Canal Digger terrain op corner ${JSON.stringify(t)} is off the ${h} m lattice`);
+    return Math.round(c);
+  }) as unknown as SolidWorldCoordinate;
   return ops.map(op => {
     const minimum = cell(op.min), maximumExclusive = cell(op.max);
     if (!minimum.every((m, i) => maximumExclusive[i]! > m)) throw new Error(`Canal Digger terrain op is empty: ${JSON.stringify(op)}`);
@@ -85,7 +96,7 @@ export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
   const authored = source.levels.find(l => l.number === level);
   if (!authored) throw new Error(`Canal Digger has no level ${level}`);
   const [x, y, z] = source.extents_m, m = authored.markers, round = ROUNDS[level];
-  const scene = createEmptyScene({ sceneId: canalDiggerSceneId(level), extents_m: { x, y, z }, finestCellSize_m: source.cell_m, environment: canalPresentation.environment });
+  const scene = createEmptyScene({ sceneId: canalDiggerSceneId(level), extents_m: { x, y, z }, finestCellSize_m: CANAL_CELL_M, environment: canalPresentation.environment });
   scene.duration_s = round.durationS + 10;
   scene.systems = { ...scene.systems, fluid: true };
   scene.container = { ...scene.container, top: "open", fillFraction: 0 };
@@ -106,7 +117,7 @@ export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
   const terrain = canalTerrainPatches(scene, authored.terrain), cells = sceneLatticeDimensions(scene);
   scene.solidVoxels = [...terrain, ...solidVoxelShellForScene(scene)];
   scene.solidBoundary = { version: 1, dimensions: [ceil8(cells[0]!), ceil8(cells[1]!), ceil8(cells[2]!)],
-    cellSize_m: [source.cell_m, source.cell_m, source.cell_m], patchesKey: solidVoxelPatchesKey(terrain),
+    cellSize_m: [CANAL_CELL_M, CANAL_CELL_M, CANAL_CELL_M], patchesKey: solidVoxelPatchesKey(terrain),
     patchCount: terrain.length, collision: "voxels", bricks: [] };
   applyCanalLook(scene, level);
 

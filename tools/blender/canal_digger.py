@@ -21,7 +21,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 ARGS = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 SAMPLES = int(ARGS[ARGS.index('--samples') + 1]) if '--samples' in ARGS else 24
 RENDER = '--no-render' not in ARGS
-H = 0.05
+H = 0.025  # the grid the levels snap to: the fluid's finest cell (lib/games/canal-digger/scene.ts CANAL_CELL_M)
+TURF = 0.05  # the kelp (turf) layer over each terrace's sandstone
 EXTENTS = (4.0, 1.4, 2.0)  # x, y, z interior (metres); x in [-2, 2], z in [-1, 1]
 
 # Linear colours; warm and slightly desaturated so the voxel grass and clay read as a cosy diorama.
@@ -49,8 +50,8 @@ class Level:
 
     def ground(self, x0, x1, top, z0=-1.0, z1=1.0):
         """A terrace: clay to a grass layer one cell thick."""
-        self.fill((x0, 0, z0), (x1, top - H, z1), 'sandstone')
-        self.fill((x0, top - H, z0), (x1, top, z1), 'kelp')
+        self.fill((x0, 0, z0), (x1, top - TURF, z1), 'sandstone')
+        self.fill((x0, top - TURF, z0), (x1, top, z1), 'kelp')
 
     # ---- props -------------------------------------------------------------------------------------------------
     def part(self, kind, p, d, color, q=(1, 0, 0, 0), name=None):
@@ -194,13 +195,18 @@ def level_two(rnd):
     L.clear((-1.7, TOP - .1, .7), (X_TOP[1], TOP, .9))
     L.clear((X_MID[0], MID - .1, .7), (X_MID[1], MID, .9))
     L.clear((X_LOW[0], LOW - .1, .7), (X_STREAM[0], LOW, .9))
-    # An undershot wheel: water led over the drop gathers in a pool at its foot and runs out along a race, a 30 cm
-    # slot 20 cm deep, under the wheel, whose lower paddles dip into it. The race stops short; the player digs on
-    # from its end. The current, not falling water, drives it: the brick fluid couples to a body only through wet
-    # cells, so a sheet falling past paddles thinner than half a cell pushes nothing, while the race keeps them wet.
+    # An undershot wheel: water led over the drop gathers in a pool at its foot and runs out along a race under the
+    # wheel. The race is a 30 cm slot whose floor (0.425) sits 1.5 cm under the paddle tips (0.44), as a real
+    # undershot wheel's race fits its paddles. The whole current then passes through them, at about the speed the
+    # tailrace sill lets it leave. A deeper race (it was 20 cm, floor 0.35) ponds behind the sill the player digs at
+    # about 0.44. Its current crosses as a slow layer over still water, and part of it slips under the tips. At 2.5 cm
+    # cells that gap is resolved, and the wheel stalled at the buoyant rest of its dipped paddles (lane G,
+    # 2026-12-08). The race stops short; the player digs on from its end. The current, not falling water, drives it:
+    # the brick fluid couples to a body only through wet cells, so a sheet falling past paddles thinner than half a
+    # cell pushes nothing, while the race keeps them wet.
     L.markers['wheel'] = {'p': [-0.2, 0.66, 0.0], 'radius': .22, 'width': .28}
     L.clear((-0.8, MID - .2, -.2), (-0.3, MID, .2))
-    L.clear((-0.3, MID - .2, -.15), (0.05, MID, .15))
+    L.clear((-0.3, MID - .125, -.15), (0.05, MID, .15))
     for z in (-.2, .2):
         L.cyl((-0.2, MID + .055, z), .025, .055, 'teak', name='wheel post')
         L.box((-0.2, 0.66, z), (.04, .02, .03), 'oak', name='axle block')

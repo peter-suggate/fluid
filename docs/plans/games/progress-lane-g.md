@@ -1832,3 +1832,145 @@ Two contract changes, both from the coordinator's rulings on collision boxes:
 - **Configure.** `configure` without a rebuild keeps the live shot cuts. Changing the document's cuts there fails
   ("requires a rebuild").
 - **Lane G:** nothing changes unless a scene's dynamic body is a sampled volume, or its box-collider bodies take cuts.
+
+## Canal Digger falls: visual quality first (lane G, 2026-12-08)
+
+The coordinator's direction (from the user): make the falls beautiful and realistic, with continuous streams. No
+scene-specific hacks, and only general changes to the brick method. Canal's frame bar is deferred. The L1/L3 timing
+runs were dropped.
+
+Captures are in `~/code/me/fluid-scratch/games/canal-digger/<arm>-l1|l2/`:
+- The play camera: `t<tick>.png`.
+- Close cameras at the same state (`t<tick>-<name>.png`, via the harness's new `SHOT_CAMERAS`):
+  - L1: `fall` and `side`, on the top fall.
+  - L2: `fallA` (top fall), `fallB` (second fall, onto the pumpkin bed) and `sideA`.
+- Ticks: 700/1000/1300/1450 (L1) and 700/1000/1300/1400 (L2). Both rounds are won by about tick 1470, after which
+  the spring stops.
+
+Probe knobs live only in snapshot g-det31 (HEAD 8b32a03e2): `CANAL_CELL`, `CANAL_POOLS`, `CANAL_DETAIL` and
+`CANAL_SKIN` in scene.ts. GPU was about 10% busy before each run (another app), and the load was under 6/8. All
+times are the T-line step/period.
+
+### What reads wrong at HEAD (5 cm), arm `before`
+
+- **No falling stream.** Between the lip and the pool there is nothing drawn, though the water arrives (the beds
+  fill). Physics: about 0.6 L/s over a 0.35 m drop reaches 2.6 m/s, so the nappe is about 1.7–2 cm thick, under half
+  a 5 cm cell. The level set cannot hold it, so the cause is resolution, not the mesher.
+- **The lip** draws as a glassy level-set bulb.
+- **The impact** is soft white cotton-ball puffs. They are entirely aeration (they vanish with aeration off): each
+  sparse sample carries up to about 3.9 optical depth over a REACH-scaled footprint.
+- **L2 pool:** faceted refraction shards, and thin white lines along the water's edges.
+- **At the play camera** the water is nearly invisible: a clear, thin film over the bed.
+
+### Arms
+
+| Arm | What | L1 step mean / p50 | L2 step p50 / period p50 | Looks |
+|---|---|---|---|---|
+| before | HEAD, 5 cm | 7.75 / 1.86 | 15.25 / 17.54 | no stream, puffs |
+| det2r | automaticDetail {factor 2, budget 64} | 14.07 / 4.02 | 22.06 / 24.66 | no visible change |
+| det4r | automaticDetail {factor 4, budget 64} | fails | – | the fine engine reports PARTICLES then SEGMENTS (a back-trace overran NB_TRACE_CELLS) |
+| skin128 | particleSkin {budget 128} | 8.11 / 1.90 | 16.14 / 18.44 | the stream appears as a blob near the lip, then breaks |
+| h25 | finestCellSize 2.5 cm (pools f1848 c96 b16 k1848 p300k) | 9.21 / 1.83 | **18.15 / 20.52** | **a continuous fall, lip to pool (L2); about 2/3 of the drop (L1)** |
+
+The detail engine selects the falls: at L2 it has 159 candidates and 36 active, with live fine cells. But at factor 2
+(2.5 cm fine) it is one-way and only feeds the render's fine surface where the parent marks heat. The falling sheet
+stays sub-cell in the parent, and the parent's surface is what's drawn there, so nothing changes on screen. It costs
++2.2 ms (L1) and +6.8 ms (L2) for no visible gain.
+
+The skin's samples are present all the way down (OVERLAY=speed, arm `ovl-speed-l1`). In the lower fall they go
+single-file, 6–8 cm apart, which is physically right: one 15.6 cm³ record per about 7 cm of a 1.7 cm stream. The
+skin drops them because it needs SKIN_MIN_NEIGHBOURS = 3 within 2h and a tile mean of at least DETAIL_THIN_MIN = 1
+cell. The break is render-side.
+
+The 2.5 cm base wins per ms: about +3 ms at L2 (+19%) for the first continuous fall, against +6.8 ms for the detail
+engine with no change. Its peaks were f773 c54 and 45k particles (4x). Its aeration samples have a footprint half
+the size, so the impact reads as finer speckle at the play camera rather than puffs, though the puffs remain close
+up.
+
+Caveat (gameplay): at 2.5 cm the scripted L2 plan (canal2u) turned the wheel for only 1.3 of 4 s by tick 1450, so the
+round was not won. At 5 cm the wheel turned 4/4. The beds filled as before. The flow off the dug ditches onto the
+wheel changes with the cell size. This needs a look by whoever owns the plan and scene before the base cell changes.
+
+Arm `h25skin`: 2.5 cm base plus particleSkin {budget 256}.
+- Time: L1 step mean 9.86 / p50 1.85. L2 step p50 19.78 / period 22.21, about +1.6 ms over h25.
+- L1: the stream is continuous to the pool. The skin's lower part reads as crumpled foil, with jagged refraction
+  facets where the anisotropic kernels meet single-file samples.
+- L2: the skin crumples a sheet that h25 alone drew smooth. It looks worse.
+- The wheel turned 1.5/4 s at L2 (h25 alone: 1.3).
+
+Ranking per ms, by eye:
+1. h25 (+3 ms at L2): the clear win.
+2. h25skin: completes the L1 stream but makes the sheets noisier.
+3. skin alone: partial.
+4. Detail engine: no gain.
+
+Next general fixes (proposed to the coordinator, not built):
+- (a) **Whitewater footprint:** a screen-space, depth-aware, total-preserving spread of the aeration optical depth,
+  so sparse samples read as a thin wash and dense ones stay white, instead of cotton puffs.
+- (b) **Skin sparse streams:** recognise a single-file coherent stream (neighbours along v̂ within a stretched
+  reach, an anisotropy axis from the velocity) rather than the isotropic count of 3 within 2h, and smooth its
+  normals so it stops reading as foil.
+Each would get a weir/jet probe regression outside the games.
+
+### Known engine bug: automaticDetail factor 4 fails on Canal (recorded 2026-12-08, not the current priority)
+
+Canal Digger L1 with `automaticDetail {factor 4, budget 64}` (arm det4r, snapshot g-det31, h = 5 cm, so the fine
+engine runs at 1.25 cm) fails in the fine engine. It reports FAIL_PARTICLES and then FAIL_SEGMENTS (info
+0x4c540000, from nbxTraceFatal: a semi-Lagrangian back-trace overran NB_TRACE_CELLS).
+- The likely chain: the fine particle pool (max(4096, 400 f)) fills, then a fast nappe at about 2.6 m/s crosses
+  more than the trace allows at h/4.
+- Factor 2 runs clean on the same scene.
+- It fails explicitly, which is right, but it is still a bug: a fine engine must size its pools and trace reach for
+  the speeds its parent hands it.
+
+### Base cell 2.5 cm on all three levels, and why the L2 wheel stalled there (lane G, 2026-12-08)
+
+The coordinator's ruling: set the base to 2.5 cm on all three levels and re-author the pools from measured peaks. Find
+out physically why the wheel turned only 1.3–1.5 of 4 s at the finer cell, and fix the cause, not the threshold.
+
+**Why the wheel stalled (probes in g-det31, `wheel-*` captures, EXTRA_PROBES volume boxes, wheelX/wheelTop cameras).**
+- The race was a 20 cm deep pit (floor 0.35) under the wheel. The paddle tips reach down to y 0.44, so the pit's floor
+  sat 9 cm under them. Behind the player-dug tail sill (about 0.44) the pit ponds full. The ditch's current enters
+  over the ponded water as a slow surface layer (about 0.15 m/s) and part of it slips under the dipped paddles.
+- At 5 cm the pit was four cells deep and the layer two cells thick, so numerical mixing dragged the whole pond and
+  the transients spun the wheel past 4 s. At 2.5 cm the shear layer is resolved: the still water under it stays
+  still, the wheel settles at the buoyant rest of its dipped paddles, and ω goes negative while the pit fills
+  (buoyancy, not drive). The 5 cm wins came from the transient, not a steady drive.
+- Ruled out by probe: wheel height (y 0.60 wins at 5 cm only, `wheel-y60h25` / `wheel-y60h5`) and wheel density 950
+  (`wheel-d950`, `wheel-d950y60`: no change). The ditch delivers its flow at both cells (the beds fill alike), and the
+  wheel's objective counts |ω| from the same coupled body at both cells, so neither the gate nor the dug cross-section
+  is the cause.
+- So it is a level-geometry fault: a real undershot water wheel needs its race floor just under the paddle tips, so
+  the stream passes through the paddles instead of under them.
+
+**Fix (level, not threshold).** The race floor is now 0.425, 1.5 cm under the tips (`canal_digger.py`
+`L.clear((-0.3, MID - .125, -.15), (0.05, MID, .15))`; JSON regenerated, only that op changed). The objective, its
+minSpeed 0.6 and spinS 4 are unchanged. At 2.5 cm the wheel then turns at a steady ω 0.5–1.6 rad/s from about
+tick 480 and the round is won (`wheel-race42`, canal2u).
+
+Also in this change:
+- `CANAL_CELL_M = 0.025` in scene.ts drives finestCellSize_m and the solid boundary's cellSize_m, and the build
+  checks the source JSON's `cell_m` equals it. The terrain patches throw if a corner is more than 1e-6 off the lattice.
+- `canal_digger.py` snaps to H = 0.025 (the race needs it). The kelp turf layer keeps its 5 cm (`TURF`).
+- Codex: the scenery bake (`canal_digger_scenery.py`) reads the terrain ops, so the props and texture around the
+  raised race need a rebake.
+
+**Pools and gate at 2.5 cm (g-h25p = HEAD 8aff04257 + this change; timing mode, PIPELINE=1, one quiet run each).**
+Measured with open pools (`h25p-*`), authored at the larger peak + 25%, then rerun on the authored pools (`h25c-*`):
+
+| Level | scripted win (open pools) | unplayed round peak | pool f / c / b / k / particles | on authored pools |
+| --- | --- | --- | --- | --- |
+| 1 | canal1 won (by 1500 in 2 of 3 runs; 28/30 L at 1500 once), f 603 c 54, 16856 | f 581 c 52, 38810 | 754 / 68 / 4 / 1282 / 48513 | won T 1411, engine peak f 630 c 54 b 0 k 442, 12961 |
+| 2 | canal2u won 270 (T 1366), wheel 4/4, f 758 c 54, 46417; step p50 18.76 / p90 24.21 | f 933 c 59, 68240 | 1167 / 74 / 4 / 1281 / 85300 | won 280 T 1336, f 754 c 54 b 0 k 545, 46690 |
+| 3 | canal3d won 200 (docked T 831), f 420 c 36, 28181; step p50 15.4 | f 1006 c 59, 108356 | 1258 / 74 / 4 / 1278 / 135445 | won 200 T 868, f 433 c 43 b 0 k 299, 30283 |
+
+- K = cut bricks at 2.5 cm (1218 / 1217 / 1214, CPU `brickSceneSetup`) + 64. The race change cuts no extra brick.
+- The unplayed L2 round fills both beds and leaves the wheel at 0, as the 5 cm unplayed round did (`step/phys7`), so it
+  still wins nothing.
+- Step p50 at L2 18.8 ms against 15.3 at 5 cm (+3.5 ms), accepted (the frame bar is deferred).
+- Falls captures before (5 cm, `before-l1|l2`) and after (`h25p-l1|l2`), same cameras and ticks: at 2.5 cm both L2
+  falls run continuous from lip to pool (fallB: the sheet reaches the arch); at 5 cm the second fall broke into
+  fragments. The impact puffs remain; (a) is for them.
+- Unplayed rounds rerun on the authored pools (`h25c-l1none|l2none|l3none`): engine peaks f 580 / 930 / 1013, c 54 / 58 /
+  59, b 0, k 396 / 572 / 608, particles 39284 / 72953 / 99464. Nothing latched; every pool holds. Memory 140.7 / 209 /
+  227.6 MB.
