@@ -75,6 +75,14 @@ const definition = getSceneDefinition(sceneId), preset = getScenePreset(sceneId)
 const profile: any = definition.methodProfile ?? { methodId: "uniform-narrow-band-flip", quality: "balanced", overrides: {} };
 const method = getMethod(profile.methodId), values = resolveMethodValues(method, profile.quality, { ...method.appDefaults, ...profile.overrides });
 let scene = markSceneRevision(structuredClone(sceneDocument(definition)));
+// PROBE_ROUND=1: a catalog scene with no interaction (a probe outside the games, e.g. hose-tank) gets one inert round
+// (win "survive", an hour), so the brick engine's interactive step (external body authority) can play it. Nothing else
+// in the scene changes; its authored inflow runs ungated.
+if (process.env.PROBE_ROUND && !scene.interaction?.entities.length) {
+  const { gameDocument, gameEntity } = await import(R + "lib/games/kit/document.ts") as typeof import("../../lib/games/kit/document");
+  const { roundKind } = await import(R + "lib/games/kit/round.ts") as typeof import("../../lib/games/kit/round");
+  scene = markSceneRevision({ ...scene, interaction: gameDocument([gameEntity(roundKind, "round", { x: 0, y: 0, z: 0 }, { title: "Probe", durationS: 3600, win: "survive" })], () => undefined) });
+}
 // Node has no page origin: serve the renderer's "/assets/..." fetches from the checkout's public/ (as the dev server does).
 { const { readFile } = await import("node:fs/promises"); const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: any) => { const u = typeof input === "string" ? input : input?.url;
@@ -276,6 +284,7 @@ const edits: { tick: number; ms: number; patches: number; error?: string }[] = [
 const probeAllAB = Number(process.env.PROBE_ALL_AB ?? 0), probeAllPeriods = { every: [] as number[], sampled: [] as number[] };
 const probeAllEvery = (t: number) => probeAllAB ? Math.floor(t / probeAllAB) % 2 === 1 : process.env.PROBE_ALL === "every";
 let stepDoneAt = 0, stepMs = 0, tick = 0, all = { id: "probe/all", min_m: { x: -scene.container.width_m / 2, y: 0, z: -scene.container.depth_m / 2 }, max_m: { x: scene.container.width_m / 2, y: scene.container.height_m, z: scene.container.depth_m / 2 } };
+const extraProbes = JSON.parse(process.env.EXTRA_PROBES ?? "[]") as typeof all[];
 let peak = { f: 0, c: 0, particles: 0 }, lastVolumes: Record<string, number> = {}, fail: string | undefined;
 const capabilityHost = {
   scene: () => scene,
@@ -298,8 +307,11 @@ host = new SceneInteractionHost(scene, {
     // PROBE_ALL=every: every tick (the harness before 2026-12-07); PROBE_ALL_AB=N: every and sampled in alternating
     // N-tick blocks of one run, the periods booked like SUBMIT_AB's (PROBE_ALL_AB line).
     const probeAll = probeAllEvery(tick) || tick % 60 === 59 || tick === ticks - 1;
-    const result = fluidStepResult(await renderer.advanceInteractionFluid({ ...request, volumeProbes: [...(request.volumeProbes ?? []), ...(probeAll ? [all] : [])] }));
+    // EXTRA_PROBES='[{"id","min_m","max_m"},...]': more harness boxes, on the same ticks as the whole-container probe
+    // (their volumes join the T line's `vol`).
+    const result = fluidStepResult(await renderer.advanceInteractionFluid({ ...request, volumeProbes: [...(request.volumeProbes ?? []), ...(probeAll ? [all, ...extraProbes] : [])] }));
     stepDoneAt = performance.now(); stepMs = stepDoneAt - t; lastVolumes = { ...(result.volumes ?? {}) };
+    if (probeAll && extraProbes.length) console.log("P", tick, JSON.stringify(Object.fromEntries(extraProbes.map(p => [p.id, +((result.volumes ?? {})[p.id] ?? NaN).toFixed(5)]))));
     if (process.env.PHYS_TRACE) { const it = solver.info.pressureIterations ?? -1; pressureIterations.set(it, (pressureIterations.get(it) ?? 0) + 1); }
     const b = solver.info.brickEngine; if (b) { peak.f = Math.max(peak.f, b.peakF, b.liveF); peak.c = Math.max(peak.c, b.liveC); peak.particles = Math.max(peak.particles, b.particles); }
     return result;
@@ -358,6 +370,18 @@ for (tick = 0; tick < ticks; tick++) {
     await shoot(`t${tick}-${name}.png`); drawCamera = camera; await draw(); serialDraw = keep;
   }
   if (process.env.AERATION_AB && shots.has(tick)) await aerationAB(tick);
+  // SPREAD_AB=1: the same state drawn from the play camera and each SHOT_CAMERAS camera with the whitewater spread
+  // (water-aeration.ts whitewaterSpread) off and on, no step between: t<tick>-<camera>-ww0.png / -ww1.png.
+  if (process.env.SPREAD_AB && shots.has(tick)) {
+    const { setWhitewaterSpread } = await import(R + "lib/core/water-aeration.ts");
+    const keep: boolean = serialDraw; serialDraw = true;
+    for (const [name, c] of [["play", {}], ...shotCameras] as [string, object][]) {
+      drawCamera = { ...camera, ...c }; const arms: any[] = [];
+      for (const on of [false, true]) { setWhitewaterSpread(on); for (let k = 0; k < Number(process.env.SHOT_SETTLE ?? 4); k++) await draw(); await shoot(`t${tick}-${name}-ww${on ? 1 : 0}.png`); arms.push(await readTexture(swap!, 4)); }
+      console.log("SPREAD_AB", JSON.stringify({ tick, camera: name, onVsOff: compare(arms[0], arms[1], 4) }));
+    }
+    setWhitewaterSpread(true); drawCamera = camera; await draw(); serialDraw = keep;
+  }
   if (process.env.AHEAD_CHECK === "1" && shots.has(tick)) {
     const W = internals.waterPipeline;
     const mesh = async () => { const n = W.indirectBuffer, v = W.vertexBuffer, c = device!.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), m = device!.createBuffer({ size: v.size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
@@ -525,6 +549,9 @@ const passTrace = passTraces.length ? (() => { const labels = [...new Set(passTr
   const m = (v: number[]) => +([...v].sort((x, y) => x - y)[v.length >> 1] ?? NaN).toFixed(3);
   return { samples: passTraces.length, span: m(passTraces.map(t => t.span)), total: m(passTraces.map(t => t.total)), phases: Object.fromEntries(labels.map(l => [l, m(passTraces.map(t => t.phases[l] ?? 0))])) }; })() : undefined;
 if (passTrace) console.log("PASSTRACE", JSON.stringify(passTrace));
+// The engine's own latched pool peaks (brick-abi.ts H.PEAK_F..PEAK_PARTICLES, words 192-196), every run: authoring pools reads b and k too.
+{ const hdr: ArrayLike<number> | undefined = solver.brickEngine?.receipt?.header;
+  if (hdr) console.log("ENGINEPEAK", JSON.stringify({ f: hdr[192], c: hdr[193], b: hdr[194], k: hdr[195], particles: hdr[196], allocatedMB: +(solver.info.allocatedBytes / 2 ** 20).toFixed(1) })); }
 if (physTraces.length) { const labels = [...new Set(physTraces.flatMap(t => Object.keys(t.phases)))], tail = physTraces.slice(Math.min(5, physTraces.length - 1));
   const m = (v: number[]) => +([...v].sort((x, y) => x - y)[v.length >> 1] ?? NaN).toFixed(3), mean = (v: number[]) => +(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3);
   console.log("PHYSTRACE", JSON.stringify({ samples: tail.length, total: { p50: m(tail.map(t => t.total)), mean: mean(tail.map(t => t.total)) },

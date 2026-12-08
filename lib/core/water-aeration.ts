@@ -18,3 +18,16 @@ export function waterAeration(): boolean {
   return aeration ??= !(typeof process !== "undefined" && process.env?.NB_WATER_AERATION === "0");
 }
 export function setWaterAeration(on: boolean) { aeration = on; }
+
+/**
+ * Whitewater spread (webgpu-particle-overlay.ts PARTICLE_MOTION_SHEET): before the accumulation, a coverage pass counts
+ * how many Motion footprints overlap each sample's centre, and a sample with fewer than a sheet's worth widens its
+ * footprint so its fixed optical depth spreads thinner. Sparse spray reads as a thin wash rather than separate white
+ * puffs, while dense foam is drawn exactly as before. Each sample's total optical depth is kept. On by default;
+ * NB_WHITEWATER_SPREAD=0 in a Node process starts with it off.
+ */
+let spread: boolean | undefined;
+export function whitewaterSpread(): boolean {
+  return spread ??= !(typeof process !== "undefined" && process.env?.NB_WHITEWATER_SPREAD === "0");
+}
+export function setWhitewaterSpread(on: boolean) { spread = on; }

@@ -1974,3 +1974,45 @@ Measured with open pools (`h25p-*`), authored at the larger peak + 25%, then rer
 - Unplayed rounds rerun on the authored pools (`h25c-l1none|l2none|l3none`): engine peaks f 580 / 930 / 1013, c 54 / 58 /
   59, b 0, k 396 / 572 / 608, particles 39284 / 72953 / 99464. Nothing latched; every pool holds. Memory 140.7 / 209 /
   227.6 MB.
+
+### (a) Whitewater spread: adaptive footprint width, total optical depth kept (lane G, 2026-12-08)
+
+The impact's cotton-ball puffs were sparse Motion samples, each carrying a sphere's optical depth (up to about 3.9)
+over its own footprint. `webgpu-particle-overlay.ts` now widens a sparse sample's footprint (an adaptive kernel width,
+Silverman 1986 §5.3 / Abramson 1982):
+- A coverage pass (r16float, half resolution, additive) sums every Motion footprint's (1 − r²)² weight normalised to one
+  sample, times the sample's own whitewater opacity (t², the share of a full-energy sample's depth it carries).
+- In the accumulation each sample reads the coverage at its centre: n = max(1, C·π·r²/3). Its footprint is widened by
+  clamp(sqrt(SHEET / n), 1, sqrt(SHEET)) with SHEET = 4, and its depth density is scaled by the inverse area, so its
+  integral is unchanged. A sample with n ≥ 4 is drawn bit for bit as before.
+- `water-aeration.ts` `whitewaterSpread()` (default on; NB_WHITEWATER_SPREAD=0 or `setWhitewaterSpread(false)` turns it
+  off). The harness's `SPREAD_AB=1` draws each shot tick's frozen state off and on, from the play camera and every
+  SHOT_CAMERAS camera (`t<tick>-<camera>-ww0|1.png`). `PROBE_ROUND=1` lets the harness play a catalog scene with no
+  interaction (one inert survive round), so probes outside the games run on the same path.
+
+**First build's fault, found on the captures.** Coverage counted every drawn record, quiet ones included, so spray over
+calm water (the falls' pools) read as dense and was not spread. It is now weighted by each sample's whitewater opacity.
+
+**Regression** (`tests/whitewater-spread.test.ts`, GPU, synthetic records, no game). A 3-layer 8×8 saturated block, three
+lone saturated samples, and a dense block of quiet records behind the first lone sample:
+- the frame's total depth is kept (10045.633 off, 10045.617 on);
+- the dense block's inset (484 px, depth > 1) is identical bit for bit;
+- each lone sample keeps its window total (ratio 1.0000–1.0002), its peak drops to 0.250–0.252 of before (1/SHEET) and
+  its footprint covers 4.0× the pixels.
+- The pre-fix overlay fails it (the lone sample over the quiet block keeps its peak: 0.87 vs 0.25 expected), checked in
+  snapshot g-h25w.
+
+**Captures** (snapshot g-h25w = a37684205 + this change; `~/code/me/fluid-scratch/games/canal-digger/ww2-*`):
+- Canal L2 at 2.5 cm (`ww2-l2`, t1000 / t1390, play, fallA, fallB): the dense impact foam at the pumpkin bed is unchanged.
+  The lone puffs beside and above it turn into faint soft wisps. Up to 104k px change at fallB, max 88/255.
+- `hose-tank` (`ww2-hose`, outside the games, a 2.6 m/s jet onto a pool): little whitewater; small soft changes in the
+  plunge wisps (up to 20k px, max 21).
+- High-resolution dam break (`ww2-dam`, outside the games, t40–t140; `t70-crop.png` is a 2× side-by-side): the dense
+  crest foam stays white. **Trade-off:** at this distance a spray sample's footprint is a few pixels, and its peak
+  depth saturates the foam opacity. Spread 2× wider at a quarter of the depth, a lone droplet becomes a larger, softer
+  grey puff rather than merging into a wash: the visible white area grows, though the optical depth is kept. Close up
+  (Canal), the same rule reads as the intended thin wash. Whether the far view's softer spray is wanted is a look
+  call for the coordinator; SHEET is the one parameter.
+- Cost: one extra instanced draw of the Motion records at half resolution, only when Motion/aeration draws. Not timed
+  separately. Canal L2 frame p50 was 21.3 ms against 21.0 in a separate run without it, which is within run-to-run
+  noise.

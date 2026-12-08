@@ -4,6 +4,7 @@ import {
   type ParticleView,
 } from "./visual-layers";
 import { simpleWaterMurkLength_m, simpleWaterShadingWGSL, type SimpleWaterInterfaces } from "./simple-water-shading";
+import { whitewaterSpread } from "./water-aeration";
 
 /**
  * Draws a particle method's own particles as shaded spheres over the frame.
@@ -110,8 +111,14 @@ export interface GPUFluidParticleSource {
 export const PARTICLE_OVERLAY_UNIFORM_BYTES = 192;
 /** Sphere radii a Motion sample's footprint spans; the shader says why. */
 const PARTICLE_MOTION_REACH = 3;
+/** Whitewater spread: the overlapping footprints at which a Motion sample counts as part of a sheet; the shader says why. */
+export const PARTICLE_MOTION_SHEET = 4;
+/** The coverage pass's downscale from the viewport. */
+const PARTICLE_MOTION_COVERAGE_SCALE = 2;
 /** The Motion view's sum: summed by the blend, so a float format that blends. */
 const PARTICLE_MOTION_FORMAT: GPUTextureFormat = "rgba16float";
+/** The whitewater spread's coverage count: one blendable float a pixel. */
+const PARTICLE_MOTION_COVERAGE_FORMAT: GPUTextureFormat = "r16float";
 
 export interface ParticleOverlayCamera {
   readonly position_m: readonly [number, number, number];
@@ -184,7 +191,8 @@ struct ParticleOverlayUniforms {
   // Float offsets into a record: x the grid's velocity, y depth, z the ballistic
   // flag; w the depth a sample counts to in full, zero where records keep none
   grid:vec4u,
-  // x the record the live prefix starts at (GPUFluidParticleSource.firstRecord)
+  // x the record the live prefix starts at (GPUFluidParticleSource.firstRecord); y one when Motion samples
+  // spread by their neighbours' coverage (water-aeration.ts whitewaterSpread)
   bank:vec4u,
 }
 `;
@@ -204,6 +212,11 @@ struct ParticleFrame{dims:vec4f,h:vec4f,origin:vec4f}
 @group(0) @binding(9) var<storage,read> motionEnergy:array<f32>;
 // The Fine view's φ of the fine skin at each record.
 @group(0) @binding(10) var<storage,read> sprayField:array<f32>;
+// The Motion footprints' coverage, in samples a pixel, at 1/PARTICLE_MOTION_COVERAGE_SCALE of the viewport (a 1x1
+// zero where no coverage pass ran). Only the spreading Motion draw reads it.
+@group(1) @binding(0) var motionCoverage:texture_2d<f32>;
+// True for the Motion draw that spreads each sample by the coverage pass's count.
+override PARTICLE_MOTION_SPREAD:bool=false;
 
 struct VertexOut {
   @builtin(position) position:vec4f,
@@ -215,6 +228,8 @@ struct VertexOut {
   @location(2) @interpolate(flat) sphere:vec2f,
   // x liquid in front of the sphere centre in metres, y one behind a Simple surface.
   @location(3) @interpolate(flat) water:vec2f,
+  // The Motion footprint's optical-depth scale: (unspread radius / drawn radius)^2, one when not spread.
+  @location(4) @interpolate(flat) spread:f32,
 }
 
 struct FragmentOut {
@@ -237,6 +252,16 @@ const PARTICLE_MOTION_REACH:f32=${PARTICLE_MOTION_REACH};
 // A sphere smaller than this would alias into crawling noise, so a distant
 // cloud is drawn slightly fat instead.
 const PARTICLE_MINIMUM_PIXELS:f32=0.75;
+// Whitewater spread (adaptive kernel width, Silverman 1986 §5.3; Abramson 1982). A Motion footprint carries a fixed
+// optical depth, the sphere's. Where samples are dense their footprints overlap into a sheet; where they are sparse
+// each one paints its own soft white disc. A sample's footprint is widened by sqrt(SHEET / n), n the whitewater
+// footprints overlapping its centre (each counted by its share of a full-energy sample's depth, so quiet records count
+// nothing; itself included, at least one), so a sparse sample spreads its depth over the area a
+// sheet of SHEET overlapping samples would share. Its total optical depth is unchanged: the depth density is scaled
+// by the inverse of the area. A sample with SHEET or more neighbours is drawn exactly as before, so dense foam stays
+// as white as it was. At most sqrt(SHEET) times wider.
+const PARTICLE_MOTION_SHEET:f32=${PARTICLE_MOTION_SHEET};
+const PARTICLE_MOTION_COVERAGE_SCALE:f32=${PARTICLE_MOTION_COVERAGE_SCALE};
 // Murk lengths of liquid past which the least absorbed channel passes under
 // 1.5%: the sphere would change no pixel, so it is not drawn.
 const PARTICLE_HIDDEN_MURK_LENGTHS:f32=7.0;
@@ -320,6 +345,7 @@ fn waterInterfaceDistance(positions:texture_2d<f32>,pixel:vec2i)->f32 {
   let pixelsPerMetre=0.5*viewport.y/(max(view.z,near)*tangent);
   let reach=select(1.0,PARTICLE_MOTION_REACH*select(1.0,overlay.water.y,spray),overlay.records.z>=1u);
   let radius=max(overlay.cameraUp.w*reach,PARTICLE_MINIMUM_PIXELS/pixelsPerMetre);
+  output.spread=1.0;
   // The whole sphere stays in front of the near plane, so its depth is valid.
   if (!(view.z-radius>near)) { return output; }
   let perspective=1.0/(view.z*tangent);
@@ -347,10 +373,20 @@ fn waterInterfaceDistance(positions:texture_2d<f32>,pixel:vec2i)->f32 {
       output.water=vec2f(path,1.0);
     }
   }
-  let corner=view.xy+corners[vertexIndex]*radius;
+  var drawn=radius;
+  if (PARTICLE_MOTION_SPREAD && overlay.bank.y==1u && overlay.records.z>=1u) {
+    let size=vec2f(textureDimensions(motionCoverage));
+    let covered=textureLoad(motionCoverage,vec2i(clamp(uv,vec2f(0.0),vec2f(0.9999))*size),0).r;
+    // The radius in coverage pixels, and this footprint's own count density at its centre, 3/(pi r^2).
+    let own=radius*pixelsPerMetre*size.y/viewport.y;
+    let n=max(1.0,covered*3.14159265*own*own/3.0);
+    drawn=radius*clamp(sqrt(PARTICLE_MOTION_SHEET/n),1.0,sqrt(PARTICLE_MOTION_SHEET));
+    output.spread=(radius/drawn)*(radius/drawn);
+  }
+  let corner=view.xy+corners[vertexIndex]*drawn;
   output.position=vec4f(corner.x*perspective/aspect,corner.y*perspective,0.0,1.0);
   output.color=particleColor(at,velocity);
-  output.sphere=vec2f(view.z,radius);
+  output.sphere=vec2f(view.z,drawn);
   return output;
 }
 
@@ -427,8 +463,23 @@ fn sphereSample(input:VertexOut)->SphereSample {
   let sphere=sphereSample(input);
   let footprint=sphere.towardCamera*sphere.towardCamera;
   let depth=-log(1.0-min(input.color.a,PARTICLE_MOTION_OPAQUE))
-    *(2.0/(PARTICLE_MOTION_REACH*PARTICLE_MOTION_REACH))*footprint*footprint;
+    *(2.0/(PARTICLE_MOTION_REACH*PARTICLE_MOTION_REACH))*footprint*footprint*input.spread;
   return vec4f(sphere.color*depth,depth);
+}
+
+// The coverage pass: each Motion footprint's (1 - r^2)^2 weight normalised to one sample over its disc (its integral
+// over a disc of radius R pixels is pi R^2 / 3), times the sample's own whitewater opacity (its colour's alpha, t^2:
+// the share of a full-energy sample's depth it carries), summed. Quiet records carry no whitewater and count for
+// nothing, so spray over calm water is still sparse. No scenery test: a neighbour behind a stone still makes a sheet
+// of the samples in front of it.
+@fragment fn fragmentCoverage(input:VertexOut)->@location(0) vec4f {
+  let radial=dot(input.disc,input.disc);
+  if (radial>1.0 || input.sphere.y<=0.0 || !(input.color.a>0.0)) { discard; }
+  let near=overlay.viewport.z;
+  let pixels=0.5*overlay.viewport.y/(max(input.sphere.x,near)*max(overlay.cameraPosition.w,1e-4))
+    /PARTICLE_MOTION_COVERAGE_SCALE*input.sphere.y;
+  let weight=(1.0-radial)*(1.0-radial);
+  return vec4f(input.color.a*weight*3.0/(3.14159265*max(pixels*pixels,1e-6)),0.0,0.0,0.0);
 }
 `;
 
@@ -458,6 +509,14 @@ export class ParticleOverlay {
   private pipeline?: GPURenderPipeline;
   /** The Motion view's two: spheres summed into `motion`, and that sum drawn over the frame. */
   private motionPipeline?: GPURenderPipeline;
+  /** The whitewater spread's coverage count (water-aeration.ts whitewaterSpread), drawn before the Motion sum. */
+  private coveragePipeline?: GPURenderPipeline;
+  private coverageLayout?: GPUBindGroupLayout;
+  private coverage?: GPUTexture;
+  private coverageView?: GPUTextureView;
+  private coverageGroup?: GPUBindGroup;
+  private noCoverage?: GPUTexture;
+  private noCoverageGroup?: GPUBindGroup;
   private compositePipeline?: GPURenderPipeline;
   private compositeLayout?: GPUBindGroupLayout;
   private motion?: GPUTexture;
@@ -561,13 +620,25 @@ export class ParticleOverlay {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: interfaceTexture },
       ],
     });
-    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
+    this.coverageLayout = this.device.createBindGroupLayout({
+      label: "Fluid particle overlay motion coverage bindings",
+      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, texture: interfaceTexture }],
+    });
+    this.noCoverage = this.device.createTexture({
+      label: "Fluid particle overlay no coverage", size: [1, 1], format: PARTICLE_MOTION_COVERAGE_FORMAT,
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.noCoverageGroup = this.device.createBindGroup({
+      label: "Fluid particle overlay no coverage bind group", layout: this.coverageLayout,
+      entries: [{ binding: 0, resource: this.noCoverage.createView() }],
+    });
+    const layout = this.device.createPipelineLayout({ bindGroupLayouts: [this.layout, this.coverageLayout] });
     const over: GPUBlendState = {
       color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
       alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
     };
     const sum: GPUBlendComponent = { srcFactor: "one", dstFactor: "one" };
-    [this.pipeline, this.motionPipeline, this.compositePipeline] = await Promise.all([
+    [this.pipeline, this.motionPipeline, this.compositePipeline, this.coveragePipeline] = await Promise.all([
       this.device.createRenderPipelineAsync({
         label: "Fluid particle overlay", layout,
         vertex: { module: shaderModule, entryPoint: "vertexMain" },
@@ -580,7 +651,7 @@ export class ParticleOverlay {
       // test is the fragment stage's own, against the scene depth.
       this.device.createRenderPipelineAsync({
         label: "Fluid particle overlay motion", layout,
-        vertex: { module: shaderModule, entryPoint: "vertexMain" },
+        vertex: { module: shaderModule, entryPoint: "vertexMain", constants: { PARTICLE_MOTION_SPREAD: 1 } },
         fragment: { module: shaderModule, entryPoint: "fragmentMotion", targets: [{ format: PARTICLE_MOTION_FORMAT, blend: { color: sum, alpha: sum } }] },
         primitive: { topology: "triangle-strip" },
       }),
@@ -590,11 +661,17 @@ export class ParticleOverlay {
         vertex: { module: compositeModule, entryPoint: "vertexMain" },
         fragment: { module: compositeModule, entryPoint: "fragmentMain", targets: [{ format: this.targetFormat, blend: over }] },
       }),
+      this.device.createRenderPipelineAsync({
+        label: "Fluid particle overlay motion coverage", layout,
+        vertex: { module: shaderModule, entryPoint: "vertexMain" },
+        fragment: { module: shaderModule, entryPoint: "fragmentCoverage", targets: [{ format: PARTICLE_MOTION_COVERAGE_FORMAT, blend: { color: sum, alpha: sum } }] },
+        primitive: { topology: "triangle-strip" },
+      }),
     ]);
   }
 
   get ready(): boolean {
-    return Boolean(this.pipeline && this.motionPipeline && this.compositePipeline && this.uniforms && this.layout && this.indirect);
+    return Boolean(this.pipeline && this.motionPipeline && this.compositePipeline && this.coveragePipeline && this.uniforms && this.layout && this.indirect);
   }
 
   setSource(source: GPUFluidParticleSource | undefined): void {
@@ -672,6 +749,23 @@ export class ParticleOverlay {
     return this.motionView!;
   }
 
+  private coverageViewFor(width: number, height: number): GPUTextureView {
+    const w = Math.max(1, Math.ceil(width / PARTICLE_MOTION_COVERAGE_SCALE)), h = Math.max(1, Math.ceil(height / PARTICLE_MOTION_COVERAGE_SCALE));
+    if (!this.coverage || this.coverage.width !== w || this.coverage.height !== h) {
+      this.coverage?.destroy();
+      this.coverage = this.device.createTexture({
+        label: "Fluid particle overlay motion coverage", size: [w, h], format: PARTICLE_MOTION_COVERAGE_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.coverageView = this.coverage.createView();
+      this.coverageGroup = this.device.createBindGroup({
+        label: "Fluid particle overlay motion coverage bind group", layout: this.coverageLayout!,
+        entries: [{ binding: 0, resource: this.coverageView }],
+      });
+    }
+    return this.coverageView!;
+  }
+
   encode(
     encoder: GPUCommandEncoder,
     target: GPUTextureView,
@@ -725,13 +819,27 @@ export class ParticleOverlay {
     const motion = frame.view === "motion" || spray !== undefined, grid = source.grid;
     u.set([source.strideFloats, source.capacity, spray ? 2 : frame.view === "motion" ? 1 : 0, source.motionEnergy ? 1 : 0], 36);
     u.set(grid ? [grid.velocityFloat, grid.depthFloat, grid.ballisticFloat+(grid.ballisticSignBit?0x80000000:0), grid.surfaceDepth] : [0, 0, 0, 0], 40);
-    u.set([source.firstRecord ?? 0, 0, 0, 0], 44);
+    const spreading = (frame.view === "motion" || spray !== undefined) && whitewaterSpread();
+    u.set([source.firstRecord ?? 0, spreading ? 1 : 0, 0, 0], 44);
     this.device.queue.writeBuffer(this.uniforms!, 0, this.uniformData);
     if (source.liveCount) {
       encoder.copyBufferToBuffer(source.liveCount.buffer, source.liveCount.byteOffset, this.indirect!, 4, 4);
     }
     if (!motion && !target) return undefined;
     const motionView = motion ? this.motionViewFor(width, height) : undefined;
+    const group = this.bindGroupFor(source.buffer, sceneDepth, frame.water ?? (spray ? frame.waterFront : undefined), spray?.field);
+    const draw = (p: GPURenderPassEncoder) => { if (source.liveCount) p.drawIndirect(this.indirect!, 0); else p.draw(4, source.capacity); };
+    if (motionView && spreading) {
+      const counting = encoder.beginRenderPass({
+        label: "Whitewater spread coverage",
+        colorAttachments: [{ view: this.coverageViewFor(width, height), clearValue: [0, 0, 0, 0], loadOp: "clear", storeOp: "store" }],
+      });
+      counting.setPipeline(this.coveragePipeline!);
+      counting.setBindGroup(0, group);
+      counting.setBindGroup(1, this.noCoverageGroup!);
+      draw(counting);
+      counting.end();
+    }
     const pass = encoder.beginRenderPass(motionView ? {
       label: target ? "Fluid particle overlay motion" : "Water aeration accumulation",
       colorAttachments: [{ view: motionView, clearValue: [0, 0, 0, 0], loadOp: "clear", storeOp: "store" }],
@@ -744,9 +852,9 @@ export class ParticleOverlay {
       },
     });
     pass.setPipeline(motion ? this.motionPipeline! : this.pipeline!);
-    pass.setBindGroup(0, this.bindGroupFor(source.buffer, sceneDepth, frame.water ?? (spray ? frame.waterFront : undefined), spray?.field));
-    if (source.liveCount) pass.drawIndirect(this.indirect!, 0);
-    else pass.draw(4, source.capacity);
+    pass.setBindGroup(0, group);
+    pass.setBindGroup(1, motionView && spreading ? this.coverageGroup! : this.noCoverageGroup!);
+    draw(pass);
     pass.end();
     if (motionView && target) {
       const composite = encoder.beginRenderPass({
@@ -770,6 +878,10 @@ export class ParticleOverlay {
     this.fallbackWater?.destroy();
     this.depth?.destroy();
     this.motion?.destroy();
+    this.coverage?.destroy();
+    this.noCoverage?.destroy();
+    this.coverage = this.noCoverage = undefined;
+    this.coverageView = undefined; this.coverageGroup = this.noCoverageGroup = undefined; this.coveragePipeline = undefined;
     this.bindGroups.clear();
     this.uniforms = undefined;
     this.indirect = undefined;
