@@ -153,6 +153,10 @@ const renderer = new FluidLabRenderer(canvas, (status: any) => { if (["unavailab
 const internals = renderer as any;
 const camera = { ...defaultCamera, ...preset.camera, ...(process.env.CAMERA ? JSON.parse(process.env.CAMERA) : {}) };
 let host: InstanceType<typeof SceneInteractionHost> | undefined, time_s = 0;
+// SHOT_CAMERAS='{"name":{camera fields},...}': at each shot tick, the same state also drawn from each named camera (no
+// step between; SHOT_SETTLE serial draws each, default 4, so temporal passes settle), as t<tick>-<name>.png.
+const shotCameras = Object.entries(JSON.parse(process.env.SHOT_CAMERAS ?? "{}") as Record<string, object>);
+let drawCamera = camera;
 // SPLIT: per drawn tick, the scripted player, the host advance (of which the fluid step), the renderer's CPU encode,
 // the wait for the GPU after the last submit (the render's GPU time: the step was already read back) and the yield.
 let lastDraw = { cpu: 0, gpu: 0, yield: 0 };
@@ -177,7 +181,7 @@ const hookMarks = () => { if (marksHooked || process.env.MARKS !== "1") return; 
 const draw = async () => {
   if (failure) throw new Error(failure);
   hookMarks(); const drawStart = performance.now(); drawStartAt = lastDrawStart = drawStart; firstSubmitAt = 0;
-  renderer.draw(time_s, scene, camera, host?.currentBodies() ?? [], undefined,
+  renderer.draw(time_s, scene, drawCamera, host?.currentBodies() ?? [], undefined,
     { methodId: method.id, quality: profile.quality, values, simulationEpoch: 0, inFlightDepth: 2 } as any,
     gridOverlay as any, preset.background, preset.presentationMode, "shaded", { ...DEFAULT_SVO_LIGHTING_OPTIONS } as any, undefined, { ...sceneRenderTuning(scene.renderProfile) } as any);
   const encoded = performance.now(); drawStartAt = 0;
@@ -348,6 +352,11 @@ for (tick = 0; tick < ticks; tick++) {
   if (process.env.MARKS === "1" && tick % drawEvery === 0 && !shots.has(tick) && firstSubmitAt) marks.push({ host: advanced - stepDoneAt, between: lastDrawStart - advanced, firstSubmit: firstSubmitAt - lastDrawStart });
   if (tick % drawEvery === 0 && !gateTicks.has(tick) && !shots.has(tick)) split.push({ player: t - t0, advance: advanced - t, step: stepMs, ...lastDraw, frame: performance.now() - t, period: t0 - lastT0 });
   if (shots.has(tick)) await shoot(`t${tick}.png`);
+  if (shots.has(tick)) for (const [name, c] of shotCameras) {
+    const keep: boolean = serialDraw; serialDraw = true; drawCamera = { ...camera, ...c };
+    for (let k = 0; k < Number(process.env.SHOT_SETTLE ?? 4); k++) await draw();
+    await shoot(`t${tick}-${name}.png`); drawCamera = camera; await draw(); serialDraw = keep;
+  }
   if (process.env.AERATION_AB && shots.has(tick)) await aerationAB(tick);
   if (process.env.AHEAD_CHECK === "1" && shots.has(tick)) {
     const W = internals.waterPipeline;
@@ -494,7 +503,7 @@ for (tick = 0; tick < ticks; tick++) {
       phases: Object.fromEntries(tr.phases.map((p: any) => [p.label, p.duration_ms])) }); }
   if (tick % 120 === 119) {
     const h = hud(), bodies = host.getView().snapshot?.bodies ?? [];
-    console.log("T", tick, JSON.stringify({ status: h?.status, score: h?.score, left: h?.timeLeftS, obj: h?.objectives?.map((o: any) => `${o.id}:${o.value}/${o.target}${o.done ? "!" : ""}`), vol: Object.fromEntries(Object.entries(lastVolumes).map(([k, v]) => [k, +v.toFixed(4)])),
+    console.log("T", tick, JSON.stringify({ ...(solver.details?.length ? { detail: solver.details.map((d: any) => ({ idle: d.idle, cand: d.alloc?.receipt?.candidates, on: d.alloc?.receipt?.active, fineF: d.engine?.receipt?.header?.[12] })) } : {}), status: h?.status, score: h?.score, left: h?.timeLeftS, obj: h?.objectives?.map((o: any) => `${o.id}:${o.value}/${o.target}${o.done ? "!" : ""}`), vol: Object.fromEntries(Object.entries(lastVolumes).map(([k, v]) => [k, +v.toFixed(4)])),
       bodies: bodies.map((b: any) => ({ id: b.entityId, p: Object.values(b.transform.position_m).map((v: any) => +v.toFixed(3)), w: Object.values(b.angularVelocity_rad_s).map((v: any) => +v.toFixed(2)) })),
       peak, stepMs: +stepMs.toFixed(2), edits: edits.length, editErr: edits.filter(e => e.error).length }));
   }
