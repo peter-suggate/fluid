@@ -107,7 +107,11 @@ export function createCanalDiggerScene(level: CanalLevel): SceneDescription {
     inflow: { center_m: v(m.spring.center), radius_m: m.spring.radius, length_m: 0.05, velocity_m_s: v(m.spring.velocity),
       start_s: 0, end_s: round.durationS + 10, ramp_s: 0.5, enabled: true },
     ...(m.water ? { initialLiquidVolumes: [{ shape: "box" as const, min_m: v(m.water.min), max_m: v(m.water.max) }] } : {}),
-    brickPools: CANAL_POOLS[level] };
+    brickPools: CANAL_POOLS[level],
+    // The falls thin under a cell on the way down and the level set loses them: without the particle skin the L1
+    // fall ends in mid-air. The skin draws them from the particles to the pool (brick-detail-skin.ts; 2026-12-08,
+    // captures skin1-l1 against h25p-l1: no cost visible at 11.3 ms a tick).
+    particleSkin: { budget: 256 } };
   delete scene.terrain;
   // The authored hillside leads the patches and is published as a voxel-collision boundary (the galleons' and Duck
   // Net's rule): the fluid, the bodies and the digger meet these voxels and every dig cuts them, while the boundary

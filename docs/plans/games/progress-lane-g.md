@@ -2110,3 +2110,14 @@ step time. Honest throughput is the wall time per tick:
 | Awning, step p50 (every tick waits, so the step is real) | 46.71 ms | 46.62 ms |
 
 No cost is visible at that resolution.
+
+**Skin on in Canal's scene.ts** (`particleSkin: { budget: 256 }`, all three levels). Without it the L1 fall ends in mid-air
+(h25p-l1 against skin1-l1, t1000 and t1300). Won scripted rounds with it, snapshot g-skin2 = 031225770 + scene.ts:
+
+| Level | Plan | Result | Objectives | Wall per tick |
+|---|---|---|---|---|
+| L1 | canal1 | won, score 90 | — | 11.29 ms (skin1-l1, the same settings) |
+| L2 | canal2u | won, score 280 | beds 21/20 and 20/20 L, wheel 4/4 s | 25.08 ms (step p50 20.47, every tick waits) |
+| L3 | canal3d | won, score 200 | boat docked | 23.94 ms (step p50 18.89) |
+
+The L2 and L3 starts were at 1-minute load 5.4 and 4.7, so their timings are not quiet-gate figures.
