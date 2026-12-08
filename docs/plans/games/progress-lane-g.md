@@ -2016,3 +2016,97 @@ lone saturated samples, and a dense block of quiet records behind the first lone
 - Cost: one extra instanced draw of the Motion records at half resolution, only when Motion/aeration draws. Not timed
   separately. Canal L2 frame p50 was 21.3 ms against 21.0 in a separate run without it, which is within run-to-run
   noise.
+
+### (b) Particle skin: smoothed centres and a volume-matched offset (lane G, 2026-12-08)
+
+**The premise changed when I measured it.** The ruling asked for a criterion for single-file streams. At 2.5 cm the
+Canal L1 fall is not single-file. The records at tick 1000 were dumped with the harness's new `DUMP_RECORDS=<ticks>`
+(`fluid-scratch/games/canal-digger/rec-l1`). Per 2.5 cm of drop:
+- 6–20 records;
+- the stream about 1.2 h across, with the records spread 0.4–1 h across it;
+- nearest neighbours 0.41–0.66 h apart.
+
+The kernels already overlap. What read as foil was the old skin itself:
+- Each record raised its own knob. The Zhu–Bridson mean follows a jittered record across a stream about as wide as
+  that jitter.
+- The surface enclosed 1.39× the records' volume (a CPU mirror of skField on the dumped records).
+
+So no single-file criterion was built. There is no density threshold or gap filling, and no liquid is drawn where no
+record's kernel reaches.
+
+**Method** (`brick-detail-skin.wgsl.ts`, general, every scene with `particleSkin`):
+- **Smoothed centres.** Yu & Turk (2013) smoothing, λ = `SKIN_SMOOTH` 0.9, applied to the field's mean only. A record's
+  kernel weight stays at its own position, so the gather and the reach are unchanged. The jitter averages out along
+  the stream's centre line.
+- **Volume-matched offset.** Smoothing shrinks the surface (0.48 of the records' volume on the fall). Each tile solves
+  an offset δ ≤ `SKIN_OFFSET_MAX` (1 h) and draws the surface at φ = δ:
+  - δ is chosen so the volume over the tile's own h/4 cubes, outside the parent's liquid, equals the tile's share of
+    the records' volume (h³/8 a record, mass-weighted).
+  - Each cube's volume at δ is clamp(1/2 − F(φ̄ − δ), 0, 1), with φ̄ the mean of its corners. That is the trilinear
+    field's mean, the way the mesh takes it. Vertex counts under-drew a three-cube stream by an eighth.
+  - The search is a 256-bin histogram of the cube means; each lane sums one candidate δ.
+- **Shares, not cells.** A record's mass is split between tiles by the overlap of a cube of half-width `SKIN_MASS_HALF`
+  (h/4: its own volume as a cube) about its smoothed centre. Counted by the record's cell alone, a tile holding part of
+  a neighbour's droplet drew it with nothing counted for it: four-record droplets on tile corners came out at 1.28×.
+- **Union in skMesh.** skMesh takes min(φ_zb − δ̄, φ_parent), with δ̄ the 3³ tiles' offsets blended trilinearly on the
+  tile centres and weighted by their shares. The tile record grows to 7 words (δ, share).
+
+**Regressions** (`brick-detail-skin.test.ts`; a CPU mirror of the new field with source-string checks against the
+shader, plus a GPU test that every skin pipeline compiles and fits the device's workgroup memory). The four
+before-figures are the old skin's:
+
+| Case | Old skin | New skin |
+|---|---|---|
+| Weir stream volume | within 0.9–1.1 | within 0.9–1.1 |
+| Sparse jittered stream (64 records, 4 per h): volume | 1.488 | 1.037 |
+| Sparse stream: perimeter ratio | 1.088 | 0.984 |
+| Sparse stream: knob metric | 0.13 | 0.044 |
+| Sparse stream: empty slices | 0 | 0 |
+| Droplets of four records, 3 h apart: volume | 0.302 | 1.008 |
+
+The droplet line is the breakup probe: four droplets falling one path, spaced 3 h. The gaps stay air (nothing is
+drawn between droplets). Lone records and pairs still draw nothing, and four records draw a droplet. A resolved pool
+draws exactly the parent's field.
+
+**Captures**, one quiet run each. g-skin0 = e7dc7ddb0 (the old skin) and g-skin1 = the same plus this change, both
+with an env hook `CANAL_SKIN` in the snapshot's scene.ts. Shots are in `~/code/me/fluid-scratch/games/canal-digger/`:
+- **Canal L1 at 2.5 cm, skin budget 256** (`skin0-l1` / `skin1-l1`; t700–t1450, C1 cameras fall and side). Both rounds
+  were won, score 90. From the side (t1300, t1450) the old skin drew the fall as a wide, crumpled foil; the new one draws
+  a slim, continuous, rounded stream into the pool. From the front (t1000) the upper fall is slimmer and smooth.
+- **Awning, outside the games** (`skin0-aw` / `skin1-aw`, `monsoon-market-awning` under PROBE_ROUND=1; t120 and t300,
+  cameras notch, side and canopy). The weir streams go from crumpled foil to smooth, continuous ribbons. Breakup is kept:
+  the canopy's rain drops and splash droplets and the bowls' spill droplets are still drawn as separate drops.
+
+**The lower L1 fall's "rope" (coordinator's question, 2026-12-08).** It comes from the particles, not from the skin's
+method. Checked on the t1000 records:
+- The stream's centre line is a clean parabola: x rises monotonically and z stays within 0.012 m, with no folding.
+- Below y 0.6 the stream carries 6–10 records per 2.5 cm.
+- A third of them lie more than 0.8 h off a quadratic fit of the axis, up to 2.6 h; they include a cluster of three at
+  y 0.51–0.52, 2.3–2.6 h out.
+- Their radial velocity relative to the stream is about zero (0.007 m/s; the near records +0.17). They ride with the
+  stream; they are not peeling off.
+- The CPU prototype on the same records (`zbproto.mjs`, skin alone, no parent and no switch) draws the same lumps and
+  the side blob.
+
+So the surface draws what the samples hold: a sparse, jittered column with co-moving clusters. More of the column's
+shape needs more samples (reseeding thin streams), which is an engine choice outside (b). The teal speckles sit on the
+rope's sharply curved facets: refraction of the pool through the glassy body, which is the optics task next.
+
+**Seam at the switch, a separate finding.** At t1000 there is a horizontal shelf at y 0.6, which is a 4h tile
+boundary:
+- Above it the parent's level set draws the stream.
+- Below it the skin draws the particles' full volume, which is wider than the thinned level set.
+
+The step is there with the old skin too. It is a parent/skin hand-over, not this change. The proposed fix: a tile face
+whose neighbour is off should meet the parent's surface there.
+
+**Step time.** On L1 the harness's `stepMs` covers only the CPU submit on most ticks: nothing reads back between the
+60-tick probes, so the GPU work queues and is paid on the probe tick (114 ms there). The p50 of about 1.8 ms is not a
+step time. Honest throughput is the wall time per tick:
+
+| Scene | Old skin | New skin |
+|---|---|---|
+| Canal L1, wall per tick | 11.45 ms | 11.29 ms |
+| Awning, step p50 (every tick waits, so the step is real) | 46.71 ms | 46.62 ms |
+
+No cost is visible at that resolution.

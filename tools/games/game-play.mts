@@ -491,6 +491,21 @@ for (tick = 0; tick < ticks; tick++) {
     await draw(); serialDraw = keep; await shoot(`bench-t${tick}.png`);
     break;
   }
+  // DUMP_RECORDS=t1,t2,...: the live particle records at those ticks, in OUT/records-t<tick>.f32 (seven floats a
+  // record: position in world m, velocity as stored, mass in eighths of a cell) with a .json header (origin, h, count).
+  if (process.env.DUMP_RECORDS && process.env.DUMP_RECORDS.split(",").map(Number).includes(tick) && solver.brickEngine) {
+    const e = solver.brickEngine, L = e.layout, dom = solver.fluidDomain, h = dom.cellSize_m[0];
+    await e.fence();
+    const bank = (await e.read("set", 2, 1))[0]! & 1, n = L.cap.particles, sw = L.particleStride;
+    const raw = await e.read("parts", bank * n * sw, n * sw), f = new Float32Array(raw.buffer), out: number[] = [];
+    for (let r = 0; r < n; r++) {
+      const o = r * sw; if (!(f[o + 3]! > 0)) continue;
+      out.push(dom.origin_m[0] + h * f[o]!, dom.origin_m[1] + h * f[o + 1]!, dom.origin_m[2] + h * f[o + 2]!, f[o + 4]!, f[o + 5]!, f[o + 6]!, (raw[o + 11]! & 7) + 1);
+    }
+    writeFileSync(resolve(outDir, `records-t${tick}.f32`), Buffer.from(new Float32Array(out).buffer));
+    writeFileSync(resolve(outDir, `records-t${tick}.json`), JSON.stringify({ tick, origin_m: dom.origin_m, h_m: h, records: out.length / 7, bank }));
+    console.log("DUMP_RECORDS", tick, out.length / 7);
+  }
   // PCGAB=tick: the pressure range's fixed-state A/B (tools/games/pcg-ab.mts) at that tick; then stop.
   if (process.env.PCGAB && tick === Number(process.env.PCGAB)) { const ab = "./pcg-ab.mts"; await (await import(ab)).pcgAB(solver.brickEngine, R, tick); break; }
   // BENCH=tick:K: freeze at that tick and redraw the same state K times (serial), reporting the render's GPU wait; then stop.
