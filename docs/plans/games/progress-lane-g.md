@@ -2121,3 +2121,41 @@ No cost is visible at that resolution.
 | L3 | canal3d | won, score 200 | boat docked | 23.94 ms (step p50 18.89) |
 
 The L2 and L3 starts were at 1-minute load 5.4 and 4.7, so their timings are not quiet-gate figures.
+
+### Seam at the switch: a continuation claim (lane G, 2026-12-08)
+
+**What changed.** skMesh now marks a neighbour tile wherever the united surface holds liquid on their shared boundary's
+vertices and the parent's φ is air there. It writes the mark into the neighbour's tile record (word 7: a hash of the step
+and the tile, so a record slot reused by another tile carries no mark). On the next frame skMark turns on a thin tile's
+neighbour so marked, alongside the existing claim by net undrawn volume. Any tile of a fine brick can be claimed this
+way, so a feature's end that no records reach is still drawn, rounded, from the apron's records.
+
+At an unmarked neighbour, the united field's boundary vertices take the parent's sign. So the skin and the parent's mesh
+meet within a fine cell (h / 4), and the shelf is gone. The mark is one frame late, because it comes from the last
+frame's mesh.
+
+**The hand-over I tried first was worse, and is not committed.** It mixed the records' surface into the parent's within
+1 h of an off tile. The shelf went, but where the parent had lost the stream it tapered the stream into nothing:
+- in snapshot g-skin3, the L1 fall stopped short of its pool at t1000 and broke mid-fall at t1300;
+- mixing a thin feature's φ with the parent's air also erases the feature near any off tile's edge.
+
+**Regression** (`brick-detail-skin.test.ts`, CPU mirror `continuations`):
+- On the weir stream whose level set thins to nothing, tile (2,2,2) marks exactly the tiles above and below it, and
+  none beside it.
+- Left off, the next tile shows the shelf: 0.365 h.
+- A level set that draws the stream (a 0.6 h tube) marks nothing, and the boundary vertices match the parent's sign.
+- The resolved pool marks nothing.
+- The GPU pipelines compile (`fluid-gpu-run.sh check`).
+
+**Captures** (g-skin4 = 5b0f7d0c5 plus the new WGSL, `canal-digger/skin4-l1`, `skin4-aw`; one quiet run each):
+- L1 won, score 90.
+- At t1000 and t1300 (side camera) the fall is continuous from the notch down to the pool. Neither the shelf (skin1) nor
+  the hand-over's gaps (skin3) appear.
+- The upper stream is now drawn by the skin rather than the parent. Its refraction of the wall shows jagged,
+  stair-stepped shards: the skin's h/4 normals and the composite's refraction. That is the optics task, next.
+- L1 wall time per tick: 11.70 ms against 11.20 ms for skin1. The skin4 start was at load 4.1 (skin1 at about 1.5–3),
+  so this is not a clean price; see the awning below.
+- Awning (step p50, every tick waits): 47.55 ms against 46.62–46.75 ms for skin1 and skin3. The start load was 5.7
+  (skin1 and skin3: about 3.3), so +0.8 ms is an upper bound, not a clean price.
+- The awning streams and pools look the same as skin1. The film down the bowl's outer wall at t300 is in skin3 as well,
+  so it is the overflow's state, not the claim. The canopy's rain splashes draw nothing new.

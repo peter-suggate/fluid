@@ -17,7 +17,8 @@
  *   thin; a stream or sheet thinner than a cell is (its vertices straddle it, all air or nearly).
  * - skMark: a thread a thin tile: it and its neighbours (26) whose surface cells hold undrawn liquid this frame, net,
  *   on, so the skin carries a thin feature into the tiles where it meets the parent's drawn surface (a stream's notch
- *   and its landing in a pool).
+ *   and its landing in a pool); and a neighbour that the skin's surface crossed into last frame where the parent's is
+ *   air (skMesh's continuation mark), so a feature the parent's level set lost carries on whole across the tiles.
  *   At most the budget's tiles (past it: counted, left off, so the parent's mesh draws them).
  * - skField: a workgroup an on tile. The tile's φ at h / 4 on its vertices and a vertex apron (−1 .. 4·4 + 1): the
  *   Zhu–Bridson surface of the undrawn particles (records outside the drawn liquid, φ > 0 at the record),
@@ -98,6 +99,17 @@ export const SKIN_OFFSET_MAX = 1;
  * blended offset with nothing counted for it, and droplets of four records straddling tiles drew 1.28 of their
  * volume (1.01 so; the old skin 0.30). Each record's shares sum to its mass. */
 export const SKIN_MASS_HALF = 0.25;
+/** The continuation: skMesh marks a neighbour (its record's word 7, the step's and the tile's hash) where the united
+ * surface holds liquid on their shared boundary's vertices and the parent's is air, and skMark turns a thin tile's
+ * neighbour so marked last frame on (any tile of a fine brick: one the feature's records do not reach draws its end,
+ * rounded, from the apron's). The ON plane switches meshes at a tile off: where the skin drew the particles' volume and
+ * the parent's thinned level set drew less, the Canal L1 fall ended in a shelf at that face (y 0.6 m, t1000,
+ * 2026-12-08), the next tile's net undrawn volume short of the claim. An unmarked neighbour's boundary vertices take
+ * the parent's sign in the united field, so the two meshes meet within a fine cell (h / 4). A frame late: the mark is
+ * the last frame's mesh. A hand-over instead (the records' surface mixed into the parent's within 1 h of a tile off)
+ * tapered a stream into a parent that had lost it: the fall stopped short of its pool and broke mid-fall (t1000, t1300),
+ * and mixing a thin feature's φ with the parent's air erased it near any off tile's edge. */
+export const SKIN_CONTINUE_WORD = 7;
 /** The claim: the net undrawn volume (cells) of a thin tile's neighbour's surface cells (those with a presented vertex
  * in air), Σ (n / 8 − clamp(1/2 − φ̄, 0, 1)), for it to be turned on with the thin tile: the trigger's hold level
  * (DETAIL_THIN_MIN · 2^(−DETAIL_HOLD_BINS / 4)), as the neighbour continues a feature already found; a neighbour on last
@@ -129,9 +141,9 @@ export const SKIN_DEFAULT_BUDGET = 128;
 /** The state words: counters, then the frame's step and the last frame's. */
 export const SKIN_ST = { ACTIVE: 0, THIN: 1, OVER: 2, STEP: 3, PREV_STEP: 4, LIST_OVER: 5, MISMATCH: 6 } as const;
 /** Words a tile's trigger record: its mean (f32), the step it was taken, its tag (tile + 1), its surface cells' net
- * undrawn volume this step (f32, SKIN_CLAIM_CELLS), the step it was last on, and (skField's, on that step) its
- * surface's offset δ (f32, h) and its drawn records' mass (f32). */
-export const SKIN_TILE_WORDS = 7;
+ * undrawn volume this step (f32, SKIN_CLAIM_CELLS), the step it was last on, (skField's, on that step) its
+ * surface's offset δ (f32, h) and its drawn records' mass (f32), and its continuation mark (SKIN_CONTINUE_WORD). */
+export const SKIN_TILE_WORDS = 8;
 const ST_WORDS = 16, FIXED = 256;
 
 export interface BrickSkinLayout {
@@ -478,6 +490,9 @@ var<workgroup> wgR:array<atomic<u32>,8>;
   let k=atomicAdd(&sk[${ST.THIN}u],1u);if(k<SK_B){atomicStore(&sk[SK_THIN+k],i);}
 }
 
+// The continuation mark (SKIN_CONTINUE_WORD): the step's and the tile's hash, so a record slot passed to another tile
+// carries none.
+fn skCont(step:u32,i:u32)->u32{return (step*0x9e3779b1u)^((i+1u)*0x85ebca77u);}
 fn skActivate(Q:vec3i){
   let i=skIdx(Q);let bit=1u<<(i&31u);
   let old=atomicOr(&sk[SK_ON+(i>>5u)],bit);if((old&bit)!=0u){return;}
@@ -495,8 +510,10 @@ fn skActivate(Q:vec3i){
       // A neighbour whose surface cells hold undrawn liquid this step, net (SKIN_CLAIM_CELLS; a tile on last frame
       // down to SK_HOLD of it): a thin feature's continuation, its landing in a resolved pool among them.
       let at=skRecord(Q);
+      // Or one the skin's surface crossed into last frame where the parent's is air (SKIN_CONTINUE_WORD).
       if(at==NB_NONE||atomicLoad(&sk[at+2u])!=skIdx(Q)+1u||atomicLoad(&sk[at+1u])!=step){continue;}
-      if(!(bitcast<f32>(atomicLoad(&sk[at+3u]))>=SK_CLAIM*select(1.0,SK_HOLD,atomicLoad(&sk[at+4u])==prev))){continue;}
+      let cont=atomicLoad(&sk[at+${SKIN_CONTINUE_WORD}u])==skCont(prev,skIdx(Q));
+      if(!cont&&!(bitcast<f32>(atomicLoad(&sk[at+3u]))>=SK_CLAIM*select(1.0,SK_HOLD,atomicLoad(&sk[at+4u])==prev))){continue;}
     }
     skActivate(Q);
   }
@@ -508,6 +525,14 @@ var<workgroup> wgCount:atomic<u32>;
 var<workgroup> wgBase:u32;
 var<workgroup> wgF:array<f32,${V ** 3}>;
 var<workgroup> wgOff:array<vec2f,27>;
+var<workgroup> wgCross:atomic<u32>;
+// The neighbours (bit q.x + 3 q.y + 9 q.z, not the tile's own) sharing the tile's boundary vertex m (0 .. 16 an axis).
+fn skFaces(m:vec3i)->u32{
+  let a=select(vec3u(0u),vec3u(1u),m==vec3i(0))|vec3u(2u)|select(vec3u(0u),vec3u(4u),m==vec3i(16));
+  var b=0u;
+  for(var q=0u;q<27u;q++){if(((a.x>>(q%3u))&(a.y>>((q/3u)%3u))&(a.z>>(q/9u))&1u)!=0u){b|=1u<<q;}}
+  return b&~(1u<<13u);
+}
 // The offset at the tile's fine vertex m (−1 .. 4·4 + 1): the 3³ tiles' about T (their δ, staged in wgOff with their
 // shares of the drawn mass, nought off this step), trilinear between the tiles' centres, each weighted by its share.
 fn skOffset(m:vec3i)->f32{
@@ -553,10 +578,10 @@ fn skVertex(j:u32,T:vec3i,c:vec3i,edge:u32,value:ptr<function,array<f32,8>>)->Su
 }
 @compute @workgroup_size(256) fn skMesh(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) lane:u32){
   let j=wid.x;
-  if(lane==0u){wgTile=select(0u,skSt(SK_KEYS+j)+1u,j<min(skSt(${ST.ACTIVE}u),SK_B));atomicStore(&wgCount,0u);}
+  if(lane==0u){wgTile=select(0u,skSt(SK_KEYS+j)+1u,j<min(skSt(${ST.ACTIVE}u),SK_B));atomicStore(&wgCount,0u);atomicStore(&wgCross,0u);}
   let t=workgroupUniformLoad(&wgTile);if(t==0u){return;}
   let T=skTile(t-1u);let o=16*T-vec3i(1);
-  // The parent's vertices under the tile, and the neighbours' offsets and masses (a tile on this step's).
+  // The parent's vertices under the tile, and the neighbours' offsets and shares (a tile on this step's).
   for(var k=lane;k<343u;k+=256u){wgPhi[k]=skVertexPhi(4*T-vec3i(1)+vec3i(i32(k%7u),i32((k/7u)%7u),i32(k/49u)));}
   if(lane<27u){
     let Q=T+vec3i(i32(lane%3u)-1,i32((lane/3u)%3u)-1,i32(lane/9u)-1);var dm=vec2f(0.0);
@@ -564,14 +589,23 @@ fn skVertex(j:u32,T:vec3i,c:vec3i,edge:u32,value:ptr<function,array<f32,8>>)->Su
     wgOff[lane]=dm;
   }
   workgroupBarrier();
-  // The field: the parent's φ united with the records' surface at the blended offset.
+  // The field: the parent's φ united with the records' surface at the blended offset; the neighbours whose shared
+  // boundary it holds where the parent's is air, marked for the next frame's claim (SKIN_CONTINUE_WORD).
   for(var v=lane;v<u32(SK_V*SK_V*SK_V);v+=256u){
     let m=vec3i(i32(v%u32(SK_V)),i32((v/u32(SK_V))%u32(SK_V)),i32(v/u32(SK_V*SK_V)))-vec3i(1);
     let z=field[u32(SK_V*SK_V*SK_V)*j+v];var phi=skParent(m);
-    if(z<0.5*SK_NOZB){phi=min(phi,z-skOffset(m));}
+    if(z<0.5*SK_NOZB){
+      let s=z-skOffset(m);
+      if(s<0.0&&phi>0.0&&all(m>=vec3i(0))&&all(m<=vec3i(16))&&(any(m==vec3i(0))||any(m==vec3i(16)))){atomicOr(&wgCross,skFaces(m));}
+      phi=min(phi,s);
+    }
     wgF[v]=phi;
   }
   workgroupBarrier();
+  if(lane<27u&&((atomicLoad(&wgCross)>>lane)&1u)!=0u){
+    let Q=T+vec3i(i32(lane%3u)-1,i32((lane/3u)%3u)-1,i32(lane/9u)-1);
+    if(skTileIn(Q)){let at=skRecord(Q);let i=skIdx(Q);let step=skSt(${ST.STEP}u);if(at!=NB_NONE&&atomicLoad(&sk[at+2u])==i+1u&&atomicLoad(&sk[at+1u])==step){atomicStore(&sk[at+${SKIN_CONTINUE_WORD}u],skCont(step,i));}}
+  }
   // The tile's cubes and the capped layer past it: 18³ candidates, the tile's own by skCube.
   var count=0u;var cases:array<u32,23>;
   for(var k=lane;k<5832u;k+=256u){

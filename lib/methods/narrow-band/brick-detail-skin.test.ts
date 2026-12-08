@@ -25,7 +25,7 @@ import { BrickLayout } from "./brick-abi";
 import { fluidLayout } from "./fluid-grid.wgsl";
 import { DETAIL_HOLD_BINS, DETAIL_THIN_MIN, DETAIL_THIN_RECORDS, DETAIL_THIN_SHARE } from "./brick-detail-alloc.wgsl";
 import { brickSkinSpec, SKIN_TILE_VERTICES } from "./brick-detail-skin";
-import { brickSkinDispatches, brickSkinWGSL, brickSkinWords, SKIN_FACTOR, SKIN_ANISO_RADIUS, SKIN_MASS_HALF, SKIN_ANISO_RATIO, SKIN_CLAIM_CELLS, SKIN_MIN_NEIGHBOURS, SKIN_OFFSET_MAX, SKIN_RADIUS, SKIN_REACH, SKIN_RECORD_RADIUS, SKIN_SMOOTH, SKIN_V } from "./brick-detail-skin.wgsl";
+import { brickSkinDispatches, brickSkinWGSL, brickSkinWords, SKIN_FACTOR, SKIN_ANISO_RADIUS, SKIN_CONTINUE_WORD, SKIN_TILE_WORDS, SKIN_MASS_HALF, SKIN_ANISO_RATIO, SKIN_CLAIM_CELLS, SKIN_MIN_NEIGHBOURS, SKIN_OFFSET_MAX, SKIN_RADIUS, SKIN_REACH, SKIN_RECORD_RADIUS, SKIN_SMOOTH, SKIN_V } from "./brick-detail-skin.wgsl";
 import { marchingCubesLookupWGSL } from "../../core/marching-cubes-lookup.wgsl";
 import "../index";
 
@@ -134,6 +134,21 @@ function skinField(records: readonly V3[], parent: (x: V3) => number, t0: V3, t1
   };
 }
 
+/** skMesh's continuation marks: tile T's neighbours (offsets) sharing a boundary vertex (fine, 16 T .. 16 T + 16 an
+ * axis) where the united field holds liquid and the parent's φ is air. */
+function continuations(phi: (v: V3) => number, parent: (x: V3) => number, T: V3) {
+  const marked = new Set<string>();
+  for (let k = 0; k <= 16; k++) for (let j = 0; j <= 16; j++) for (let i = 0; i <= 16; i++) {
+    const m = [i, j, k];
+    if (!m.some(c => c === 0 || c === 16)) continue;
+    const v: V3 = [16 * T[0] + i, 16 * T[1] + j, 16 * T[2] + k];
+    if (!(phi(v) < 0 && parent([v[0] / 4, v[1] / 4, v[2] / 4]) > 0)) continue;
+    const axes = m.map(c => [...(c === 0 ? [-1] : []), 0, ...(c === 16 ? [1] : [])]);
+    for (const x of axes[0]!) for (const y of axes[1]!) for (const z of axes[2]!) if (x || y || z) marked.add(`${x},${y},${z}`);
+  }
+  return marked;
+}
+
 /** A deterministic jitter in [0, 1). */
 const jitter = (k: number) => { const s = Math.sin(k * 12.9898 + 78.233) * 43758.5453; return s - Math.floor(s); };
 
@@ -177,7 +192,10 @@ test("the field: a stream's skin encloses its records' volume, smooth and round;
   assert.ok(code.includes("var phi=SK_NOZB;if(P7.w>0.0){phi=length(P7.xyz/P7.w-SK_DF*vec3f(1.0,1.0,1.0))-SK_RP;}"), "the records' surface, none where no kernel reaches");
   assert.ok(code.includes("if(z<SK_DMAX+0.5/f32(SK_F)&&skParentF((vec3f(m)+0.5)/f32(SK_F)+1.0)>0.0){atomicAdd(&wgCell[u32(clamp((z+SK_RP)/SK_BW,0.0,f32(SK_HB-1u)))],1u);}"), "the offset's histogram: own cubes' corner means, the parent's air at their centres");
   assert.ok(code.includes("let mass=f32(atomicLoad(&wgMass))/f32(SK_MQ);let want=8.0*mass;") && code.includes("fill+=f32(c)*clamp(0.5-f32(SK_F)*(-SK_RP+(f32(k)+0.5)*SK_BW-delta),0.0,1.0);"), "the offset: the cubes' fill against the drawn records' volume");
-  assert.ok(code.includes("if(z<0.5*SK_NOZB){phi=min(phi,z-skOffset(m));}"), "skMesh: united with the parent's at the blended offset");
+  assert.ok(code.includes("let s=z-skOffset(m);") && code.includes("phi=min(phi,s);"), "skMesh: united with the parent's at the blended offset");
+  assert.ok(code.includes("if(s<0.0&&phi>0.0&&all(m>=vec3i(0))&&all(m<=vec3i(16))&&(any(m==vec3i(0))||any(m==vec3i(16)))){atomicOr(&wgCross,skFaces(m));}"), "the continuation: liquid on the boundary where the parent's is air");
+  assert.ok(code.includes(`atomicStore(&sk[at+${SKIN_CONTINUE_WORD}u],skCont(step,i));`) && code.includes(`let cont=atomicLoad(&sk[at+${SKIN_CONTINUE_WORD}u])==skCont(prev,skIdx(Q));`) && code.includes("if(!cont&&!(bitcast<f32>"), "marked by the mesh, claimed the next frame");
+  assert.ok(SKIN_CONTINUE_WORD < SKIN_TILE_WORDS, "the mark is the record's");
   assert.ok(code.includes("wgPhi[k]=skVertexPhi(4*T-vec3i(1)+vec3i(i32(k%7u),i32((k/7u)%7u),i32(k/49u)));"), "the parent's vertices under the tile");
   assert.ok(code.includes(`const SK_REACH:f32=${SKIN_REACH.toFixed(6)};const SK_KR:f32=${SKIN_ANISO_RATIO.toFixed(4)};const SK_WMIN:f32=${SKIN_MIN_NEIGHBOURS.toFixed(4)};const SK_RV:f32=${SKIN_ANISO_RADIUS.toFixed(4)};`));
   assert.ok(code.includes(`const SK_R:f32=${SKIN_RADIUS.toFixed(4)};const SK_RP:f32=${SKIN_RECORD_RADIUS.toFixed(6)};`));
@@ -243,6 +261,24 @@ test("the field: a stream's skin encloses its records' volume, smooth and round;
   const pool = (x: V3) => x[1] - 8, below: V3[] = Array.from({ length: 4096 }, (_, k) => [16 * jitter(3 * k), 7.98 * jitter(3 * k + 1), 16 * jitter(3 * k + 2)]);
   const poolPhi = skinField(below, pool, [1, 1, 1], [2, 2, 2]);
   for (let j = 0; j < 64; j++) { const v: V3 = [16 + (j % 16), 17 + (j >> 2), 16 + ((j * 7) % 16)]; assert.equal(poolPhi(v), pool([v[0] / 4, v[1] / 4, v[2] / 4])); }
+  // The continuation: the weir stream's level set thinning downward (a tube of 0.15 h at y 12 h, the records' 0.3, none
+  // below 10.5 h). Tile (2, 2, 2) marks the tiles above and below it, which its stream's skin crosses into where the
+  // level set is air, and none beside it; so they are on the next frame and the skins meet. Left off (the claim alone: its
+  // surface cells' net undrawn volume short of it), the parent's mesh drew it and the skin ended in a shelf at the face.
+  const tube = (x: V3) => Math.hypot(x[0] - 8.5, x[2] - 8.5) - (0.15 - 0.1 * Math.max(0, 12 - x[1]));
+  const whole = skinField(records, tube, [1, 0, 1], [3, 4, 3]);
+  assert.deepEqual([...continuations(whole, tube, [2, 2, 2])].sort(), ["0,-1,0", "0,1,0"], "the stream's tiles along it, marked");
+  let shelf = 0;
+  for (let k = 26; k <= 42; k++) for (let i = 26; i <= 42; i++) shelf = Math.max(shelf, tube([i / 4, 12, k / 4]) - whole([i, 48, k]));
+  console.log("SKIN_CONTINUE", JSON.stringify({ shelfLeftOff: +shelf.toFixed(3) }));
+  assert.ok(shelf > 0.1, `the shelf with the next tile left off: ${shelf.toFixed(3)} h`);
+  // A level set that draws the stream (a tube of 0.6 h about the records' 0.3): no mark; the next tile's boundary
+  // vertices take the parent's sign.
+  const fat = (x: V3) => Math.hypot(x[0] - 8.5, x[2] - 8.5) - 0.6, drawn = skinField(records, fat, [1, 0, 1], [3, 4, 3]);
+  assert.equal(continuations(drawn, fat, [2, 2, 2]).size, 0, "a drawn stream marks nothing");
+  for (let k = 26; k <= 42; k++) for (let i = 26; i <= 42; i++) assert.equal(Math.sign(drawn([i, 48, k])), Math.sign(fat([i / 4, 12, k / 4])));
+  // The resolved pool marks nothing either.
+  assert.equal(continuations(poolPhi, pool, [1, 1, 1]).size, 0, "a resolved surface marks nothing");
 });
 
 /** skThin's tile: its undrawn volume (cells) where it is its share of the records', the thin trigger; its surface
@@ -260,7 +296,7 @@ test("the mask: a resolved surface's noise turns nothing on; a stream does, and 
   assert.ok(code.includes("let d=f32(r.y-r.x)/SK_REC-clamp(0.5-0.125*mean,0.0,1.0);"), "records less the drawn fill");
   assert.ok(code.includes("var mean=select(0.0,u,u>=SK_SHARE*f32(atomicLoad(&wgR[lane]))/SK_REC)"), "the undrawn volume past its share");
   assert.ok(code.includes("if(top>0.0){atomicAdd(&wgS[t],fd);}") && code.includes("atomicStore(&sk[at+3u],bitcast<u32>(surf));"), "the surface cells' net undrawn volume");
-  assert.ok(code.includes("if(!(bitcast<f32>(atomicLoad(&sk[at+3u]))>=SK_CLAIM*select(1.0,SK_HOLD,atomicLoad(&sk[at+4u])==prev))){continue;}"), "the neighbours' claim, held a frame on");
+  assert.ok(code.includes("if(!cont&&!(bitcast<f32>(atomicLoad(&sk[at+3u]))>=SK_CLAIM*select(1.0,SK_HOLD,atomicLoad(&sk[at+4u])==prev))){continue;}"), "the neighbours' claim, held a frame on");
   assert.ok(Math.abs(SKIN_CLAIM_CELLS - DETAIL_THIN_MIN * Math.pow(2, -DETAIL_HOLD_BINS / 4)) < 1e-12, "the trigger's hold level");
   // A pond's surface: 64 cells straddling φ = 0 (half full), short of their fill by the band's sampling (records 2-5).
   const pond = (k: number) => ({ n: 2 + (k % 4), phi: 0, top: 0.9 }), deep = (k: number) => ({ n: 7 + (k % 3), phi: -2, top: -1.5 });
